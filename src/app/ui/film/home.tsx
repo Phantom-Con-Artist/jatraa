@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
+import { SAMPLES } from '../../../film/library/samples.ts';
 import type { Shelf } from '../../../film/person.ts';
 import { Button, Icon, inSeconds, Item, Menu, Pegs } from './bits.tsx';
+import { ConnectShort } from './connect.tsx';
 import { Dialogs } from './dialogs.tsx';
 import { Choice } from './fields.tsx';
 import { RATES, SIZES } from './film-panel.tsx';
@@ -18,7 +20,7 @@ export function Home() {
       <div className="library">
         <div className="begin">
           <NewFilm />
-          <section><h2>Work with an agent</h2><p>An agent makes the film with you: every layer, key and frame shows up here as it is made.</p><Connect short /></section>
+          <section><h2>Work with an agent</h2><p>Let an agent in and ask it for a film. Every layer, key and frame shows up here as it is made.</p><ConnectShort /></section>
         </div>
         <section className="recent">
           <header><h2>Films</h2><Button look="line" icon="folder" onClick={() => void window.desktop.chooseFolder('Open a film folder').then((target) => { if (target) void attempt('open', { target }); })}>Open a folder…</Button></header>
@@ -26,6 +28,7 @@ export function Home() {
           {fetching !== null && <p className="quiet">Getting the renderer ready, {Math.round(fetching * 100)}%. This happens once.</p>}
           {films && !films.length && <p className="quiet">The films you make are listed here.</p>}
           <div className="posters">{films?.map((f) => <Poster key={f.folder} film={f} />)}</div>
+          <p className="samples"><span className="quiet">Take one apart:</span>{SAMPLES.map(({ id, name }) => <Button key={id} look="line" icon="play" onClick={() => void attempt('sample', { id })}>{name}</Button>)}</p>
         </section>
       </div>
       <Dialogs />
@@ -76,28 +79,4 @@ function Poster({ film }: { film: Shelf }) {
       <Menu icon="more" label="More" side="end"><Item icon="folder" onClick={() => window.desktop.showFile(`${film.folder}/film.json`)}>Show in folder</Item><Item icon="close" onClick={() => void attempt('forget', { folder: film.folder })}>Take off this list</Item></Menu>
     </article>
   );
-}
-
-const quote = (word: string) => (/^[\w./:@=-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
-/** How an agent gets in: one command for Claude Code, and the same as settings for others. */
-export function Connect({ short }: { short?: boolean }) {
-  const [setup, setSetup] = useState<Awaited<ReturnType<typeof window.desktop.agentSetup>>>();
-  useEffect(() => { void window.desktop.agentSetup().then(setSetup); }, []);
-  if (!setup) return null;
-  const { command, args, env } = setup;
-  const variables = Object.entries(env);
-  const claude = ['claude mcp add --scope user jatraa', ...variables.map(([k, v]) => `-e ${k}=${quote(v)}`), '--', ...[command, ...args].map(quote)].join(' ');
-  if (short) return <><p className="quiet">For Claude Code, run this once in a terminal. Then ask it for a film.</p><Copyable text={claude} /></>;
-  return (
-    <>
-      <p>Any agent that speaks MCP can join. It sees this film and what you do, hears what you ask for, and works in the open: every step shows up at once and can be taken back.</p>
-      <h3>Claude Code</h3><p>Run this once in a terminal, then start a new session and ask for a film.</p><Copyable text={claude} />
-      <h3>Codex</h3><Copyable text={['codex mcp add jatraa', ...variables.map(([k, v]) => `--env ${k}=${quote(v)}`), '--', ...[command, ...args].map(quote)].join(' ')} />
-      <h3>Others</h3><p>Add this to the agent’s MCP settings.</p><Copyable text={JSON.stringify({ mcpServers: { jatraa: { command, args, ...(variables.length ? { env } : {}) } } }, null, 2)} />
-    </>
-  );
-}
-function Copyable({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return <div className="copyable"><pre>{text}</pre><Button look="line" icon={copied ? 'check' : 'copy'} onClick={() => void window.desktop.copy(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); })}>{copied ? 'Copied' : 'Copy'}</Button></div>;
 }

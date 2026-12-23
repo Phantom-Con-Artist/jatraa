@@ -1,90 +1,212 @@
+<div align="center">
+
+<img src="assets/icon.svg" width="76" alt="">
+
 # Jatraa
 
-A desktop app in which you and your AI agents work on web animation together. Agents can't watch video, so Jatraa runs the page on a clock that can stop at any moment and gives them the motion as text and still frames. You see the same page, play it, and decide what changes.
+*pronounced yeat'rha*
 
-![The window, with a page, its timeline, a person's note and an agent's proposal](assets/window.png)
+**The motion design studio you share with your AI agent.**
 
-## Start
+Ask for a film. Watch your agent build it live, layer by layer, key by key.<br>
+Take over whenever you like.
 
-You need Node 24 or newer. So far Jatraa has only been tried on Linux Mint.
+![Status: under active development](https://img.shields.io/badge/status-under_active_development-ed5909)
+[![License: MIT](https://img.shields.io/badge/license-MIT-232323)](LICENSE)
+![Works with any MCP agent](https://img.shields.io/badge/agents-any_that_speaks_MCP-006887)
+![Node 24 or newer](https://img.shields.io/badge/node-%E2%89%A5_24-232323)
+
+[Try it](#try-it-in-three-minutes) · [Connect your agent](#connect-your-agent) · [What makes it different](#what-makes-it-different) · [Jatraa and HyperFrames](#jatraa-and-hyperframes) · [Status](#status)
+
+</div>
+
+![The Jatraa window. An agent makes a film in it: layers, keys and frames appear on the timeline as they are made, then the film plays.](assets/readme/studio.webp)
+
+<p align="center"><sub>Claude made this film through Jatraa's tools, in eleven steps. Shown faster than it happened.</sub></p>
+
+## Why
+
+AI agents can write animation, but they can't watch it. They set an ease, hope for the best and hand you a video. All you can do is say "make it smoother" and wait.
+
+Jatraa puts both of you at the same desk. The film is not a video file and not a pile of code. It is a timeline that you see and the agent can measure. Every value has a name, every change is a step, and every step can be taken back.
+
+<p align="center"><img src="assets/readme/nine-frames.webp" width="640" alt="A short film: an eye blinks. The words say: You just blinked. That was nine frames. Your agent can look at each one."></p>
+
+<p align="center"><sub>Also made by an agent, and drawn, animated and exported in Jatraa. It is one of the samples you can take apart.</sub></p>
+
+## Try it in three minutes
+
+You need [Node 24](https://nodejs.org) or newer, and [FFmpeg](https://ffmpeg.org) for exports, clips and imported sound (`sudo apt install ffmpeg`).
 
 ```sh
+git clone https://github.com/Phantom-Con-Artist/jatraa.git
+cd jatraa
 npm install
 npm start
 ```
 
-The first page takes longer to open, because Jatraa downloads a headless Chrome of its own. **Try the sample** opens a page to practise on, and F1 lists the keyboard shortcuts.
+No agent at hand? Open **One frame, then the next** on the start screen, press Space, and drag something.
 
-To have Jatraa in the menu like any other program, make an installer for Debian, Ubuntu or Linux Mint. It needs no Node once installed.
+The first start takes a little longer, because Jatraa fetches a headless Chrome for its renderer. That is the only thing it ever downloads. There is no account, no cloud and no telemetry.
 
-```sh
-npm run package
-sudo apt install ./dist/jatraa_0.2.0_amd64.deb
-```
+## Connect your agent
 
-## Connect an agent
+Run one line in the `jatraa` folder, then start a new session of your agent.
 
-For Claude Code, run this once and then start a new session:
+**Claude Code**
 
 ```sh
-claude mcp add --scope user jatraa -- node /absolute/path/to/jatraa/src/cli.ts mcp
+claude mcp add --scope user jatraa -- node "$PWD/src/cli.ts" mcp
 ```
 
-**Connect an agent** in the window shows this command with the right path, and the settings for other agents that speak MCP.
+**Codex**
 
-While the window is open, agents share its page:
+```sh
+codex mcp add jatraa -- node "$PWD/src/cli.ts" mcp
+```
 
-- What an agent changes is a proposal. Only you can accept it.
-- Your notes, edits and decisions reach an agent with its next Jatraa call, or at once while it waits for you.
-- Jatraa never edits your files. Once you accept a change, the agent puts it in the source and Jatraa checks that the motion matches.
-- Motion run by a script can't be changed from outside. Dragging its bar sends agents a request to edit the source instead.
+**VS Code, Cursor, Gemini CLI, opencode, Claude Desktop, Zed and others**
 
-While the window is closed, an agent works alone on a page of its own.
+Press **Connect an agent** in the window. It shows what to paste for each of them, with the right path already in it, and tells you when the agent has arrived. In a terminal, `node src/cli.ts connect` prints the same.
 
-| Tool | What it does for the agent |
+<p align="center"><img src="assets/readme/ui-connect.webp" width="560" alt="The dialog Connect an agent, with a list of agents and a command to copy"></p>
+
+Now ask for something:
+
+> Use Jatraa to make a 10 second film that introduces my project. One idea, bold type, one move nobody expects, and sound on the hit. Show me stills before you animate.
+
+Or let your agent do the whole setup:
+
+> Clone https://github.com/Phantom-Con-Artist/jatraa, run npm install, register it as an MCP server for yourself as its README says, start the app with npm start, and tell me when to restart you.
+
+## What makes it different
+
+### You work on the same film, at the same time
+
+Everything an agent does appears in your window the moment it happens, marked in blue. Move a layer yourself and the agent learns about it with its next step. Lock what is yours. Take back any single step, yours or the agent's, even one from an hour ago, and keep the work that came after it.
+
+![The studio with a layer selected: conversation on the left, preview in the middle, values on the right, timeline with frames below](assets/readme/ui-studio.webp)
+
+### Point at it instead of describing it
+
+Press N, draw a box around the thing that bothers you, at the very moment it bothers you, and say what should happen. The agent gets the picture with your mark on it, and a list of the layers underneath.
+
+![A box drawn on the preview, with the words: Let this bar arrive a beat earlier, and softer](assets/readme/ui-point.webp)
+
+### Control down to the single key
+
+Curves you can bend, springs, rules such as `follow(ball.x, 2.5, 0.5)`, text that moves by letter, word or line, morphing paths, masks, depth, a camera with a lens, frame-by-frame drawings. 55 ready-made movements turn into ordinary keys, so nothing you use is a black box.
+
+![The curve editor, showing the path of a layer over time](assets/readme/ui-curves.webp)
+
+### The agent gets numbers, not a guess
+
+An agent can look at any frame. More often it doesn't have to, because Jatraa tells it what the motion does:
+
+```text
+letter_t
+  scale 1.35 → 1×  5000–5433 ms (f150–f163, 433 ms), fast in and slow to rest;
+  fastest 4.583×/s at 5050; goes 15.2% too far; turns round 2×
+```
+
+It can also say what has to be true, and Jatraa tries that on every frame:
+
+```text
+holds  line.top > name.bottom + 20: true from 12400 to 14000 ms, on 49 frames
+holds  name.left > mark_right.right: true from 12200 to 14900 ms, on 82 frames
+```
+
+Before a film counts as finished, a check plays every frame and reports words that are cut off, too pale or gone too soon, flashing, dead air, stiff motion and missing fonts.
+
+### A picture that holds up
+
+Light is added up as light, in 16-bit float. Fast things blur because the shutter is open for half a frame, not because somebody put a filter on them. The preview and the export run the same code, so what you see is what you get.
+
+![Colour looks, each shown on the frame of the film](assets/readme/ui-looks.webp)
+
+### It comes with taste
+
+24 colour looks, 24 typefaces, all 348 colour combinations of Sanzo Wada, and 30 craft guides on kinetic type, light, transitions, rhythm and sound. The agent reads them when it needs them. Whooshes, impacts and ticks are made on the spot, so there is no sample to license.
+
+## The ten tools an agent gets
+
+| Tool | What for |
 |---|---|
-| `status` | Tells what is open, what was decided and what the person is looking at |
-| `open` | Loads a page with time stopped at 0 |
-| `describe` | Lists what moves, when, how far and with what easing |
-| `sheet` | Shows labelled frames, zoomed in on an element or laid over each other as a trail |
-| `inspect` | Gives exact values for an element at one moment |
-| `act` | Clicks, hovers, types, presses or scrolls at a chosen time |
-| `patch` | Tries new timing, easing, keyframes or CSS |
-| `reload` | Loads the edited source and says how the motion differs |
-| `note`, `ask`, `wait` | Write to the person, ask them something, or wait for them |
+| `film` | Start or open a film, and see what is in it |
+| `edit` | Change anything, as one step that works completely or not at all |
+| `look` | Single frames, sheets of moments, close-ups, before and after |
+| `measure` | Positions, motion, distances, colours, change from frame to frame, sound |
+| `check` | Find faults on every frame and try what the agent expects |
+| `library` | Movements, looks, palettes, eases and craft guides |
+| `media` | Bring in pictures, clips, sounds, fonts and LUTs |
+| `history` | Take back a step, keep a version, go back to one |
+| `export` | MP4, H.265, AV1, ProRes 4444, WebM, GIF, WebP, PNG frames, WAV |
+| `talk` | Say, ask, and take on what you asked for |
 
-## Use it from the command line
+While the window is closed, agents work with the same tools on their own.
 
-```sh
-node src/cli.ts app page.html
-node src/cli.ts describe page.html --to 2000
-node src/cli.ts sheet page.html --selector '#panel' --at 500,550,600 --click '#open@500'
-```
+## Jatraa and HyperFrames
 
-## Behaviour to know about
+[HyperFrames](https://github.com/heygen-com/hyperframes) by HeyGen is the best-known open-source tool in this field, and it is good. The two start from opposite ends: in HyperFrames a video is a web page, in Jatraa it is a timeline.
 
-- CSS and Web Animations can be placed at any microsecond. Scripts only draw on frames, as in a real browser, so raise the frame rate for finer steps.
-- Time stands still while a script waits for the network, for up to 3 seconds at a stretch, so data arrives at the same moment in every run.
-- Going back in time loads the page again and repeats the actions.
-- Every load is a first visit: nobody is logged in and nothing is stored.
-- `<video>`, iframes and shadow DOM are neither controlled nor described. Canvas and WebGL follow the clock, but show up only in frames, not in the description.
-- Motion of pseudo-elements, clip paths, shadows and SVG path shapes is described only when CSS or Web Animations declare it.
-- Sounds are listed by name and starting time. Jatraa does not listen to them.
-- Notes, changes and actions are saved per page and are there again when you open it.
+| | Jatraa | HyperFrames |
+|---|---|---|
+| **A film is** | Data. Every layer, key and effect has an address, such as `title.glow.radius` | HTML, CSS and JavaScript, animated with libraries such as GSAP |
+| **An agent works by** | Calling ten MCP tools. Each call is checked and becomes one step in the open window | Writing code, guided by skills and a command line |
+| **After a change it learns** | Where every changed layer is now, in pixels | What a separate check or snapshot shows |
+| **Motion as numbers** | Speed, overshoot, landing time and distances of any layer | A list of the keyframes found in the code, and onion-skin pictures |
+| **Own conditions** | Any comparison you can write, on every frame | Four kinds of motion assertions, plus layout and contrast checks |
+| **Undo** | Any single step by anyone, keeping what came later | In order, or a whole agent run |
+| **Motion blur** | The whole frame through a 180° shutter, on by default | Per moving element, opt-in |
+| **Drawing** | Its own compositor: linear light, 16-bit float | Chrome draws the page |
+| **Point at a moment and ask** | Yes | Yes |
+| **Any web page, Lottie, Three.js** | Not yet | Yes |
+| **Captions, voices, cutting footage** | Not yet | Yes |
+| **HDR, cloud rendering** | Not yet | Yes |
+| **Runs on** | Linux so far | macOS, Windows and Linux |
+| **Age** | New, changing every week | Mature, with a large community |
+| **License** | MIT | Apache 2.0 |
+
+**Take HyperFrames** if you think in HTML, edit footage, need captions or render at scale.<br>
+**Take Jatraa** if you care about the motion itself, and want to work on the same timeline as your agent instead of reviewing what it hands over.
+
+<sub>Compared with HyperFrames 0.10.66 and its documentation on 24 December 2026. Something outdated or unfair? Please open an issue. Jatraa is not affiliated with HeyGen.</sub>
+
+## Status
+
+**Jatraa is under active development.** Expect rough edges and changes from week to week. It has been developed and tested on Linux. macOS and Windows should be close, but nobody has tried them yet, so reports are very welcome.
+
+| | |
+|---|---|
+| **Works today** | The studio window, live work with agents, curves, text, shapes, pictures, video, frame-by-frame drawings, shaders, masks and cameras, 22 effects, made and imported sound, nine export formats, undo of any step, checks |
+| **Being built** | Colour management with OpenColorIO and OpenImageIO: camera log footage, matching a shot to a reference, `.cube` export |
+| **Planned** | A palette engine, dynamic grids, 3D without Blender, HTML, React and Remotion as layers, cutting to the beat, installers |
+
+Films are plain JSON files in a folder of your own. Keep them in Git if you like.
+
+## Also inside: an eye for web animation
+
+Jatraa began as a way to let agents see animation on web pages: it stops time at any microsecond and describes what moves, when and how. That part is still there. [Read about it](docs/web-pages.md).
 
 ## How it fits together
 
-| File | Role |
+| Folder | What it does |
 |---|---|
-| `src/timeline.ts` | The motion format. Times are whole microseconds. |
-| `src/capture.ts` | What any source of motion must provide. The browser is the only one so far. |
-| `src/browser.ts`, `src/clock.ts` | The browser as a source, and the clock that runs inside the page |
-| `src/analyze.ts`, `src/easing.ts` | Turn values per frame into named moves |
-| `src/describe.ts`, `src/diff.ts`, `src/sheet.ts` | Motion as text, as differences and as contact sheets |
-| `src/session.ts`, `src/feed.ts` | One page shared by a person and agents, with notes, proposals, decisions and undo |
-| `src/studio.ts` | Films the page ahead of time, so the window can play and scrub |
-| `src/human.ts`, `src/agent.ts` | What each side may do. Only the human's side can accept a change. |
-| `src/link.ts`, `src/mcp.ts`, `src/cli.ts` | How agents and the command line get in |
-| `src/app/` | The Electron app. `engine.ts` runs the session in its own process and `ui/` is the window. |
+| `src/film/` | The film engine: format, edit language, undo, moves, measuring, checks |
+| `src/film/draw/` | The compositor in WebGL 2, shared by the window and the export |
+| `src/film/sound/` | Making, mixing and measuring sound |
+| `src/film/library/` | Movements, looks, palettes and craft guides |
+| `src/app/` | The desktop app: Electron and React |
+| `docs/research/` | The research behind the design |
 
-`npm test` checks all of it on real pages, including the app itself. On Linux it does so without showing a window.
+`npm test` runs everything, including the real window, without showing it on Linux. `npm run package` makes a `.deb` for Debian, Ubuntu and Linux Mint.
+
+## Take part
+
+Try it, break it, and [open an issue](https://github.com/Phantom-Con-Artist/jatraa/issues). A film that went wrong is as useful as a stack trace. [CONTRIBUTING.md](CONTRIBUTING.md) tells how to get started with the code.
+
+If you like where this is going, a star helps others find it.
+
+## License
+
+[MIT](LICENSE). What Jatraa builds on is listed in [NOTICES.md](NOTICES.md).

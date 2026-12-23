@@ -2,7 +2,7 @@
 appId: jatraa
 productName: Jatraa
 extraMetadata:
-  homepage: https://jatraa.invalid # .deb packages must name one; replace it once there is a real page
+  homepage: https://github.com/Phantom-Con-Artist/jatraa
 asar: false # agents start src/cli.ts from outside the app
 directories:
   output: dist
@@ -16,7 +16,7 @@ files:
 linux:
   target: deb
   icon: assets/icon.png
-  category: Development
+  category: AudioVideo
   maintainer: Jatraa
-  synopsis: Work on web animation together with AI agents
+  synopsis: The motion design studio you share with your AI agent
   syncDesktopName: true

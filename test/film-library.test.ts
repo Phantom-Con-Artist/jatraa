@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parseColor, contrast } from '../src/film/color.ts';
 import { applyEdits } from '../src/film/edit.ts';
 import { EFFECTS, newFilm, TYPES, walk, type Film } from '../src/film/format.ts';
 import { LOOKS } from '../src/film/library/looks.ts';
 import { MOVES } from '../src/film/library/moves.ts';
 import { page, words } from '../src/film/library/reference.ts';
+import { SAMPLES } from '../src/film/library/samples.ts';
 import { combination, combinationsNear, contents, deal, guide, guides, lookUp, nameOf, search } from '../src/film/library/shelf.ts';
 import { equal } from '../src/film/history.ts';
 import { assignRoles } from '../src/film/palette.ts';
-import { readFilm } from '../src/film/project.ts';
+import { loadFilm, readFilm } from '../src/film/project.ts';
 
 const OWN = ['start', 'procedure', 'storyboard', 'brand-kit', 'drawing', 'rigs', 'person', 'checking'];
 /** The examples of a guide, one edit on each line. */
@@ -96,4 +98,11 @@ test('a look is one adjust layer on top that can be changed, swapped and taken o
   assert.deepEqual(film.layers.map((l) => l.id), ['a', 'b']);
   assert.throws(() => applyEdits(film, [{ look: 'warm prnt' }]), /Did you mean "warm print"/);
   for (const name of Object.keys(LOOKS)) { const worn = applyEdits(film, [{ look: name }]).film; assert.ok(equal(readFilm(JSON.parse(JSON.stringify(worn))), worn), name); }
+});
+
+test('the films that come along are whole', () => {
+  for (const { id, name } of SAMPLES) {
+    const { film, faults } = loadFilm(fileURLToPath(new URL(`../samples/${id}`, import.meta.url)));
+    assert.deepEqual([film.name, faults], [name, []]);
+  }
 });

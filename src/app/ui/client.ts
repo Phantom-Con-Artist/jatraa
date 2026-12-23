@@ -1,3 +1,4 @@
+import type { Setup } from '../../connect.ts';
 import type { HumanMethods } from '../../human.ts';
 import type { SessionState, View } from '../../session.ts';
 import type { Timeline } from '../../timeline.ts';
@@ -16,7 +17,7 @@ declare global {
       window(action: 'minimize' | 'maximize' | 'close'): void;
       onLarge(handler: (large: boolean) => void): void;
       copy(text: string): Promise<void>;
-      agentSetup(): Promise<{ command: string; args: string[]; env: Record<string, string> }>;
+      agentSetup(): Promise<Setup>;
       samplePage(): Promise<string>;
       pathOf(file: File): string;
       onCommand(handler: (name: string) => void): void;

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { pageAddress } from './address.ts';
 import { BrowserCapture, launchBrowser } from './browser.ts';
@@ -11,10 +12,12 @@ import { toUs } from './timeline.ts';
 const USAGE = `jatraa app [page]
 jatraa describe <page> [--from ms] [--to ms] [--json]
 jatraa sheet <page> [--from ms] [--to ms] [--at ms,ms,...] [--selector css] [--trail] [--out file.png]
+jatraa connect [agent]
 jatraa mcp [pages]
 
 app opens the window that you share with your agents, and mcp is what agents connect to:
-to make films, or with "pages" to inspect the animation of web pages.
+to make films, or with "pages" to inspect the animation of web pages. connect prints what to paste
+for your agent: claude, codex, cursor, vscode, gemini, opencode, desktop, zed or other.
 <page> is a web address or an HTML file. describe and sheet also take:
   --click <selector>@<ms>   click during the recording
   --fps <n>  --width <px>  --height <px>`;
@@ -52,6 +55,14 @@ const downloading = (fraction: number) => {
 
 if (command === 'mcp') {
   await (await import('./mcp.ts')).serve(target === 'pages' ? 'pages' : 'film');
+} else if (command === 'connect' && !values.help) {
+  const { clients } = await import('./connect.ts');
+  const packed = process.versions.electron !== undefined;
+  const all = clients({ command: packed ? process.execPath : 'node', args: [fileURLToPath(import.meta.url), 'mcp'], env: packed ? { ELECTRON_RUN_AS_NODE: '1' } : {} }, { windows: process.platform === 'win32' });
+  const one = all.find((c) => c.id === target);
+  if (target && !one) throw new Error(`There is no agent "${target}" here. There are ${all.map((c) => c.id).join(', ')}`);
+  // For one agent, only what is to be pasted goes to the output, so that it can be passed on.
+  if (one) { console.error(`${one.name}: ${one.where}\n`); console.log(one.text); } else console.log(all.map((c) => `${c.name}: ${c.where}\n\n${c.text}`).join('\n\n\n'));
 } else if (command === 'app' && !values.help) {
   await (await import('./app/launch.ts')).launch(target && pageAddress(target));
 } else if ((command === 'describe' || command === 'sheet') && target && !values.help) {

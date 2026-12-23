@@ -97,6 +97,7 @@ export function personMethods(workshop: Workshop, post: (message: FromFilms) => 
   const methods = {
     films: (): Shelf[] => workshop.films().slice(0, 48).map(({ poster, ...film }) => { let picture: Uint8Array | null = null; try { if (poster) picture = readFileSync(poster); } catch { /* shown without one */ } return { ...film, poster: picture }; }),
     make: async (film: NewFilm) => { workshop.show(await workshop.create(film)); },
+    sample: async ({ id }: { id: string }) => { workshop.show(await workshop.sample(id)); },
     open: async ({ target }: { target: string }) => { workshop.show(await workshop.open(workshop.find(target))); },
     close: () => { workshop.show(null); },
     forget: ({ folder }: { folder: string }) => workshop.forget(folder),

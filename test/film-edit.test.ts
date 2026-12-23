@@ -155,3 +155,21 @@ test('trimming a layer leaves its motion where it was in the film', () => {
   assert.equal(layer(cut, 'boom').lands, 2250);
   assert.throws(() => applyEdits(film, [{ trim: 'a', from: 3000, to: 2000 }]), /would have no length/);
 });
+
+test('a shape that gets a path becomes one', () => {
+  const start = applyEdits(newFilm('Paths', {}), [{ add: { id: 'line', type: 'shape', path: 'M0 0 L100 0' } }, { add: { id: 'box', type: 'shape' } }, { add: { id: 'dot', type: 'shape', shape: 'ellipse' } }, { add: { id: 'keyed', type: 'shape' } }]).film;
+  assert.equal(start.layers[0]!.shape, 'path');
+  const { film } = applyEdits(start, [{ set: 'box', path: 'M0 0 L10 10' }, { set: 'dot', path: 'M0 0 L10 10' }, { key: 'keyed.path', at: 0, v: 'M0 0 L10 10' }]);
+  assert.deepEqual(film.layers.map((l) => l.shape), ['path', 'path', 'ellipse', 'path'], 'one that was told what to be stays that');
+});
+
+test('an effect can be given by its name when a layer is added, as when it is changed', () => {
+  const { film } = applyEdits(newFilm('Effects', {}), [
+    { add: { id: 'moon', type: 'shape', shape: 'ellipse', glow: { radius: 90 }, effects: [{ type: 'grain' }], blur: 3 } },
+    { set: 'moon', glow: { strength: 0.4 }, vignette: true },
+  ]);
+  const [moon] = film.layers;
+  assert.deepEqual(moon!.effects, [{ type: 'grain' }, { type: 'glow', radius: 90, strength: 0.4 }, { type: 'vignette' }]);
+  assert.equal(moon!.blur, 3, 'a property comes before an effect of the same name');
+  assert.throws(() => applyEdits(film, [{ add: { id: 'sun', type: 'shape', glow: 40 } }]), /sun\.glow: glow is an effect here and takes an object, such as \{"glow":\{"radius":40/);
+});

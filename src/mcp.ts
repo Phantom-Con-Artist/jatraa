@@ -3,7 +3,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { isOpen, Link, type Hello, type Seat, type ToolResult } from './link.ts';
 
-const NAMES: Record<string, string> = { 'claude-code': 'Claude Code', 'claude-ai': 'Claude', 'codex-mcp-client': 'Codex' };
+/** Programs as people know them. Others are shown by the name they give. */
+const NAMES: Record<string, string> = { 'claude-code': 'Claude Code', 'claude-ai': 'Claude', 'codex-mcp-client': 'Codex', 'cursor-vscode': 'Cursor', 'Visual Studio Code': 'VS Code', 'gemini-cli-mcp-client': 'Gemini CLI' };
 
 interface Kit { instructions: string; tools: Record<string, { description: string; input: z.ZodRawShape }>; /** Work without the app. */ alone(hello: Hello): Promise<Seat> }
 

@@ -443,6 +443,15 @@
   .export .main { align-self: flex-start; height: 30px; }
   .copyable { display: flex; align-items: flex-start; gap: 8px; }
   .copyable pre { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 var(--mono); background: var(--well); border-radius: 4px; padding: 7px 9px; user-select: text; max-height: 180px; overflow: auto; }
+  .connect { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 20px; }
+  .clients { display: flex; flex-direction: column; gap: 1px; padding-right: 12px; border-right: 1px solid var(--rule); }
+  .clients [role='tab'] { height: 26px; flex: none; padding: 0 8px; border-radius: 4px; text-align: left; font-weight: 520; color: var(--gray); }
+  .clients [role='tab']:hover { background: var(--hover); color: var(--ink); }
+  .clients [aria-selected='true'] { background: var(--press); color: var(--ink); }
+  .connect [role='tabpanel'] { display: grid; gap: 6px; align-content: start; min-height: 400px; }
+  .connect h3:not(:first-child) { margin-top: 14px; }
+  .joined { display: flex; gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--rule); color: var(--gray); text-wrap: pretty; }
+  .joined[data-on] { color: var(--agent); font-weight: 560; }
   .keyboard { columns: 2; column-gap: 30px; }
   .keyboard div { display: flex; gap: 12px; padding: 4px 0; break-inside: avoid; border-bottom: 1px solid var(--rule); }
   .keyboard dt { width: 128px; flex: none; font-weight: 560; }
@@ -458,6 +467,7 @@
   .begin section .copyable { flex-direction: column; }
   .recent { border-left: 1px solid var(--rule); padding-left: 56px; display: grid; gap: 16px; align-content: start; }
   .recent > header { display: flex; justify-content: space-between; align-items: center; }
+  .samples { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .posters { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 24px 20px; }
   .posters article { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 4px; align-items: start; }
   .posters article > div:first-of-type { display: grid; min-width: 0; }

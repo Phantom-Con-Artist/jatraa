@@ -3,21 +3,25 @@ import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** Separate programs that Jatraa runs. The installer brings them along. */
+/** Separate programs that Jatraa runs. */
 export type Program = 'ffmpeg' | 'ffprobe' | 'magick';
 
 const OWN = fileURLToPath(new URL('../vendor/bin/', import.meta.url));
 const known = new Map<Program, string>();
 const usable = (path: string) => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } };
 
-/** Named by an environment variable such as JATRAA_FFMPEG, shipped with Jatraa, or installed on the computer. */
+/** Named by an environment variable such as JATRAA_FFMPEG, lying in vendor/bin, or installed on the computer. */
 export function findProgram(name: Program): string {
   const cached = known.get(name);
   if (cached) return cached;
   const file = process.platform === 'win32' ? `${name}.exe` : name;
   const places = [process.env[`JATRAA_${name.toUpperCase()}`], join(OWN, file), ...(process.env.PATH ?? '').split(delimiter).map((dir) => join(dir, file))];
   const path = places.find((p): p is string => !!p && usable(p));
-  if (!path) throw new Error(`${name === 'magick' ? 'ImageMagick' : name} is missing. It comes with the Jatraa installer; from a checkout, install it or run "npm run tools"`);
+  if (!path) {
+    const [linux, mac, windows] = name === 'magick' ? ['imagemagick', 'imagemagick', 'ImageMagick.ImageMagick'] : ['ffmpeg', 'ffmpeg', 'Gyan.FFmpeg'];
+    const how = process.platform === 'darwin' ? `brew install ${mac}` : process.platform === 'win32' ? `winget install ${windows}` : `sudo apt install ${linux}`;
+    throw new Error(`${name === 'magick' ? 'ImageMagick' : name} is missing. Install it with "${how}", then start Jatraa again. If it is somewhere unusual, name it in JATRAA_${name.toUpperCase()}`);
+  }
   known.set(name, path);
   return path;
 }

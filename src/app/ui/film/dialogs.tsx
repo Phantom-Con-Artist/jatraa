@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import type { ExportOptions } from '../../../film/export.ts';
 import { Dialog, inSeconds } from './bits.tsx';
+import { Connect } from './connect.tsx';
 import { Choice } from './fields.tsx';
-import { Connect } from './home.tsx';
 import { player } from './player.ts';
 import { attempt, useFilm, view } from './store.ts';
 

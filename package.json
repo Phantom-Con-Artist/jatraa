@@ -1,8 +1,26 @@
 {
   "name": "jatraa",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "See, discuss and change web animation together with AI agents that cannot watch video.",
+  "description": "The motion design studio you share with your AI agent: films as data, one live timeline, every step reversible.",
+  "keywords": [
+    "motion-design",
+    "motion-graphics",
+    "animation",
+    "video",
+    "ai-agents",
+    "mcp",
+    "electron",
+    "webgl2",
+    "timeline"
+  ],
+  "homepage": "https://github.com/Phantom-Con-Artist/jatraa#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Phantom-Con-Artist/jatraa.git"
+  },
+  "bugs": "https://github.com/Phantom-Con-Artist/jatraa/issues",
+  "license": "MIT",
   "type": "module",
   "main": "src/app/main.ts",
   "desktopName": "jatraa.desktop",

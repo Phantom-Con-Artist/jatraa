@@ -2,13 +2,15 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Desk, type Guest } from './desk.ts';
 import { EditError } from './edit.ts';
 import { exportFilm, type ExportOptions, type Report } from './export.ts';
 import { newFilm, type Film } from './format.ts';
 import { moments } from './outline.ts';
-import { FILE, OWN } from './project.ts';
+import { FILE, loadFilm, OWN } from './project.ts';
 import { Rig } from './host/rig.ts';
+import { SAMPLES } from './library/samples.ts';
 
 /** A file being made. Making it goes on while the film changes: it shows the film as it was when it was asked for. */
 export interface Job { id: number; title: string; who: string; state: 'waiting' | 'running' | 'done' | 'failed' | 'stopped'; done: number; total: number; text: string; file?: string; error?: string; report?: Report }
@@ -148,13 +150,29 @@ export class Workshop extends EventEmitter<Events> {
 
   async create({ name, folder, ...more }: NewFilm, cwd = this.home): Promise<Place> {
     if (!name?.trim()) throw new EditError('A film needs a name');
-    let path = folder ? resolve(cwd, folder) : join(this.home, slug(name));
-    if (!folder) for (let n = 2; existsSync(path); n++) path = join(this.home, `${slug(name)} ${n}`);
+    const path = folder ? resolve(cwd, folder) : this.#free(name);
     const size = { width: more.width, height: more.height, fps: more.fps, length: more.length, background: more.background };
     const film = newFilm(name.trim(), Object.fromEntries(Object.entries(size).filter(([, v]) => v !== undefined)));
     mkdirSync(path, { recursive: true });
     Desk.create(path, film).close();
     return this.open(path);
+  }
+
+  /** A copy of a film that comes along, so that the original stays as it is. */
+  sample(id: string): Promise<Place> {
+    if (!SAMPLES.some((s) => s.id === id)) throw new EditError(`There is no sample "${id}". There are ${SAMPLES.map((s) => s.id).join(' and ')}`);
+    const { film } = loadFilm(fileURLToPath(new URL(`../../samples/${id}`, import.meta.url)));
+    const path = this.#free(film.name);
+    mkdirSync(path, { recursive: true });
+    Desk.create(path, film).close();
+    return this.open(path);
+  }
+
+  /** A folder of that name that is not taken. */
+  #free(name: string): string {
+    let path = join(this.home, slug(name));
+    for (let n = 2; existsSync(path); n++) path = join(this.home, `${slug(name)} ${n}`);
+    return path;
   }
 
   /** A film by its folder, its file or its name. */

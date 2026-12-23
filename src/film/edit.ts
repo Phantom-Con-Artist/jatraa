@@ -1,4 +1,4 @@
-import { brokenBy, checkId, closest, EditError, looseKeys, nameFor, readEffect, readKeys, readLayer, readParams, readProperty, readTime, readUnits, readValue } from './check-value.ts';
+import { brokenBy, checkId, closest, EditError, isEffectName, looseKeys, nameFor, readEffect, readKeys, readLayer, readNamedEffect, readParams, readProperty, readTime, readUnits, readValue } from './check-value.ts';
 import { bezierOf } from './ease.ts';
 import { arrivalOf } from './events.ts';
 import { rand } from './expr.ts';
@@ -167,13 +167,13 @@ function setProperties(draft: Draft, id: string, properties: Record<string, unkn
       else slot.put(name.startsWith('values.') ? (typeof value === 'object' ? looseKeys(value, draft.film, slot.what) : value) : readValue(slot.spec, value, draft.film, slot.what));
       continue;
     }
-    if (!(name in specsOf(layer.type)) && !['at', 'length', 'effects', 'units'].includes(name) && EFFECTS[name] && value !== undefined) {
+    if (isEffectName(layer.type, name) && value !== undefined) {
       // An effect by its own name: null takes it off, an object changes it.
       const l = draft.layer(id);
       const effects = l.effects ?? [];
       const i = effects.findIndex((e) => (e.id ?? e.type) === name);
       if (value === null) l.effects = effects.filter((_, k) => k !== i);
-      else { const next = readEffect({ ...(i >= 0 ? effects[i] : {}), ...(typeof value === 'object' ? value : {}), type: name }, draft.film, `${id}.${name}`) as Effect; l.effects = i >= 0 ? effects.map((e, k) => (k === i ? next : e)) : [...effects, next]; }
+      else { const next = readNamedEffect(name, value, effects[i], draft.film, `${id}.${name}`); l.effects = i >= 0 ? effects.map((e, k) => (k === i ? next : e)) : [...effects, next]; }
       continue;
     }
     const before = layer[name];
@@ -183,7 +183,13 @@ function setProperties(draft: Draft, id: string, properties: Record<string, unkn
     if (isAnimated(before) && before.keys && before.keys.length > 1 && !(isAnimated(next) && next.keys)) draft.notes.push(`${id}.${name} had ${before.keys.length} keys and now ${isAnimated(next) ? 'follows a rule' : 'stays the same all the time'}`);
     const l = draft.layer(id);
     if (next === undefined) delete l[name]; else l[name] = next;
+    if (name === 'path') showPath(draft, id);
   }
+}
+/** A shape that gets a path becomes one, unless it was told what to be. */
+function showPath(draft: Draft, id: string) {
+  const { type, path, shape } = draft.peek(id);
+  if (type === 'shape' && path !== undefined && shape === undefined) draft.layer(id).shape = 'path';
 }
 
 /** Where a new or moved layer goes: into a group, before or after another, or on top. */
@@ -328,6 +334,7 @@ const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void
       }
       const first = !isAnimated(now) || !now.keys?.length;
       mergeKeys(slot, readKeys(slot.spec, [[at, v, edit.ease]], draft.film, slot.what));
+      if (slot.layer && slot.what === `${slot.layer}.path`) showPath(draft, slot.layer);
       if (first && at > 0 && !isAnimated(now)) {
         // The value it had so far is where the motion starts.
         const base = now === undefined ? slot.spec.rest : now;

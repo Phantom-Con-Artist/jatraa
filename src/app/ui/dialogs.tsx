@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type { Action } from '../../capture.ts';
+import { clients, type Setup } from '../../connect.ts';
 import { call, ui } from './client.ts';
 import { Dialog, TimeField } from './controls.tsx';
 import { SheetImage } from './feed-view.tsx';
@@ -17,26 +18,16 @@ export function Dialogs() {
   return null;
 }
 
-const quote = (word: string) => (/^[\w./:@=-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
-
 function Connect({ onClose }: { onClose: () => void }) {
-  const [setup, setSetup] = useState<Awaited<ReturnType<typeof window.desktop.agentSetup>>>();
+  const [setup, setSetup] = useState<Setup>();
   useEffect(() => { void window.desktop.agentSetup().then(setSetup); }, []);
   if (!setup) return null;
-  const { command, args, env } = setup;
-  const variables = Object.entries(env);
-  // The name comes first, or it would be read as one more variable.
-  const claude = ['claude mcp add --scope user jatraa', ...variables.map(([k, v]) => `-e ${k}=${quote(v)}`), '--', ...[command, ...args].map(quote)].join(' ');
-  const json = JSON.stringify({ mcpServers: { jatraa: { command, args, ...(variables.length && { env }) } } }, null, 2);
+  // Looking into pages takes other tools than making films, so it is a server of its own.
+  const all = clients({ ...setup, args: [...setup.args, 'pages'] }, { name: 'jatraa-pages', windows: window.desktop.platform === 'win32' });
   return (
     <Dialog title="Connect an agent" onClose={onClose}>
       <p>Any agent that speaks MCP can join. It sees this page, your notes and your changes, and what it proposes waits here for your decision.</p>
-      <h3>Claude Code</h3>
-      <p>Run this once in a terminal, then start a new session.</p>
-      <Copyable text={claude} />
-      <h3>Other agents</h3>
-      <p>Add this to the agent’s MCP settings.</p>
-      <Copyable text={json} />
+      {all.filter((c) => ['claude', 'codex', 'other'].includes(c.id)).map((c) => <Fragment key={c.id}><h3>{c.name}</h3><p>{c.where}</p><Copyable text={c.text} /></Fragment>)}
       <p className="soft">An agent hears from you whenever it uses Jatraa. Ask it to wait for you when you want it to stay around.</p>
     </Dialog>
   );

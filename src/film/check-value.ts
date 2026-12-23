@@ -1,7 +1,7 @@
 import { parseColor } from './color.ts';
 import { canonicalEase, CURVES, SPECIAL, type Ease } from './ease.ts';
 import { compile } from './expr.ts';
-import { COPIES, EFFECTS, isAnimated, specsOf, STRUCTURE, TYPES, walk, type Film, type Key, type Layer, type LayerType, type Spec } from './format.ts';
+import { COPIES, EFFECTS, isAnimated, specsOf, STRUCTURE, TYPES, walk, type Effect, type Film, type Key, type Layer, type LayerType, type Spec } from './format.ts';
 import { parsePath } from './path.ts';
 import { lookUp, parsePaint } from './track.ts';
 
@@ -170,6 +170,14 @@ export function readEffect(raw: unknown, film: Film, what: string): Record<strin
   return { type, ...(id === undefined ? {} : { id }), ...(off ? { off: true } : {}), ...readParams(effect.params, params, film, what, String(type)) };
 }
 
+/** An effect by its own name, as in {"glow": {"radius": 60}}: does this name mean one on this type of layer? */
+export const isEffectName = (type: LayerType, name: string) => name in EFFECTS && !(name in specsOf(type)) && !STRUCTURE.includes(name);
+/** What stands next to that name, put on top of what the effect was. */
+export function readNamedEffect(name: string, value: unknown, now: Effect | undefined, film: Film, what: string): Effect {
+  if (value !== true && (typeof value !== 'object' || value === null || Array.isArray(value))) throw new EditError(`${what}: ${name} is an effect here and takes an object, such as ${JSON.stringify({ [name]: Object.fromEntries(Object.entries(EFFECTS[name]!.params).slice(0, 2).map(([key, spec]) => [key, spec.rest])) })}`);
+  return readEffect({ ...now, ...(value === true ? {} : value), type: name }, film, what) as Effect;
+}
+
 export function readParams(specs: Record<string, Spec>, params: Record<string, unknown>, film: Film, what: string, owner: string): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(params)) {
@@ -269,7 +277,10 @@ export function readLayer(raw: unknown, film: Film, taken: Set<string>, faults?:
   const id = checkId(given ?? nameFor(type, properties, taken), taken);
   taken.add(id);
   const layer: Layer = { id, type: type as LayerType };
-  for (const [name, value] of Object.entries(properties)) if (value !== null && value !== undefined) attempt(`${id}.${name}`, faults, () => { layer[name] = readProperty(layer, name, value, film); });
+  const named: Effect[] = [];
+  for (const [name, value] of Object.entries(properties)) if (value !== null && value !== undefined) attempt(`${id}.${name}`, faults, () => { if (isEffectName(layer.type, name)) named.push(readNamedEffect(name, value, undefined, film, `${id}.${name}`)); else layer[name] = readProperty(layer, name, value, film); });
+  if (named.length) layer.effects = [...(layer.effects ?? []), ...named];
+  if (type === 'shape' && layer.path !== undefined) layer.shape ??= 'path'; // whoever gives a path wants to see it
   if (layers !== undefined) {
     if (type !== 'group') throw new EditError(`${id}: only a group can hold layers`);
     if (!Array.isArray(layers)) throw new EditError(`${id}.layers must be a list`);
