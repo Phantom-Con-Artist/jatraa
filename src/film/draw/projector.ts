@@ -3,7 +3,7 @@ import { EFFECTS, type Film, type Layer } from '../format.ts';
 import { readGrade, MAX_CURVE } from '../grade.ts';
 import { IDENTITY, invertPlane, multiply, plane, project, scaleAt, type Mat4 } from '../matrix.ts';
 import { ellipsePath, pathBounds, polygonPath, rectPath, trimPath, wobblePath, type Path } from '../path.ts';
-import { boxOf, Scene, shapeGeometry, type Box, type Drawn, type DrawnEffect, type Geometry, type Measure, type Moment, type Props, type Sounds } from '../scene.ts';
+import { boxOf, cover, join, Scene, shapeGeometry, type Box, type Drawn, type DrawnEffect, type Geometry, type Measure, type Moment, type Props, type Sounds } from '../scene.ts';
 import { standsStill, type Gradient, type Paint } from '../track.ts';
 import { Assets, svgSize, type Loaded } from './assets.ts';
 import { Gl, type Surface, type Uniform } from './gl.ts';
@@ -655,7 +655,6 @@ function same(a: Drawn, b: Drawn): boolean {
 const list = (b: Box): number[] => [b.left, b.top, b.right, b.bottom];
 const visible = (paint: Paint): boolean => (Array.isArray(paint) ? paint[3] > 0 : paint.stops.some(([, c]) => c[3] > 0));
 const holds = (node: Drawn, only: ReadonlySet<string>): boolean => !!node.children?.some((c) => only.has(c.id) || holds(c, only));
-const join = (a: Box | null, b: Box | null): Box | null => (!a ? b : !b ? a : { left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) });
 const plain = (values: unknown): unknown => values;
 const hashes = new WeakMap<Layer, string>();
 function hashOf(layer: Layer): string {
@@ -664,21 +663,10 @@ function hashOf(layer: Layer): string {
   return hash;
 }
 
-/** The frame area a flat rectangle covers. Anything that reaches behind the camera counts as covering everything. */
 /** A box with room for the soft edge of the last pixel, on each side by that side's own scale. */
 function aPixelMore(b: Box, matrix: Mat4, more = 0): Box {
   const [x, y] = scaleAt(matrix).map((s) => more + 1.5 / Math.max(1e-4, s)) as [number, number];
   return { left: b.left - x, top: b.top - y, right: b.right + x, bottom: b.bottom + y };
-}
-
-export function cover(m: Mat4, b: Box, all: Box): Box {
-  let sum: Box | null = null;
-  for (const [x, y] of [[b.left, b.top], [b.right, b.top], [b.right, b.bottom], [b.left, b.bottom]] as const) {
-    const [px, py, w] = project(m, x, y);
-    if (w < 1e-3) return all;
-    sum = join(sum, { left: px, top: py, right: px, bottom: py });
-  }
-  return sum!;
 }
 
 function areaOf(box: Box | null, pad: number, within: Box): Area | null {

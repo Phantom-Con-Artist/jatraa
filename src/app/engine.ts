@@ -1,6 +1,7 @@
 import type { MessagePortMain } from 'electron';
 import { pagesRoom } from '../agent.ts';
 import { filmRoom } from '../film/agent.ts';
+import { personMethods, type FromFilms, type PersonMethods } from '../film/person.ts';
 import { Workshop } from '../film/workshop.ts';
 import { humanMethods, type HumanMethods } from '../human.ts';
 import { listen } from '../link.ts';
@@ -13,9 +14,11 @@ import type { Take } from '../studio.ts';
  * The window talks to it over a private port, agents over the local socket.
  */
 
-export type ToEngine = { id: number; method: keyof HumanMethods | 'replay'; params?: unknown };
+export type ToEngine = { id: number; params?: unknown } & ({ method: keyof HumanMethods | 'replay' } | { film: keyof PersonMethods });
 export type FromEngine =
   | { id: number; result?: unknown; error?: string }
+  /** Everything about films. */
+  | { films: FromFilms }
   | { state: SessionState }
   | { take: Omit<Take, 'frames'> }
   | { frame: { key: string; us: number; data: Uint8Array } }
@@ -27,6 +30,7 @@ const store = new Store(process.argv[2]!);
 const session = new Session({ shared: true, store });
 const workshop = new Workshop({ shared: true });
 const methods = humanMethods(session, store) as Record<string, (params: any) => unknown>;
+const person = personMethods(workshop, (films) => post({ films }), (text) => process.parentPort.postMessage({ notify: text }));
 let window: MessagePortMain | null = null;
 /** Takes the current window has heard of. */
 let introduced = new Set<string>();
@@ -64,14 +68,22 @@ function replay(key: string) {
 session.on('state', () => post({ state: session.state }));
 session.studio!.on('timeline', introduce).on('frame', sendFrame).on('end', introduce);
 session.on('notify', (notice) => process.parentPort.postMessage({ notify: notice }));
+// Remembered outside this process, in case it has to be started again.
+workshop.on('shown', () => process.parentPort.postMessage({ shown: workshop.shown?.folder ?? null }));
 
 function connect(port: MessagePortMain) {
   window?.close();
   window = port;
   introduced = new Set();
   port.on('message', async ({ data }: { data: ToEngine }) => {
-    const { id, method, params } = data;
+    const { id, params } = data;
     try {
+      if ('film' in data) {
+        if (!Object.hasOwn(person.methods, data.film)) throw new Error(`Unknown request: ${data.film}`);
+        post({ id, result: await person.methods[data.film](params as never) });
+        return;
+      }
+      const { method } = data;
       if (method === 'replay') { replay((params as { key: string }).key); post({ id }); return; }
       if (!Object.hasOwn(methods, method)) throw new Error(`Unknown request: ${method}`);
       post({ id, result: await methods[method]!(params) });
@@ -81,13 +93,14 @@ function connect(port: MessagePortMain) {
   });
   port.start();
   post({ state: session.state });
+  person.tell();
   if (problem) post({ problem });
   tellNotice();
 }
 
 process.parentPort.on('message', async ({ data, ports }) => {
   if (data.window) connect(ports[0]!);
-  if (data.open) try { await methods.open!(data.open); } catch (error) { notice = message(error); tellNotice(); }
+  if (data.open || data.film) try { await (data.film ? person.methods.open({ target: data.film }) : methods.open!(data.open)); } catch (error) { notice = message(error); tellNotice(); }
   if (data.resume) {
     const [page] = store.recent(1);
     if (page) await session.open('human', page).catch(() => {}); // the start screen is there instead

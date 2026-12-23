@@ -26,6 +26,49 @@ export function follow(event: { currentTarget: Element; pointerId: number }, mov
   target.addEventListener('pointercancel', stop);
 }
 
+/** A drag that starts only once the pointer has really moved. Escape takes it back. */
+export function drag(event: { currentTarget: Element; pointerId: number; clientX: number; clientY: number }, { move, end, click, cancel }: { move(dx: number, dy: number, event: PointerEvent): void; end?(): void; click?(event: PointerEvent): void; cancel?(): void }) {
+  const { clientX, clientY, pointerId } = event;
+  const { cursor } = getComputedStyle(event.currentTarget);
+  const root = document.documentElement;
+  let state: 'still' | 'moving' | 'over' = 'still';
+  const moved = (e: PointerEvent) => {
+    if (e.pointerId !== pointerId || state === 'over') return;
+    const [dx, dy] = [e.clientX - clientX, e.clientY - clientY];
+    if (state === 'still') {
+      if (Math.hypot(dx, dy) < 3) return;
+      state = 'moving';
+      // What is dragged may be drawn anew on the way, so something that stays holds the pointer.
+      root.setPointerCapture(pointerId);
+      root.style.cursor = cursor;
+    }
+    move(dx, dy, e);
+  };
+  const stop = (e: PointerEvent) => {
+    if (e.pointerId !== pointerId) return;
+    const was = state;
+    state = 'over';
+    root.style.cursor = '';
+    window.removeEventListener('pointermove', moved);
+    window.removeEventListener('pointerup', stop);
+    window.removeEventListener('pointercancel', stop);
+    window.removeEventListener('keydown', escape, true);
+    if (was === 'moving') { if (e.type === 'pointercancel') cancel?.(); else end?.(); } else if (was === 'still' && e.type === 'pointerup') click?.(e);
+  };
+  const escape = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || state === 'over') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (state === 'moving') cancel?.();
+    state = 'over';
+    root.style.cursor = '';
+  };
+  window.addEventListener('pointermove', moved);
+  window.addEventListener('pointerup', stop);
+  window.addEventListener('pointercancel', stop);
+  window.addEventListener('keydown', escape, true);
+}
+
 /** Wheel events that may be stopped from scrolling. React cannot attach such listeners itself. */
 export function useWheel(ref: React.RefObject<HTMLElement | null>, handler: (event: WheelEvent) => void) {
   const latest = useRef(handler);

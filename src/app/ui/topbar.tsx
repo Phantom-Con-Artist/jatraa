@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { perform, remote, ui } from './client.ts';
 import { IconButton } from './controls.tsx';
 import { prettyAddress, shortAddress } from './format.ts';
+import { Button } from './film/bits.tsx';
+import { shell, WindowButtons } from './film/top.tsx';
 import * as Icon from './icons.tsx';
 
 export const DEFAULTS = { width: 1280, height: 720, fps: 60 };
@@ -22,8 +24,7 @@ export function TopBar() {
   const busy = remote.use((s) => s.state!.busy);
   return (
     <header className="topbar">
-      <Icon.Pegs />
-      <b className="brand">Jatraa</b>
+      <span className="studio"><Button className="quiet" icon="video" title="Back to the films" onClick={() => shell.set({ place: 'films' })}>Films</Button></span>
       {page && (
         <>
           <Address url={page.url} />
@@ -35,6 +36,7 @@ export function TopBar() {
       {busy && page && <span className="busy">{busy}</span>}
       <span className="space" />
       <People />
+      <span className="studio"><WindowButtons /></span>
     </header>
   );
 }

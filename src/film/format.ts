@@ -112,6 +112,8 @@ export interface Spec {
   still?: boolean;
   /** Which part of the properties panel it belongs to. */
   group?: string;
+  /** What 0 stands for, when it is not simply nothing. */
+  zero?: string;
 }
 
 const number = (rest: number, unit: Spec['unit'], about: string, more: Partial<Spec> = {}): Spec => ({ kind: 'number', rest, unit, about, ...more });
@@ -175,7 +177,7 @@ const FONT: Record<string, Spec> = {
   size: number(120, 'px', 'type size', { min: 1, group: 'text' }),
   tracking: number(0, 'em', 'space between letters', { step: 0.005, group: 'text' }),
   leading: number(1.1, '', 'line height against the size', { step: 0.01, group: 'text' }),
-  width: number(0, 'px', 'wraps lines at this width; 0 never wraps', { min: 0, group: 'text' }),
+  width: number(0, 'px', 'wraps lines at this width; 0 never wraps', { min: 0, group: 'text', zero: 'no wrap' }),
   align: choice('center', ['left', 'center', 'right'], 'of the lines', { group: 'text' }),
   fill: { kind: 'paint', rest: '#ffffff', about: 'colour, or a gradient: {gradient: "linear", angle: 90, stops: [[0, "#fff"], [1, "#888"]]}', group: 'look' },
   stroke: { kind: 'paint', rest: '#00000000', about: 'outline colour or gradient', group: 'look' },
@@ -183,8 +185,8 @@ const FONT: Record<string, Spec> = {
 };
 
 const SIZED = (width: number, height: number): Record<string, Spec> => ({
-  width: number(width, 'px', 'width', { min: 0, group: 'shape' }),
-  height: number(height, 'px', 'height', { min: 0, group: 'shape' }),
+  width: number(width, 'px', 'width', { min: 0, group: 'shape', ...(!width && { zero: 'auto' }) }),
+  height: number(height, 'px', 'height', { min: 0, group: 'shape', ...(!height && { zero: 'auto' }) }),
 });
 
 export const TYPES = {
@@ -203,7 +205,7 @@ export const TYPES = {
     cap: choice('round', ['round', 'butt', 'square'], 'line ends', { group: 'look' }),
     join: choice('round', ['round', 'miter', 'bevel'], 'line corners', { group: 'look' }),
     dash: number(0, 'px', 'length of dashes; 0 draws a whole line', { min: 0, group: 'look' }),
-    gap: number(0, 'px', 'between dashes; 0 is the same as the dash', { min: 0, group: 'look' }),
+    gap: number(0, 'px', 'between dashes; 0 is the same as the dash', { min: 0, group: 'look', zero: 'as dash' }),
     dashOffset: number(0, 'px', 'moves the dashes along', { group: 'look' }),
     trimStart: share(0, 'draws the line from here', { group: 'draw' }),
     trimEnd: share(1, 'to here: key it from 0 to 1 to draw the line', { group: 'draw' }),
@@ -250,7 +252,7 @@ export const TYPES = {
     make: choice('', ['', 'whoosh', 'riser', 'impact', 'click', 'tick', 'swell', 'drone'], 'instead of src: a sound made here, no samples to license', { group: 'sound' }),
     lands: number(-1, 'ms', 'when the made sound is loudest, within the parent. Sets the start for you', { still: true, group: 'sound' }),
     weight: share(0.5, 'of a made sound: 0 light, 1 heavy', { still: true, group: 'sound' }),
-    pitch: number(0, 'Hz', 'of a swell or drone; 0 is its usual one', { min: 0, still: true, group: 'sound' }),
+    pitch: number(0, 'Hz', 'of a swell or drone; 0 is its usual one', { min: 0, still: true, group: 'sound', zero: 'usual' }),
     gain: number(0, 'dB', 'loudness', { min: -80, max: 24, group: 'sound' }),
     pan: number(0, '', '-1 left, 1 right', { min: -1, max: 1, step: 0.01, group: 'sound' }),
     skip: number(0, 'ms', 'starts this far into the sound', { min: 0, still: true, group: 'sound' }),

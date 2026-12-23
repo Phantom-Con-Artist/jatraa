@@ -212,7 +212,7 @@ async function filmReport(call: Call, { from, to, depth }: { from?: unknown; to?
     ...summary(film, call.place.folder), '',
     ...(lines.length ? ['Layers, back to front, with their times in the film', ...lines.map((l) => `  ${l}`)] : [film.layers.length ? 'No layer in this stretch' : 'There are no layers yet. library {"about": "start"} is the edit language, library {"about": "procedure"} the way from an idea to a finished film.']),
     ...(plan ? ['', `Plan: ${plan.length > 5000 ? `${plan.slice(0, 5000)}…` : plan}`] : []),
-    ...(desk.requests.length ? ['', 'Open requests of the person', ...desk.requests.map((r) => `  ${r.id}${r.about ? ` about ${desk.whereabouts(r.about)}` : ''}: ${r.text}${r.task === 'doing' ? ` (${r.taken} is on it)` : ''}`)] : []),
+    ...(desk.requests.length ? ['', 'Open requests of the person', ...desk.requests.map((r) => `  ${r.id}${r.about ? ` ${desk.whereabouts(r.about)}` : ''}: ${r.text}${r.task === 'doing' ? ` (${r.taken} is on it)` : ''}`)] : []),
     ...(recent.length ? ['', 'Latest steps', ...recent.map(stepLine)] : []),
     ...(others.length ? ['', `Also in this film: ${others.join('; ')}`] : []),
     ...(call.workshop.shared && call.workshop.shown === call.place ? ['', `The person has it open, at ${when(desk.focus.T, film.fps)}${desk.focus.layers.length ? ` with ${desk.focus.layers.join(', ')} selected` : ''}`] : []),
@@ -255,7 +255,7 @@ export const TOOLS = {
 {"add": {"id": "title", "type": "text", "text": "Hello", "size": 160, "y": -40}}  {"set": "title", "fill": "$accent", "opacity": [[0, 0], [300, 1]]}
 {"key": "title.x", "at": 500, "v": 40, "ease": "settle"}  {"move": "rise", "on": "title"}  {"look": "warm print"}  {"land": "title", "on": "drop"}
 {"film": {"length": 8000, "values": {"accent": "#e2472b"}}}  {"mark": "drop", "at": 3500}  {"remove": "title"}  {"fit": "title", "width": 1400}
-Also unkey, order, shift, stagger, retime, copy, rename, group, ungroup, split, draw, undraw, unmark.
+Also unkey, order, shift, trim, stagger, retime, copy, rename, group, ungroup, split, draw, undraw, unmark.
 Answers with what changed, where the layers are now, and what cannot be drawn.`,
     input: {
       edits: z.union([z.array(z.record(z.string(), z.unknown())), z.string()]).describe('The list of edits'),

@@ -3,31 +3,37 @@
 @import '@fontsource/ibm-plex-sans/latin-600.css';
 @import '@fontsource/ibm-plex-mono/latin-400.css';
 
+@import './film/film.css';
+
 /*
  * An animator's light table. Greys are neutral so that they do not tint the page being judged.
  * Orange marks what the person did. Blue marks what an agent did, after the "non-photo blue"
  * pencil that animators sketch with before the final line.
  */
 :root {
-  color-scheme: light dark;
-  --desk: light-dark(#d9dbde, #17181a);
-  --paper: light-dark(#f4f5f6, #222326);
-  --raised: light-dark(#ffffff, #2d2e32);
-  --edge: light-dark(#cdd0d5, #3a3c41);
-  --ink: light-dark(#1c1d20, #eceae5);
-  --soft: light-dark(#555962, #a6a8ad);
-  --faint: light-dark(#6c7078, #8b8d93);
-  --you: light-dark(#8f5c06, #f2b04b);
-  --you-fill: light-dark(#eba637, #f2b04b);
-  --ai: light-dark(#0d6696, #7cc4ee);
-  --ai-fill: light-dark(#3d9dd3, #7cc4ee);
-  --bad: light-dark(#b3261e, #ff8577);
+  color-scheme: light;
+  --desk: #d9dbde;
+  --paper: #f4f5f6;
+  --raised: #ffffff;
+  --edge: #cdd0d5;
+  --ink: #1c1d20;
+  --soft: #555962;
+  --faint: #6c7078;
+  --you: #8f5c06;
+  --you-fill: #eba637;
+  --ai: #0d6696;
+  --ai-fill: #3d9dd3;
+  --bad: #b3261e;
   --mono: 'IBM Plex Mono', ui-monospace, monospace;
 }
 
+html, body, #root { height: 100%; margin: 0; }
+body { overflow: hidden; background: #fafafa; }
+
+@scope (.pages) {
 * { box-sizing: border-box; margin: 0; }
-html, body, #root, .app { height: 100%; }
-body { font: 13px/1.45 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink); background: var(--desk); font-variant-numeric: tabular-nums; overflow: hidden; user-select: none; cursor: default; }
+.app { height: 100%; }
+:scope { height: 100%; font: 13px/1.45 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink); background: var(--desk); font-variant-numeric: tabular-nums; overflow: hidden; user-select: none; cursor: default; }
 p, pre, li, dd, .mono.name { user-select: text; }
 h1, h2, h3 { font-size: 13px; font-weight: 600; text-wrap: balance; }
 p, li { text-wrap: pretty; }
@@ -76,9 +82,8 @@ input[type='checkbox'] { accent-color: var(--you-fill); margin: 0; }
 /* Frame */
 .app { display: flex; flex-direction: column; }
 .app[data-dropping]::after { content: 'Drop to open'; position: fixed; inset: 8px; z-index: 9; display: grid; place-items: center; font-size: 20px; border: 2px dashed var(--you-fill); border-radius: 10px; background: color-mix(in srgb, var(--desk) 85%, transparent); }
-.topbar { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px; background: var(--paper); border-bottom: 1px solid var(--edge); flex: none; }
-.pegs { color: var(--you-fill); }
-.brand { margin-right: 8px; }
+.topbar { app-region: drag; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 6px 0 12px; background: var(--paper); border-bottom: 1px solid var(--edge); flex: none; }
+.topbar :is(button, input, form, [popover]) { app-region: no-drag; }
 .address { flex: 0 1 460px; min-width: 140px; }
 .address input { width: 100%; }
 .busy { color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -348,3 +353,4 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 .toast[data-shown] { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 14px; border-radius: 8px; background: var(--raised); border: 1px solid var(--edge); box-shadow: 0 6px 24px rgb(0 0 0 / 0.3); overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) { .person i[data-busy] { animation: none; } }
+}

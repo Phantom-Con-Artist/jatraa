@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { otherView, perform, remote, ui, useFilm, useOther, useView } from './client.ts';
+import { otherView, perform, remote, toast, ui, useFilm, useOther, useView } from './client.ts';
 import { IconButton, Segments } from './controls.tsx';
 import { Dialogs } from './dialogs.tsx';
+import { Button } from './film/bits.tsx';
+import { Home } from './film/home.tsx';
+import { studio, view } from './film/store.ts';
+import { Studio } from './film/studio.tsx';
+import { shell } from './film/top.tsx';
 import * as Icon from './icons.tsx';
 import { Panel } from './panel.tsx';
 import { player } from './player.ts';
@@ -13,15 +18,15 @@ import { Start } from './start.tsx';
 import { TimelinePanel } from './timeline.tsx';
 import { openFile, openPage, TopBar } from './topbar.tsx';
 
-function App() {
-  const ready = remote.use((s) => s.state !== null);
+/** Looking into a web page that exists already. */
+function Pages() {
+  useShortcuts();
   const url = remote.use((s) => s.state?.page?.url);
   const problem = remote.use((s) => s.problem);
   const [dropping, setDropping] = useState(false);
-  if (!ready) return null;
   const accept = (event: DragEvent) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDropping(true); } };
   return (
-    <div className="app" data-dropping={dropping || undefined} onDragEnter={accept} onDragOver={accept}
+    <div className="pages"><div className="app" data-dropping={dropping || undefined} onDragEnter={accept} onDragOver={accept}
       onDragLeave={(event) => { if (!event.relatedTarget) setDropping(false); }}
       onDrop={(event) => {
         event.preventDefault();
@@ -34,7 +39,7 @@ function App() {
       {url ? <Workspace key={url} /> : <Start />}
       <Dialogs />
       <Toast />
-    </div>
+    </div></div>
   );
 }
 
@@ -142,15 +147,39 @@ function useShortcuts() {
 }
 
 window.desktop.onCommand((name) => {
-  if (name === 'address') focusAddress();
-  if (name === 'open-file') void openFile();
-  if (name === 'reload' && remote.get().state?.page) void perform('reload');
-  if (name === 'connect' || name === 'shortcuts') ui.set({ dialog: name });
+  const pages = shell.get().place === 'pages';
+  if (name === 'address') { shell.set({ place: 'pages' }); setTimeout(focusAddress, 0); }
+  if (name === 'open-file' && pages) void openFile();
+  if (name === 'reload' && pages && remote.get().state?.page) void perform('reload');
+  if (name === 'connect' || name === 'shortcuts') { if (pages) ui.set({ dialog: name }); else view.set({ dialog: name }); }
 });
 
+/** A film that opens comes to the front, and so does a page while no film is open. */
+let seen = { folder: null as string | null, page: null as string | null };
+const arrive = () => {
+  const now = { folder: studio.get().folder, page: remote.get().state?.page?.url ?? null };
+  if (now.folder !== seen.folder && now.folder) shell.set({ place: 'films' });
+  else if (now.page !== seen.page && now.page) { if (now.folder) toast('A web page was opened for looking into. Close this film to see it.'); else shell.set({ place: 'pages' }); }
+  seen = now;
+};
+studio.subscribe(arrive);
+remote.subscribe(arrive);
+
 function Root() {
-  useShortcuts();
-  return <App />;
+  const connected = remote.use((s) => s.state !== null);
+  const known = studio.use((s) => s.known);
+  const place = shell.use((s) => s.place);
+  const making = studio.use((s) => s.film !== null);
+  if (!connected || !known) return null;
+  if (place === 'pages') return <Pages />;
+  return <>{making ? <Studio /> : <Home />}<FilmToast /></>;
+}
+
+function FilmToast() {
+  const text = ui.use((s) => s.toast);
+  const problem = remote.use((s) => s.problem);
+  if (text === null && !problem) return null;
+  return <div className="studio"><div className="toast" role="status"><span>{text ?? problem}</span><Button icon="close" label="Dismiss" onClick={() => { if (text !== null) ui.set({ toast: null }); else remote.set({ problem: null }); }} /></div></div>;
 }
 
 createRoot(document.getElementById('root')!).render(<Root />);

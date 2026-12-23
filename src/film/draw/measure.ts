@@ -1,6 +1,6 @@
 import { multiply, project, type Mat4, IDENTITY } from '../matrix.ts';
-import type { Box, Drawn } from '../scene.ts';
-import { cover, type Projector } from './projector.ts';
+import { cover, type Box, type Drawn } from '../scene.ts';
+import type { Projector } from './projector.ts';
 
 /** Where a layer is in the frame at one moment. Film pixels from the centre, like x and y in the film. */
 export interface Seen {
@@ -10,8 +10,10 @@ export interface Seen {
   box: Box;
   /** What can hold ink: for text this includes parts below the baseline. */
   ink: Box;
-  /** The point it turns around. */
-  x: number; y: number;
+  /** The point it turns around, in the frame and in the layer's own pixels. */
+  x: number; y: number; pivot: [number, number];
+  /** From the layer's own pixels to the frame, and from those of the sheet it is placed on. */
+  matrix: Mat4; sheet: Mat4;
   scale: number; rotation: number;
   /** Including that of the groups around it. */
   opacity: number;
@@ -37,10 +39,10 @@ export function seenAt(projector: Projector, T: number, { parts = false } = {}):
       const { geometry: { box, ownPivot }, props } = node;
       const all = opacity * node.opacity;
       const corners = ([[box.left, box.top], [box.right, box.top], [box.right, box.bottom], [box.left, box.bottom]] as const).map(([x, y]) => { const [px, py] = project(matrix, x, y); return [px, py] as [number, number]; });
-      const pivot = ownPivot || props.anchorX === undefined ? [0, 0] : [box.left + (box.right - box.left) * props.anchorX, box.top + (box.bottom - box.top) * props.anchorY];
-      const [x, y] = project(matrix, pivot[0]!, pivot[1]!);
+      const pivot: [number, number] = ownPivot || props.anchorX === undefined ? [0, 0] : [box.left + (box.right - box.left) * props.anchorX, box.top + (box.bottom - box.top) * props.anchorY];
+      const [x, y] = project(matrix, ...pivot);
       const across = [corners[1]![0] - corners[0]![0], corners[1]![1] - corners[0]![1]] as const;
-      const seen: Seen = { id: node.id, type: node.layer.type, copy: node.copy, corners, box: cover(matrix, box, EVERYWHERE), ink: cover(matrix, projector.inkOf(node), EVERYWHERE), x, y, scale: box.right > box.left ? Math.hypot(...across) / (box.right - box.left) : Math.hypot(matrix[0]!, matrix[1]!), rotation: (Math.atan2(across[1], across[0]) * 180) / Math.PI, opacity: all, path };
+      const seen: Seen = { id: node.id, type: node.layer.type, copy: node.copy, corners, box: cover(matrix, box, EVERYWHERE), ink: cover(matrix, projector.inkOf(node), EVERYWHERE), x, y, pivot, matrix, sheet: multiply(outer, node.sheet), scale: box.right > box.left ? Math.hypot(...across) / (box.right - box.left) : Math.hypot(matrix[0]!, matrix[1]!), rotation: (Math.atan2(across[1], across[0]) * 180) / Math.PI, opacity: all, path };
       if (node.layer.type === 'text') {
         seen.text = String(props.text);
         seen.size = props.size * seen.scale;

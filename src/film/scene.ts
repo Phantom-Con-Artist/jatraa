@@ -35,6 +35,8 @@ export interface Drawn {
   geometry: Geometry;
   /** From the layer's pixels to those of the picture it is drawn into, whose 0,0 is the centre. */
   matrix: Mat4;
+  /** The same for the sheet it is placed on: its parent's pixels, or the film's. */
+  sheet: Mat4;
   opacity: number;
   blur: number;
   color: Rgba | null; tint: number;
@@ -60,6 +62,18 @@ const EDGES = ['w', 'h', 'left', 'right', 'top', 'bottom'];
 export const SILENT: Sounds = { level: () => 0, beat: () => 0 };
 
 export const boxOf = (width: number, height: number): Box => ({ left: -width / 2, top: -height / 2, right: width / 2, bottom: height / 2 });
+export const join = (a: Box | null, b: Box | null): Box | null => (!a ? b : !b ? a : { left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) });
+/** The frame area a flat rectangle covers. Anything that reaches behind the camera counts as covering everything. */
+export function cover(m: Mat4, b: Box, all: Box): Box {
+  let sum: Box | null = null;
+  for (const [x, y] of [[b.left, b.top], [b.right, b.top], [b.right, b.bottom], [b.left, b.bottom]] as const) {
+    const [px, py, w] = project(m, x, y);
+    if (w < 1e-3) return all;
+    sum = join(sum, { left: px, top: py, right: px, bottom: py });
+  }
+  return sum!;
+}
+
 
 /** Sizes without a browser. Text is only estimated. */
 export const roughly: Measure = (layer, props, film) => {
@@ -507,7 +521,7 @@ export class Scene {
         const matrix = layer.type === 'adjust' ? world : multiply(world, this.#matrix(place, props, geometry, size, delta, dx, dy, dz));
         let blur = (props.blur ?? 0) + (delta?.blur ?? 0);
         if (lens.aperture > 0) { const [, , w] = project(matrix, 0, 0); blur += (lens.aperture * Math.abs((1 - w) * lens.eye - lens.focus)) / 1000; }
-        const node: Drawn = { id: layer.id, layer, place, props, t, inner: this.#inner(place, t, T, ci, cn), copy: i, geometry, matrix, opacity, blur, color: delta?.color ?? null, tint: delta?.tint ?? 0, effects: plan.effects.map((e) => ({ type: e.type, params: this.#all(place, e, `${e.id}.`, t, T, ci, cn) })) };
+        const node: Drawn = { id: layer.id, layer, place, props, t, inner: this.#inner(place, t, T, ci, cn), copy: i, geometry, matrix, sheet: world, opacity, blur, color: delta?.color ?? null, tint: delta?.tint ?? 0, effects: plan.effects.map((e) => ({ type: e.type, params: this.#all(place, e, `${e.id}.`, t, T, ci, cn) })) };
         if (layer.type === 'text') node.parts = this.#parts(place, geometry, t, T);
         if (layer.type === 'group') {
           const at: Moment = { T: node.inner, F: steady || plan.clock !== null ? node.inner : inner.F - place.start - (set ? i * (set.delay as number) : 0) };

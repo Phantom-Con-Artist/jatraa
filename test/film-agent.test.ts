@@ -78,7 +78,7 @@ test('a person points at a place in the film, and the agent does what they want 
   const asked = desk.request('Bigger, and redder', { T: 1000, region: [150, -130, 100, 100] });
   const heard = await callTool(workshop, member, 'film', {}, new AbortController().signal);
   const words = heard.content.map((c) => (c.type === 'text' ? c.text : '[picture]')).join('\n');
-  assert.match(words, new RegExp(`Open requests of the person\\n {2}${asked.id} about at 1\\.00 s`));
+  assert.match(words, new RegExp(`Open requests of the person\\n {2}${asked.id} at 1\\.00 s`));
   assert.match(words, new RegExp(`SINCE YOUR LAST CALL[\\s\\S]*REQUEST ${asked.id} of the person[\\s\\S]*Bigger, and redder[\\s\\S]*In the marked area, the topmost first:\\n {2}sun[\\s\\S]*sky[\\s\\S]*\\[picture\\]`));
 
   await call('talk', { take: asked.id });

@@ -14,7 +14,7 @@ export { EditError } from './check-value.ts';
 export type Edit = Record<string, unknown>;
 export interface Outcome { film: Film; /** What to know besides that it worked. */ notes: string[]; /** Layers touched, for whoever is watching. */ touched: string[] }
 
-const VERBS = ['add', 'set', 'key', 'unkey', 'move', 'remove', 'order', 'shift', 'stagger', 'land', 'retime', 'copy', 'rename', 'group', 'ungroup', 'split', 'draw', 'undraw', 'film', 'mark', 'unmark', 'look'] as const;
+const VERBS = ['add', 'set', 'key', 'unkey', 'move', 'remove', 'order', 'shift', 'trim', 'stagger', 'land', 'retime', 'copy', 'rename', 'group', 'ungroup', 'split', 'draw', 'undraw', 'film', 'mark', 'unmark', 'look'] as const;
 
 /** A copy of the film in which only what is touched is new, so that everything else stays recognisably the same. */
 class Draft {
@@ -223,6 +223,22 @@ function stretch(layer: Layer, by: number, inside: boolean): Layer {
   return next;
 }
 
+/** Moves what happens inside a layer against its start, so that its start can move and the rest stay where it was. */
+function slide(layer: Layer, by: number): Layer {
+  const { layers, cels, units, skip, ...rest } = layer;
+  const next = everyAnimated(rest, (a) => ({ ...a, ...(a.keys ? { keys: a.keys.map((k) => ({ ...k, t: tidy(k.t + by) })) } : {}) })) as Layer;
+  // Parts that leave count from the end, unless they were given a time.
+  if (units) next.units = units.map((u) => (u.at === undefined && u.to ? u : { ...u, at: tidy((u.at ?? 0) + by) }));
+  if (layers) next.layers = layers.map((l) => ({ ...l, at: tidy((l.at ?? 0) + by) }));
+  if (Array.isArray(cels)) {
+    const moved = openCels(cels).map((c) => ({ ...c, at: tidy(c.at + by) }));
+    const first = Math.max(0, moved.findLastIndex((c) => c.at <= 0));
+    next.cels = closeCels(moved.slice(first).map((c, i) => (i ? c : { ...c, at: 0 })));
+  }
+  if (layer.type === 'video' || (layer.type === 'sound' && !layer.make)) { const from = tidy(Number(skip ?? 0) - by); if (from > 0) next.skip = from; } else if (skip !== undefined) next.skip = skip;
+  return next;
+}
+
 /** Replaces names in rules and mattes when a layer gets another id. */
 function renameIn(film: Film, from: string, to: string): Film {
   const word = new RegExp(`(?<![\\w$.'"])${from.replace(/-/g, '\\-')}(?=\\.[A-Za-z_])`, 'g');
@@ -315,6 +331,7 @@ const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void
       if (first && at > 0 && !isAnimated(now)) {
         // The value it had so far is where the motion starts.
         const base = now === undefined ? slot.spec.rest : now;
+        if (JSON.stringify((slot.get() as { keys: Key[] }).keys[0]!.v) === JSON.stringify(base)) continue;
         mergeKeys(slot, readKeys(slot.spec, [[0, base]], draft.film, slot.what));
         draft.notes.push(`${slot.what} now also has a key at 0 with the value it had, ${JSON.stringify(base)}`);
       }
@@ -454,7 +471,34 @@ const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void
   shift(draft, edit) {
     only(edit, 'shift', ['by']);
     const by = readTime(draft.film, edit.by, 'by');
-    for (const id of list(edit.shift, 'shift')) { const layer = draft.layer(draft.find(id)); layer.at = tidy((layer.at ?? 0) + by); }
+    for (const id of list(edit.shift, 'shift')) {
+      const layer = draft.layer(draft.find(id));
+      if (typeof layer.lands === 'number' && layer.lands >= 0) { layer.lands = Math.max(0, tidy(layer.lands + by)); continue; } // its start follows from that
+      layer.at = tidy((layer.at ?? 0) + by);
+      if (!layer.at) delete layer.at;
+    }
+  },
+
+  trim(draft, edit) {
+    only(edit, 'trim', ['from', 'to']);
+    if (edit.from === undefined && edit.to === undefined) throw new EditError('trim needs from, to or both, in film time: {"trim": "title", "from": 500, "to": "drop"}');
+    for (const name of list(edit.trim, 'trim')) {
+      const id = draft.find(name);
+      const [start, whole] = [draft.startOf(id), draft.lengthOf(id)];
+      const from = edit.from === undefined ? start : readTime(draft.film, edit.from, 'from');
+      const to = edit.to === undefined ? start + whole : readTime(draft.film, edit.to, 'to');
+      const layer = draft.peek(id);
+      if (typeof layer.lands === 'number' && layer.lands >= 0) throw new EditError(`${id} starts by where it lands, so it cannot be trimmed. Change its length`);
+      if (to - from < 1) throw new EditError(`${id} would have no length: from ${tidy(from)} to ${tidy(to)}`);
+      const by = tidy(from - start);
+      const siblings = draft.list(draft.parentOf(id));
+      const next = by ? slide(layer, -by) : { ...layer };
+      next.at = tidy((layer.at ?? 0) + by);
+      if (!next.at) delete next.at;
+      if (edit.to !== undefined || layer.length !== undefined) next.length = tidy(to - from);
+      siblings[siblings.findIndex((l) => l.id === id)] = next;
+      draft.touched.add(id);
+    }
   },
 
   retime(draft, edit) {
@@ -634,7 +678,9 @@ const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void
 
   mark(draft, edit) {
     only(edit, 'mark', ['at', 'kind', 'length']);
-    const marker: Marker = { name: String(edit.mark), at: readTime(draft.film, edit.at, 'at') };
+    const name = String(edit.mark);
+    const known = draft.film.markers?.find((m) => m.name === name);
+    const marker: Marker = { ...known, name, at: known && edit.at === undefined ? known.at : readTime(draft.film, edit.at, 'at') }; // what is not mentioned stays
     if (edit.kind !== undefined) { if (!['scene', 'beat', 'cue', 'hold'].includes(edit.kind as string)) throw new EditError('A marker’s kind is scene, beat, cue or hold'); marker.kind = edit.kind as Marker['kind']; }
     if (edit.length !== undefined) marker.length = readTime(draft.film, edit.length, 'length');
     draft.film.markers = [...(draft.film.markers ?? []).filter((m) => m.name !== marker.name), marker].sort((a, b) => a.at - b.at);

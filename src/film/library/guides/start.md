@@ -62,6 +62,7 @@ On a layer an effect changes that layer; on an `adjust` layer it changes everyth
 ## Time
 ```json
 {"shift": "card", "by": 400}
+{"trim": "card", "from": 2600, "to": 5500}                       // starts later, but what moves inside stays where it is in the film
 {"retime": "card", "by": 1.25}                                    // slower, with everything inside
 {"mark": "drop", "at": 3500, "kind": "beat"}
 {"land": "card", "on": "drop"}                                    // it arrives exactly there

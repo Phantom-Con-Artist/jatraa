@@ -6,7 +6,7 @@ import { unitTiming } from './scene.ts';
 export interface Happening { T: number; layer: string; kind: 'enters' | 'leaves' | 'departs' | 'lands' | 'parts begin' | 'parts done'; what: string }
 
 /** About how many parts a layer has, without measuring it. */
-function partCount(layer: Layer, { by }: Unit): number {
+export function partCount(layer: Layer, { by }: Unit): number {
   const words = String(layer.text ?? '');
   const count = by === 'child' ? layer.layers?.length ?? 1 : by === 'copy' ? Number((layer.copies as { count?: unknown } | undefined)?.count) || 5 : by === 'line' ? words.split('\n').length : by === 'word' ? words.trim().split(/\s+/).length : [...words.replace(/\s/g, '')].length;
   return Math.max(1, count);

@@ -290,7 +290,7 @@ export class Desk extends EventEmitter<Events> {
   say(by: Guest | null, text: string, about?: About): Say {
     const entry: Say = { ...this.#entry(by), kind: 'say', text, ...(about && Object.keys(about).length ? { about } : {}) };
     const place = this.whereabouts(about);
-    this.#add(entry, `${by?.name ?? EVERYONE_ELSE.person} wrote${place ? ` about ${place}` : ''}: ${text}`, by);
+    this.#add(entry, `${by?.name ?? EVERYONE_ELSE.person} wrote${place ? ` ${place}` : ''}: ${text}`, by);
     return entry;
   }
 
@@ -299,7 +299,7 @@ export class Desk extends EventEmitter<Events> {
     if (!about) return '';
     const s = (T: number) => `${(T / 1000).toFixed(2)} s (frame ${Math.round((T * this.film.fps) / 1000)})`;
     return [
-      about.layers?.join(', ') ?? '',
+      about.layers?.length ? `about ${about.layers.join(', ')}` : '',
       about.T === undefined ? '' : about.until === undefined ? `at ${s(about.T)}` : `from ${s(about.T)} to ${s(about.until)}`,
       about.region ? `in the area ${about.region.map(Math.round).join(', ')} (x, y, width, height)` : '',
       about.path ? `along the line they drew: ${about.path}` : '',
@@ -312,7 +312,7 @@ export class Desk extends EventEmitter<Events> {
     this.#add(entry, this.#asked(entry), null);
     return entry;
   }
-  #asked(entry: Say): string { const place = this.whereabouts(entry.about); return `REQUEST ${entry.id} of the person${place ? `, about ${place}` : ''}: ${entry.text}`; }
+  #asked(entry: Say): string { const place = this.whereabouts(entry.about); return `REQUEST ${entry.id} of the person${place ? `, ${place}` : ''}: ${entry.text}`; }
   #task(id: number): Say {
     const entry = this.log.find((e) => e.id === id);
     if (entry?.kind !== 'say' || !entry.task) throw new EditError(`There is no request ${id}.${this.requests.length ? ` Open are ${this.requests.map((r) => r.id).join(', ')}` : ' None is open'}`);

@@ -1,13 +1,20 @@
-import type { FromEngine } from '../engine.ts';
 import type { HumanMethods } from '../../human.ts';
 import type { SessionState, View } from '../../session.ts';
 import type { Timeline } from '../../timeline.ts';
+import { onNews, onRestart, send, type News } from './port.ts';
 import { createStore } from './store.ts';
 
 declare global {
   interface Window {
     desktop: {
+      platform: string;
       chooseFile(): Promise<string | null>;
+      chooseMedia(): Promise<string[]>;
+      chooseFolder(title: string): Promise<string | null>;
+      chooseTarget(name: string): Promise<string | null>;
+      showFile(path: string): void;
+      window(action: 'minimize' | 'maximize' | 'close'): void;
+      onLarge(handler: (large: boolean) => void): void;
       copy(text: string): Promise<void>;
       agentSetup(): Promise<{ command: string; args: string[]; env: Record<string, string> }>;
       samplePage(): Promise<string>;
@@ -72,11 +79,7 @@ export const ui = createStore({
 });
 
 const KEEP_FILMS = 8;
-const calls = new Map<number, { resolve(value: any): void; reject(error: Error): void }>();
 const frameListeners = new Set<(key: string) => void>();
-const queued: unknown[] = [];
-let port: MessagePort | null = null;
-let nextCall = 1;
 
 export function onFrame(listener: (key: string) => void) {
   frameListeners.add(listener);
@@ -109,12 +112,12 @@ function updateShown(samePage = true) {
   if (!state.shots[view]) ui.set({ view: 'current' });
 }
 
-function handle(message: FromEngine) {
+onNews((message: News) => {
   if ('state' in message) {
     const samePage = JSON.stringify(message.state.page) === JSON.stringify(remote.get().state?.page);
     if (!samePage) ui.set({ selected: null, hovered: null, span: null, held: null, view: 'current', tool: 'select' });
     remote.set({ state: message.state });
-    for (const key of Object.values(message.state.shots)) if (key && !remote.get().films[key]) { film(key); void send('replay', { key }); }
+    for (const key of Object.values(message.state.shots)) if (key && !remote.get().films[key]) { film(key); void send({ method: 'replay' }, { key }); }
     updateShown(samePage);
   } else if ('take' in message) {
     const { take } = message;
@@ -132,40 +135,13 @@ function handle(message: FromEngine) {
     for (const listener of frameListeners) listener(key);
   } else if ('problem' in message) {
     remote.set({ problem: message.problem });
-  } else if ('notice' in message) {
-    toast(message.notice);
-  } else {
-    const call = calls.get(message.id);
-    calls.delete(message.id);
-    if (message.error !== undefined) call?.reject(new Error(message.error));
-    else call?.resolve(message.result);
-  }
-}
-
-window.addEventListener('message', (event) => {
-  if (event.data !== 'jatraa-port' || event.source !== window) return;
-  // The engine starts afresh after a crash, and its films with it.
-  for (const { reject } of calls.values()) reject(new Error('The engine restarted. Try that again.'));
-  calls.clear();
-  if (port) remote.set({ films: {}, shown: { current: null, proposed: null, previous: null } });
-  port?.close();
-  port = event.ports[0]!;
-  port.onmessage = ({ data }) => handle(data as FromEngine);
-  for (const message of queued.splice(0)) port.postMessage(message);
+  } else if ('notice' in message) toast(message.notice);
 });
-
-function send(method: string, params?: unknown): Promise<any> {
-  const id = nextCall++;
-  return new Promise((resolve, reject) => {
-    calls.set(id, { resolve, reject });
-    if (port) port.postMessage({ id, method, params });
-    else queued.push({ id, method, params });
-  });
-}
+onRestart(() => remote.set({ films: {}, shown: { current: null, proposed: null, previous: null } }));
 
 /** Asks the engine for something. */
 export function call<M extends keyof HumanMethods>(method: M, ...[params]: Parameters<HumanMethods[M]>): Promise<Awaited<ReturnType<HumanMethods[M]>>> {
-  return send(method, params);
+  return send({ method }, params);
 }
 
 let toastTimer = 0;

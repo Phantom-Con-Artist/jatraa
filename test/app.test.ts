@@ -1,73 +1,25 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import puppeteer, { type Page } from 'puppeteer-core';
+import { openApp, root } from './window.ts';
 
-/** The real app, driven like a person would: through its window. */
+/** Looking into web pages, in the real app. */
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const dir = mkdtempSync(join(tmpdir(), 'jatraa-app-'));
-const env = { ...process.env, JATRAA_DATA: join(dir, 'data'), JATRAA_SOCKET: join(dir, 'app.sock') } as Record<string, string>;
-const problems: string[] = [];
-const headless = process.platform === 'linux' ? ['--ozone-platform=headless'] : [];
-const start = (...args: string[]) => spawn(createRequire(import.meta.url)('electron') as unknown as string, [...headless, root, ...args], { env, stdio: ['ignore', 'ignore', 'pipe'] });
-let app: ChildProcess;
-let window: Page;
-
-const freePort = () => new Promise<number>((resolve) => { const server = createServer().listen(0, '127.0.0.1', () => { const { port } = server.address() as { port: number }; server.close(() => resolve(port)); }); });
-
-/** Waits until something is true in the window. */
-const until = async <A extends unknown[]>(what: string, check: (...args: A) => unknown, ...args: A) => {
-  await window.waitForFunction(check as any, { timeout: 20_000, polling: 50 }, ...args).catch(() => { throw new Error(`Never happened: ${what}. The window says:\n${lastText}`); });
+let app: Awaited<ReturnType<typeof openApp>>;
+let window: typeof app.window;
+const { until, shows, press, drag } = {
+  until: (...args: Parameters<typeof app.until>) => app.until(...args), shows: (text: string) => app.shows(text), press: (name: string) => app.press(name), drag: (selector: string, dx: number) => app.drag(selector, dx),
 };
-let lastText = '';
-const shows = async (text: string) => until(`the window shows "${text}"`, (t) => document.body.innerText.includes(t), text).catch(async (error) => { lastText = await window.evaluate(() => document.body.innerText); throw new Error(`${error.message.split('\n')[0]}\n${lastText}`); });
 const filmed = () => until('the page is filmed', () => document.querySelector('.timeline[data-filmed]'));
-const press = async (name: string) => {
-  const button = await window.waitForSelector(`::-p-aria([name="${name}"][role="button"])`, { timeout: 5000 });
-  await button!.click();
-};
 const choose = (label: string) => window.evaluate((l) => [...document.querySelectorAll<HTMLElement>('.label')].find((b) => b.title === l)!.click(), label);
-const drag = async (selector: string, dx: number) => {
-  const { x, y, width, height } = (await (await window.waitForSelector(selector))!.boundingBox())!;
-  await window.mouse.move(x + width / 2, y + height / 2);
-  await window.mouse.down();
-  await window.mouse.move(x + width / 2 + dx, y + height / 2, { steps: 5 });
-  await window.mouse.up();
-};
 
 before(async () => {
-  const port = await freePort();
-  app = start(`--remote-debugging-port=${port}`, join(root, 'test/pages/three.html'));
-  let output = '';
-  app.stderr!.on('data', (data) => { output += data; });
-  for (let tries = 0; !window; tries++) {
-    const browser = await puppeteer.connect({ browserURL: `http://127.0.0.1:${port}`, defaultViewport: null }).catch(() => null);
-    const page = (await browser?.pages())?.find((p) => p.url().endsWith('/build/index.html'));
-    if (page) window = page;
-    else if (tries > 100 || app.exitCode !== null) throw new Error(`The window did not open\n${output}`);
-    else { await browser?.disconnect(); await new Promise((done) => setTimeout(done, 100)); }
-  }
-  window.on('pageerror', (error) => problems.push(String(error)));
-  window.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+  app = await openApp(join(root, 'test/pages/three.html'));
+  ({ window } = app);
   await window.setViewport({ width: 1300, height: 850 });
   await filmed();
 });
-
-after(async () => {
-  await window?.browser().disconnect();
-  const closed = new Promise((done) => app.once('exit', done));
-  if (app.exitCode === null && app.kill()) await closed;
-  rmSync(dir, { recursive: true, force: true });
-});
+after(() => app?.close());
 
 test('a page given on the command line is filmed and plays once by itself', async () => {
   assert.deepEqual(await window.evaluate(() => [...document.querySelectorAll('.label .name')].map((n) => n.textContent)), ['#css', '#waapi', '#raf']);
@@ -96,10 +48,8 @@ test('an agent hears what the person asks for, and its proposal waits for them',
   await drag('.bar.selected .body', 40);
   await shows('Request:');
 
-  const client = new Client({ name: 'claude-code', version: '1' });
-  t.after(() => client.close());
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(root, 'src/cli.ts'), 'mcp', 'pages'], env }));
-  const call = async (name: string, args = {}) => ((await client.callTool({ name, arguments: args })).content as Array<{ text?: string }>).map((c) => c.text ?? '[image]').join('\n');
+  const { call, leave } = await app.join('claude-code', 'pages');
+  t.after(leave);
   await shows('Claude Code');
   assert.match(await call('status'), /OPEN NOTES\n {2}#\d+ request from the human .*on #raf: x should start at [\d.]+ms instead of 0ms/);
 
@@ -127,10 +77,10 @@ test('the contact sheet shows exact moments when zoomed in', async () => {
 });
 
 test('starting the app again shows the page in the window that is open', async () => {
-  const again = start(join(root, 'test/pages/click.html'));
+  const again = app.start(join(root, 'test/pages/click.html'));
   assert.equal(await new Promise((done) => again.once('exit', done)), 0);
   await until('the other page', () => document.querySelector<HTMLInputElement>('#address')!.value.endsWith('/click.html'));
   await filmed();
 });
 
-test('nothing went wrong in the window along the way', () => assert.deepEqual(problems, []));
+test('nothing went wrong in the window along the way', () => assert.deepEqual(app.problems, []));

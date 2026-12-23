@@ -128,3 +128,20 @@ test('random edits can always be undone and redone exactly', () => {
     film = next;
   }
 });
+
+test('trimming a layer leaves its motion where it was in the film', () => {
+  const film = applyEdits(newFilm('t', { length: 6000 }), [
+    { add: { id: 'a', type: 'shape', at: 1000, x: [[0, 0], [2000, 200, 'linear']] } },
+    { add: { id: 'g', type: 'group', at: 500, layers: [{ id: 'kid', type: 'text', text: 'Hi', at: 100, units: [{ by: 'glyph', from: { y: 9 } }, { by: 'glyph', to: { y: 9 } }] }] } },
+    { add: { id: 'bird', type: 'cels', cels: [{ at: 0, svg: '<svg/>' }, { at: 200, svg: '<svg viewBox="0 0 1 1"/>' }, { at: 400, use: 0 }] } },
+    { add: { id: 'boom', type: 'sound', make: 'impact', lands: 2000 } },
+  ]).film;
+  const cut = applyEdits(film, [{ trim: 'a', from: 1500, to: 3500 }, { trim: 'g', from: 700 }, { trim: 'bird', from: 300 }, { shift: 'boom', by: 250 }]).film;
+  const xAt = (f: Film, T: number) => { const scene = new Scene(f); return scene.valueAt(scene.places.get('a')!, 'x', T); };
+  for (const T of [1500, 2100, 2999]) assert.ok(Math.abs((xAt(film, T) as number) - (xAt(cut, T) as number)) < 1e-6);
+  assert.deepEqual([layer(cut, 'a').at, layer(cut, 'a').length], [1500, 2000]);
+  assert.deepEqual([layer(cut, 'g').at, layer(cut, 'kid').at, layer(cut, 'g').length], [700, -100, undefined], 'what is inside stays, and an open end stays open');
+  assert.deepEqual((layer(cut, 'bird').cels as Array<{ at: number }>).map((c) => c.at), [0, 100]);
+  assert.equal(layer(cut, 'boom').lands, 2250);
+  assert.throws(() => applyEdits(film, [{ trim: 'a', from: 3000, to: 2000 }]), /would have no length/);
+});
