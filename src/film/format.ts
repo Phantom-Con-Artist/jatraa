@@ -312,7 +312,7 @@ export const EFFECTS: Record<string, { about: string; params: Record<string, Spe
       saturation: number(1, '×', 'strength of all colours', { min: 0, max: 2, step: 0.01 }),
     },
   },
-  lut: { about: 'a look from a .cube file', params: { src: { kind: 'media', rest: '', about: 'media id of the file', still: true }, amount: share(1, 'how much') } },
+  lut: { about: 'a look from a .cube file', params: { src: { kind: 'media', rest: '', about: 'media id of the file', still: true }, amount: share(1, 'how much'), takes: choice('sRGB', ['sRGB', 'ACEScct'], 'what the file was made for: sRGB, or ACEScct, which also holds light brighter than white', { still: true }) } },
 };
 
 /** The properties a layer of this type can have. */

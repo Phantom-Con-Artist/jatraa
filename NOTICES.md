@@ -23,4 +23,6 @@ Jatraa starts these as separate programs. It does not contain their code.
 |---|---|
 | FFmpeg and ffprobe | GPL-3.0-or-later or LGPL-2.1-or-later, depending on the build |
 | ImageMagick | ImageMagick License, similar to Apache-2.0 |
+| OpenColorIO, with the ACES transforms built into it (optional, fetched by `npm run tools`) | BSD-3-Clause |
+| OpenImageIO (optional, fetched by `npm run tools`) | Apache-2.0 |
 | Google Chrome or Chromium | their own terms |

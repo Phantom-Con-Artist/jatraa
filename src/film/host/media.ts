@@ -1,17 +1,19 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, mkdir, readFile, stat } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { run } from '../../programs.ts';
 import { svgSize } from '../draw/assets.ts';
 import { EditError } from '../edit.ts';
 import type { Film, Media } from '../format.ts';
-import { readCube } from '../grade.ts';
+import { readCube, writeCube } from '../cube.ts';
+import { convertLut, developPicture, OTHER_LUTS } from './colour.ts';
 import { fontInfo } from './font-info.ts';
 
 /** What browsers draw by themselves. Other pictures are turned into PNG when they are added. */
 const PICTURES = ['.png', '.jpg', '.jpeg', '.webp', '.avif', '.bmp'];
 const OTHER_PICTURES = ['.tif', '.tiff', '.psd', '.heic', '.heif', '.exr', '.hdr', '.tga', '.dds', '.jxl', '.jp2', '.ico', '.dng', '.cr2', '.nef', '.arw', '.xcf', '.pcx', '.ppm', '.pgm'];
+const LINEAR = ['.exr', '.hdr'];
 const FONTS = ['.ttf', '.otf', '.ttc', '.woff', '.woff2'];
 
 interface Stream { codec_type: string; codec_name: string; width?: number; height?: number; pix_fmt?: string; avg_frame_rate?: string; r_frame_rate?: string; duration?: string; nb_frames?: string; sample_aspect_ratio?: string; color_space?: string; color_transfer?: string; color_range?: string; disposition?: { attached_pic?: number }; side_data_list?: Array<{ rotation?: number }>; channels?: number; sample_rate?: string }
@@ -62,7 +64,12 @@ export async function bringIn(folder: string, film: Film, source: string, { id, 
   let file = !inside.startsWith('..') && resolve(folder, inside) === path && !inside.startsWith('.jatraa') ? inside.split(sep).join('/') : '';
   if (OTHER_PICTURES.includes(kind)) {
     file = `media/${await free(folder, slug(basename(path, extname(path))), '.png')}`;
-    await run('magick', [`${path}[0]`, '-auto-orient', '-colorspace', 'sRGB', join(folder, file)], { seconds: 120 });
+    // Linear light may be brighter than a screen can show. Without OpenImageIO it is cut off at white.
+    if (!LINEAR.includes(kind) || !(await developPicture(path, join(folder, file)).then(() => true, () => false))) await run('magick', [`${path}[0]`, '-auto-orient', '-colorspace', 'sRGB', join(folder, file)], { seconds: 120 });
+  } else if (OTHER_LUTS.includes(kind)) {
+    const cube = await convertLut(path);
+    file = `media/${await free(folder, slug(basename(path, extname(path))), '.cube')}`;
+    await writeFile(join(folder, file), writeCube(cube, basename(path, extname(path))));
   } else if (!file) {
     // The same file twice is kept once.
     for (const m of film.media ?? []) { const own = await stat(join(folder, m.file)).catch(() => null); if (own?.size === info.size && (id === undefined || id === m.id) && (await fingerprint(join(folder, m.file))) === (await fingerprint(path))) return { film, media: m, known: true }; }

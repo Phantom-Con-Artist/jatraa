@@ -4,9 +4,11 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** Separate programs that Jatraa runs. */
-export type Program = 'ffmpeg' | 'ffprobe' | 'magick';
+export type Program = 'ffmpeg' | 'ffprobe' | 'magick' | 'ociobakelut' | 'oiiotool' | 'idiff';
+const CALLED: Partial<Record<Program, string>> = { magick: 'ImageMagick', ociobakelut: 'OpenColorIO', oiiotool: 'OpenImageIO', idiff: 'OpenImageIO' };
 
-const OWN = fileURLToPath(new URL('../vendor/bin/', import.meta.url));
+/** What "npm run tools" has brought along. */
+const OWN = ['bin', 'ocio/bin', 'oiio/bin'].map((folder) => fileURLToPath(new URL(`../vendor/${folder}/`, import.meta.url)));
 const known = new Map<Program, string>();
 const usable = (path: string) => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } };
 
@@ -15,12 +17,13 @@ export function findProgram(name: Program): string {
   const cached = known.get(name);
   if (cached) return cached;
   const file = process.platform === 'win32' ? `${name}.exe` : name;
-  const places = [process.env[`JATRAA_${name.toUpperCase()}`], join(OWN, file), ...(process.env.PATH ?? '').split(delimiter).map((dir) => join(dir, file))];
+  const places = [process.env[`JATRAA_${name.toUpperCase()}`], ...OWN.map((folder) => join(folder, file)), ...(process.env.PATH ?? '').split(delimiter).map((dir) => join(dir, file))];
   const path = places.find((p): p is string => !!p && usable(p));
   if (!path) {
+    const called = CALLED[name] ?? name;
     const [linux, mac, windows] = name === 'magick' ? ['imagemagick', 'imagemagick', 'ImageMagick.ImageMagick'] : ['ffmpeg', 'ffmpeg', 'Gyan.FFmpeg'];
-    const how = process.platform === 'darwin' ? `brew install ${mac}` : process.platform === 'win32' ? `winget install ${windows}` : `sudo apt install ${linux}`;
-    throw new Error(`${name === 'magick' ? 'ImageMagick' : name} is missing. Install it with "${how}", then start Jatraa again. If it is somewhere unusual, name it in JATRAA_${name.toUpperCase()}`);
+    const how = called.startsWith('Open') ? `Run "npm run tools" in the folder of Jatraa: it fetches OpenColorIO and OpenImageIO` : `Install it with "${process.platform === 'darwin' ? `brew install ${mac}` : process.platform === 'win32' ? `winget install ${windows}` : `sudo apt install ${linux}`}", then start Jatraa again`;
+    throw new Error(`${called} is missing. ${how}. If it is somewhere unusual, name it in JATRAA_${name.toUpperCase()}`);
   }
   known.set(name, path);
   return path;

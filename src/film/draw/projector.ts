@@ -422,7 +422,7 @@ export class Projector {
         }
         case 'lut': {
           const cube = params.src ? this.assets.cube(params.src) : null;
-          if (cube?.cube) own = this.#replace(own, EFFECT_CODE.lut!, { ...common, uCube: cube.texture, uSize: cube.cube.size, uLow: cube.cube.low, uHigh: cube.cube.high, amount: params.amount });
+          if (cube?.cube) own = this.#replace(own, EFFECT_CODE.lut!, { ...common, uCube: cube.texture, uSize: cube.cube.size, uLow: cube.cube.low, uHigh: cube.cube.high, uLog: params.takes === 'ACEScct', amount: params.amount });
           break;
         }
         default: if (EFFECT_CODE[type] && EFFECTS[type]) own = this.#replace(own, EFFECT_CODE[type], uniforms);

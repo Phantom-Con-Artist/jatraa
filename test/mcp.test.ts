@@ -78,7 +78,7 @@ test('an agent takes its film along into the app, and out of it when the app clo
   const own = folder();
   const path = join(own, 'app.sock');
   const { client, call } = await agent(path, ['mcp'], { JATRAA_DATA: join(own, 'data'), JATRAA_FILMS: join(own, 'films') });
-  assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ['film', 'edit', 'look', 'measure', 'check', 'library', 'media', 'history', 'export', 'talk']);
+  assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ['film', 'edit', 'look', 'measure', 'check', 'library', 'media', 'color', 'history', 'export', 'talk']);
   assert.match(client.getInstructions()!, /motion design studio/);
   const words = async (...args: Parameters<typeof call>) => { const { content, isError } = await call(...args); const text = content.map((c: any) => c.text ?? '[picture]').join('\n'); assert.ok(!isError, text); return text as string; };
   await words('film', { create: { name: 'Moving house', width: 640, height: 360, length: 2000 } });

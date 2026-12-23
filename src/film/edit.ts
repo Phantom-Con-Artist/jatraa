@@ -704,7 +704,11 @@ const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void
     if (!look) { const near = closest(String(edit.look), Object.keys(LOOKS)); throw new EditError(`There is no look "${String(edit.look)}".${near ? ` Did you mean "${near}"?` : ''} There are ${Object.keys(LOOKS).join(', ')}`); }
     if (edit.amount !== undefined && !(Number(edit.amount) >= 0 && Number(edit.amount) <= 1)) throw new EditError('amount is from 0 to 1');
     if (draft.ids.has(id) && draft.peek(id).type !== 'adjust') throw new EditError(`${id} is a ${draft.peek(id).type} layer. Give the look another name with "as"`);
-    if (!draft.ids.has(id)) insert(draft, [readLayer({ id, type: 'adjust' }, draft.film, draft.ids)], { in: edit.in });
+    if (!draft.ids.has(id)) {
+      // The view turns the finished picture into what a screen shows, so it stays above the look.
+      const under = edit.in === undefined && draft.ids.has('view') && draft.peek('view').type === 'adjust' && !draft.parentOf('view');
+      insert(draft, [readLayer({ id, type: 'adjust' }, draft.film, draft.ids)], under ? { before: 'view' } : { in: edit.in });
+    }
     const amount = Number(edit.amount ?? look.amount ?? 1);
     setProperties(draft, id, { effects: structuredClone(look.effects), opacity: amount === 1 ? null : amount, note: String(edit.look) });
     draft.notes.push(`${id} is an adjust layer over everything with ${look.effects.map((e) => e.type).join(', ')}. Its opacity, ${amount}, is how much of the look shows`);

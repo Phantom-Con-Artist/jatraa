@@ -118,7 +118,7 @@ ipcMain.on('window', (_event, action: 'minimize' | 'maximize' | 'close') => {
   else if (window?.isMaximized()) window.unmaximize();
   else window?.maximize();
 });
-const MEDIA = [{ name: 'Pictures, video, sound, fonts and LUTs', extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'svg', 'mp4', 'mov', 'webm', 'mkv', 'wav', 'mp3', 'flac', 'ogg', 'm4a', 'aac', 'ttf', 'otf', 'woff', 'woff2', 'cube'] }, { name: 'All files', extensions: ['*'] }];
+const MEDIA = [{ name: 'Pictures, video, sound, fonts and LUTs', extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'svg', 'tif', 'tiff', 'exr', 'hdr', 'psd', 'heic', 'mp4', 'mov', 'webm', 'mkv', 'wav', 'mp3', 'flac', 'ogg', 'm4a', 'aac', 'ttf', 'otf', 'woff', 'woff2', 'cube', '3dl', 'clf', 'csp', 'spi3d', 'look', 'cdl', 'cc', 'ccc'] }, { name: 'All files', extensions: ['*'] }];
 ipcMain.handle('choose-media', async () => (await dialog.showOpenDialog(window!, { title: 'Add files to the film', properties: ['openFile', 'multiSelections'], filters: MEDIA })).filePaths);
 ipcMain.handle('choose-folder', async (_event, title: string) => (await dialog.showOpenDialog(window!, { title, properties: ['openDirectory'] })).filePaths[0] ?? null);
 ipcMain.handle('choose-target', async (_event, name: string) => (await dialog.showSaveDialog(window!, { title: 'Export film', defaultPath: name })).filePath || null);

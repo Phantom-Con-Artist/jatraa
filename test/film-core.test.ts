@@ -4,7 +4,8 @@ import { contrast, formatColor, mixColors, parseColor } from '../src/film/color.
 import { canonicalEase, easeAt } from '../src/film/ease.ts';
 import { compile } from '../src/film/expr.ts';
 import { newFilm, type Film, type Layer } from '../src/film/format.ts';
-import { applyGrade, cubeOf, readCube, readGrade } from '../src/film/grade.ts';
+import { cubeOf, makeCube, readCube, throughCube, writeCube } from '../src/film/cube.ts';
+import { applyGrade, readGrade } from '../src/film/grade.ts';
 import { project } from '../src/film/matrix.ts';
 import { align, ellipsePath, mixPaths, parsePath, pathBounds, pointAt, polygonPath, rectPath, rulerOf, trimPath } from '../src/film/path.ts';
 import { Scene, type Drawn } from '../src/film/scene.ts';
@@ -124,8 +125,17 @@ test('colours mix the way they look, and contrast follows WCAG', () => {
 test('a grade that changes nothing changes nothing, and survives a trip through a .cube file', () => {
   const same = applyGrade([0.2, 0.4, 0.1], readGrade({}));
   [0.2, 0.4, 0.1].forEach((v, i) => near(same[i]!, v, 1e-6));
-  const cube = readCube(cubeOf(readGrade({ exposure: 0.5, temperature: 20 }), 'warm', 17));
+  const cube = readCube(writeCube(cubeOf(readGrade({ exposure: 0.5, temperature: 20 }), 17), 'warm'));
   assert.equal(cube.size, 17);
   assert.ok(cube.data[17 * 17 * 8 * 3 + 17 * 8 * 3 + 8 * 3]! > cube.data[17 * 17 * 8 * 3 + 17 * 8 * 3 + 8 * 3 + 2]!, 'grey became warmer');
   assert.throws(() => readCube('hello'), /not a complete/);
+  assert.throws(() => readCube('LUT_3D_SIZE 2\n0 0 0\n1 1 1\n'), /not a complete/);
+});
+
+test('a cube gives back what it holds, and what lies between', () => {
+  const plain = makeCube(5, (rgb) => rgb);
+  for (const color of [[0, 0, 0], [1, 1, 1], [0.1, 0.77, 0.4], [0.5, 0.5, 0.5], [0.99, 0.02, 0.63]]) throughCube(plain, color).forEach((v, i) => near(v, color[i]!, 1e-6));
+  throughCube(plain, [-1, 2, 0.5]).forEach((v, i) => near(v, [0, 1, 0.5][i]!, 1e-6));
+  const wide = { ...makeCube(3, (rgb) => rgb.map((v) => v * 2 - 0.5)), low: [-0.5, -0.5, -0.5] as [number, number, number], high: [1.5, 1.5, 1.5] as [number, number, number] };
+  throughCube(readCube(writeCube(wide, 'wide')), [1.2, -0.3, 0.6]).forEach((v, i) => near(v, [1.2, -0.3, 0.6][i]!, 1e-5));
 });

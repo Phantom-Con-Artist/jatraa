@@ -5,6 +5,7 @@ import { after, test } from 'node:test';
 import { callTool, INSTRUCTIONS, TOOLS, type ToolName } from '../src/film/agent.ts';
 import { vet } from '../src/film/host/toolbox.ts';
 import { Workshop } from '../src/film/workshop.ts';
+import { findProgram, run } from '../src/programs.ts';
 import { folder } from './helpers.ts';
 
 /** A workshop with one agent in it. */
@@ -149,4 +150,28 @@ test('films are found by name, and everyone knows where the others are', async (
   assert.deepEqual(one.member.place!.desk.guests.map((g) => g.name), ['Claude Code']);
   workshop.forget(first.folder);
   assert.ok(workshop.films().some((f) => f.folder === first.folder), 'films in the films folder are always known');
+});
+
+const withoutColour = (() => { try { findProgram('ociobakelut'); return false; } catch (error) { return (error as Error).message; } })();
+test('an agent takes colours from a picture, reads log footage and saves a look', { skip: withoutColour }, async () => {
+  const { agent } = studio(true);
+  const { member, call, refused } = agent('Claude Code');
+  await call('film', { create: { name: 'Colours', width: 320, height: 180, length: 1000 } });
+  const { desk } = member.place!;
+  await run('magick', ['-size', '64x36', 'gradient:#ffb060-#2a1008', join(desk.folder, 'dusk.png')]);
+  await call('media', { add: 'dusk.png' });
+  await call('edit', { edits: [{ add: { id: 'sky', type: 'shape', width: 320, height: 180, fill: '#40566e' } }, { add: { id: 'shot', type: 'image', src: 'dusk', width: 160 } }] });
+  assert.match(await call('color', { view: 'film' }), /rolls off/);
+  await call('edit', { edits: [{ look: 'warm print' }] });
+  assert.match(await call('color', { like: 'dusk', amount: 0.7 }), /The film: colours like dusk/);
+  assert.match(await call('color', { recorded: 's-log3', on: ['shot'] }), /shot is now read as S-Log3/);
+  assert.deepEqual(desk.film.layers.map((l) => l.id), ['sky', 'shot', 'match', 'look', 'view'], 'each has its place above the picture');
+  assert.match(await call('color', { save: 'look' }), /renders.*\.cube/);
+  assert.match(await refused('color', { recorded: 'S-Log3' }), /with "on"/);
+  assert.match(await refused('color', {}), /Say one of/);
+  await call('color', { view: 'plain' });
+  desk.edit(null, [{ add: { id: 'view', type: 'shape' } }]);
+  assert.match(await refused('color', { view: 'film' }), /something else/);
+  await call('color', { view: 'plain' });
+  assert.ok(desk.film.layers.some((l) => l.id === 'view'), 'a layer that only has the same name stays');
 });

@@ -128,7 +128,7 @@ Light is added up as light, in 16-bit float. Fast things blur because the shutte
 
 24 colour looks, 24 typefaces, all 348 colour combinations of Sanzo Wada, and 30 craft guides on kinetic type, light, transitions, rhythm and sound. The agent reads them when it needs them. Whooshes, impacts and ticks are made on the spot, so there is no sample to license.
 
-## The ten tools an agent gets
+## The eleven tools an agent gets
 
 | Tool | What for |
 |---|---|
@@ -139,6 +139,7 @@ Light is added up as light, in 16-bit float. Fast things blur because the shutte
 | `check` | Find faults on every frame and try what the agent expects |
 | `library` | Movements, looks, palettes, eases and craft guides |
 | `media` | Bring in pictures, clips, sounds, fonts and LUTs |
+| `color` | Read log footage, take on the colours of a reference, roll off highlights, save a look as a LUT |
 | `history` | Take back a step, keep a version, go back to one |
 | `export` | MP4, H.265, AV1, ProRes 4444, WebM, GIF, WebP, PNG frames, WAV |
 | `talk` | Say, ask, and take on what you asked for |
@@ -152,7 +153,7 @@ While the window is closed, agents work with the same tools on their own.
 | | Jatraa | HyperFrames |
 |---|---|---|
 | **A film is** | Data. Every layer, key and effect has an address, such as `title.glow.radius` | HTML, CSS and JavaScript, animated with libraries such as GSAP |
-| **An agent works by** | Calling ten MCP tools. Each call is checked and becomes one step in the open window | Writing code, guided by skills and a command line |
+| **An agent works by** | Calling eleven MCP tools. Each call is checked and becomes one step in the open window | Writing code, guided by skills and a command line |
 | **After a change it learns** | Where every changed layer is now, in pixels | What a separate check or snapshot shows |
 | **Motion as numbers** | Speed, overshoot, landing time and distances of any layer | A list of the keyframes found in the code, and onion-skin pictures |
 | **Own conditions** | Any comparison you can write, on every frame | Four kinds of motion assertions, plus layout and contrast checks |
@@ -178,8 +179,8 @@ While the window is closed, agents work with the same tools on their own.
 
 | | |
 |---|---|
-| **Works today** | The studio window, live work with agents, curves, text, shapes, pictures, video, frame-by-frame drawings, shaders, masks and cameras, 22 effects, made and imported sound, nine export formats, undo of any step, checks |
-| **Being built** | Colour management with OpenColorIO and OpenImageIO: camera log footage, matching a shot to a reference, `.cube` export |
+| **Works today** | The studio window, live work with agents, curves, text, shapes, pictures, video, frame-by-frame drawings, shaders, masks and cameras, 22 effects, made and imported sound, nine export formats, undo of any step, checks. For agents also colour management with OpenColorIO: camera log footage, matching a reference, film-like highlights with ACES 2.0, `.cube` export (run `npm run tools` once to fetch it) |
+| **Being built** | The colour tools as controls in the window, EXR and TIFF export, scopes |
 | **Planned** | A palette engine, dynamic grids, 3D without Blender, HTML, React and Remotion as layers, cutting to the beat, installers |
 
 Films are plain JSON files in a folder of your own. Keep them in Git if you like.

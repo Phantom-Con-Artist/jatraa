@@ -31,16 +31,14 @@ Cheap signs: neon on black, the same teal and orange on everything, purple to bl
 One look for the whole film, at **partial strength**. If you notice the grade, take a third off.
 
 ## 4. Tools
-Looks: `clean`, `warm-print`, `cool-night`, `soft-day`, `silver`, or your own `.json` (exposure, temperature, contrast, pivot, shadows, highlights, saturation, black, shoulder). The `.cube` file opens in most editing and 3D programs.
-
-- A LUT expects the same kind of picture it was made for. These expect **ordinary video**; a log or ACES LUT on ordinary video breaks it.
+- **Ready looks:** `{"look": "warm print", "amount": 0.7}` in `edit`. **By hand:** the effect `grade`, on one layer or on an adjust layer over everything.
+- **Log footage** is grey until Jatraa knows how it was recorded: `color {"recorded": "S-Log3", "on": ["shot"]}`. Do it before any grading.
+- **A reference:** `color {"like": "photo"}` gives the film, or one clip with "on", the colours of another picture or of a moment of the film. It matches brightness and colour, not the direction of light. Look at it, and lower the amount if it goes too far.
+- **Highlights:** `color {"view": "film"}` lets light above white roll off as on film (ACES 2.0). Good for glow, lamps and shaders. It also darkens middle tones a little and shifts brand colours, so leave it off for flat graphics.
+- **For other programs:** `color {"save": "look"}` writes the look as a .cube file.
+- A LUT expects the same kind of picture it was made for. A log LUT on ordinary video breaks it.
 - **Brand colours:** grade a still that shows them, then measure. If they move, protect them or lower the strength.
 - Deliver once, from the source. Grading an already compressed file twice shows bands.
-
-## 5. Optional helpers (only if installed; never bundled)
-Run `media` to see them. Ask before installing anything.
-- **OpenColorIO** (BSD licence): real camera and ACES conversions, and checking colour configs. `library "looks"` bakes an ACES display transform for linear or ACEScct work, such as Blender renders. Not needed for graphics made in display colour.
-- **G'MIC** (CeCILL licences, similar to the GPL): a large set of picture filters, good for **textures and stills**: paper, print, film character, worn surfaces. Find a filter with `gmic help <word>`. Prepare a texture once and animate it. Most filters flicker if run on every frame, so render two seconds and look before using one on video. Not tested with this skill.
 
 ## Check
 - Put the strip of finished shots beside the colour script.

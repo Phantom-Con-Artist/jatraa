@@ -12,6 +12,7 @@ import { applyEdits, type Edit } from './edit.ts';
 import { happenings } from './events.ts';
 import { FORMATS } from './export.ts';
 import { newFilm, walk, type Film, type Layer } from './format.ts';
+import { matchTo, RECORDED, saveCube, setRecorded, setView } from './host/colour.ts';
 import { addMedia, runTool, TOOLBOX } from './host/toolbox.ts';
 import type { Rig } from './host/rig.ts';
 import { combination, combinationsNear, contents, deal, lookUp, nameOf, search } from './library/shelf.ts';
@@ -473,7 +474,7 @@ palette: a whole set of colours, checked for contrast and colour blindness: {"ba
   }),
 
   media: tool({
-    description: `Files of the film: pictures, clips, sounds, fonts, .cube looks. add copies one in and gives it an id to use as src (for fonts: the family to use). see shows one. Without anything: a list.
+    description: `Files of the film: pictures, clips, sounds, fonts, LUTs. add copies one in and gives it an id to use as src (for fonts: the family to use). see shows one. Without anything: a list.
 run starts a program in the film's folder, on files in it: {"program": "magick", "args": ["media/photo.jpg", "-resize", "1600x", "media/photo-small.png"]}. There are ${Object.entries(TOOLBOX).map(([name, about]) => `${name} (${about})`).join(', ')}. With add in the same call, what it made is added.`,
     input: {
       add: z.string().optional().describe('Path of the file: whole, from where you were started, or within the film’s folder'), id: z.string().optional(), note: z.string().optional().describe('Where it comes from, its licence'),
@@ -501,6 +502,42 @@ run starts a program in the film's folder, on files in it: {"program": "magick",
       const { media = [], layers } = call.film;
       const users = (own: string) => [...walk(layers)].filter(({ layer }) => layer.src === own || layer.effects?.some((e) => e.src === own)).map(({ layer }) => layer.id);
       return text(media.length ? media.map((m) => `  ${m.id}  ${m.kind}  ${m.file}${m.width ? `  ${m.width}×${m.height}` : ''}${m.length ? `  ${s(m.length)}` : ''}${m.family ? `  “${m.family}”` : ''}${m.source ? `  (${m.source})` : ''}  ${users(m.id).length ? `used by ${users(m.id).join(', ')}` : m.kind === 'font' ? '' : 'not used'}`).join('\n') : 'The film has no files yet. Add one with {"add": "path/to/photo.jpg"}');
+    },
+  }),
+
+  color: tool({
+    description: `Colour that comes from outside the film, worked out with OpenColorIO. One of these at a time; each is one step and answers with before and after.
+recorded: how clips or pictures were recorded, so that grey log footage looks right: {"recorded": "S-Log3", "on": ["shot"]}. There are ${Object.keys(RECORDED).join(', ')}; "ordinary" takes it off.
+like: gives the film, or one clip or picture, the colours of a picture among the media or of a moment of the film: {"like": "photo", "on": ["shot"], "amount": 0.7}.
+view: "film" lets light above white roll off as on film (ACES 2.0) instead of clipping; "plain" takes it off.
+save: writes the look of a layer as a .cube file for other programs: {"save": "look"}.
+Grading by hand is the effect "grade", ready looks are {"look": …}, both in edit. media adds LUTs (.cube, .3dl, .clf, .cdl) and EXR pictures.`,
+    input: {
+      recorded: z.string().optional(), like: time.optional().describe('Id of a picture or clip among the media, or a time'), view: z.enum(['film', 'plain']).optional(), save: z.string().optional().describe('Id of a layer'),
+      on: ids.optional().describe('For recorded and like: which clips or pictures'), amount: z.number().min(0).max(1).optional().describe('For like, 0.85 unless you say otherwise'), ...span,
+      file: z.string().optional().describe('For save: where to, within the film’s folder'),
+    },
+    async run(call, { recorded, like, view, save, on, amount, from, to, file }) {
+      const { desk, rig, guest, signal } = call;
+      if ([recorded ?? view, like, save].filter((v) => v !== undefined).length !== 1) throw new EditError('Say one of recorded, like, view or save');
+      if (save !== undefined) {
+        const made = await call.during(`saving the colours of ${save}`, null, () => saveCube(rig, save, file, 33, signal));
+        return text(`Saved: ${join(desk.folder, made.file)}${made.left.length ? `. A LUT cannot hold ${made.left.join(', ')}, so that is not in it` : ''}`);
+      }
+      for (const layer of call.layers(on)) if (layer.locked) throw new EditError(`${layer.id} is locked by the person. Ask them first`);
+      const before = call.film;
+      const { step, lines } = await call.during('working on the colours', null, async () => {
+        if (recorded !== undefined) { if (!on?.length) throw new EditError('Say which clips or pictures with "on"'); return setRecorded(desk, guest, on, recorded === 'ordinary' ? null : recorded, view); }
+        if (like === undefined) return setView(desk, guest, view === 'film' ? 'film' : null);
+        if (on && on.length > 1) throw new EditError('Match one clip or picture at a time');
+        const source = typeof like === 'string' && before.media?.some((m) => m.id === like) ? like : call.time(like, 'like');
+        const [a, b] = call.span(from, to);
+        return matchTo(rig, guest, { like: source, layer: on?.[0], from: a, to: b, amount }, signal);
+      });
+      if (!step) return text(['Nothing changed', ...lines].join('\n'));
+      const life = on?.length ? lives(call.film).get(on[0]!) : undefined;
+      const [a, b] = life ? [life.start, life.end] : call.span(from, to);
+      return [...text([`Step ${step.id}: ${step.what}`, ...lines.map((l) => `  ${l}`)].join('\n')), ...(await call.compare(before, Math.min((a + b) / 2, call.film.length - 1)))];
     },
   }),
 

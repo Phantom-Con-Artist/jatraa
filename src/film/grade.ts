@@ -1,4 +1,4 @@
-import { fromOklab, luminance, toEncoded, toLinear, toOklab } from './color.ts';
+import { fromOklab, luminance, toOklab } from './color.ts';
 import { HUES } from './format.ts';
 
 /**
@@ -85,30 +85,4 @@ export function applyGrade(rgb: Rgb, g: Grade): Rgb {
   }
   const y = luminance(out);
   return out.map((c) => y + (c - y) * g.saturation) as Rgb;
-}
-
-/** The grade as a .cube file that other programs can read. In and out are sRGB-encoded. */
-export function cubeOf(g: Grade, title: string, size = 33): string {
-  const lines = [`TITLE "${title.replace(/["\n]/g, '')}"`, `LUT_3D_SIZE ${size}`];
-  const at = (i: number) => toLinear(i / (size - 1));
-  for (let b = 0; b < size; b++) for (let gr = 0; gr < size; gr++) for (let r = 0; r < size; r++) lines.push(applyGrade([at(r), at(gr), at(b)], g).map((c) => Math.max(0, Math.min(1, toEncoded(Math.max(0, c)))).toFixed(6)).join(' '));
-  return `${lines.join('\n')}\n`;
-}
-
-/** A .cube file as numbers, red fastest. Throws in plain words when it is not one. */
-export function readCube(text: string): { size: number; data: Float32Array; low: Rgb; high: Rgb } {
-  let size = 0;
-  let [low, high]: [Rgb, Rgb] = [[0, 0, 0], [1, 1, 1]];
-  const values: number[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    const words = line.trim().split(/\s+/);
-    if (!words[0] || words[0].startsWith('#')) continue;
-    if (words[0] === 'LUT_3D_SIZE') size = Number(words[1]);
-    else if (words[0] === 'LUT_1D_SIZE') throw new Error('This .cube file holds a curve, not a colour cube');
-    else if (words[0] === 'DOMAIN_MIN') low = words.slice(1, 4).map(Number) as Rgb;
-    else if (words[0] === 'DOMAIN_MAX') high = words.slice(1, 4).map(Number) as Rgb;
-    else if (/^[-+.\d]/.test(words[0])) values.push(...words.slice(0, 3).map(Number));
-  }
-  if (!(size >= 2 && size <= 129) || values.length !== size ** 3 * 3 || values.some((v) => !Number.isFinite(v))) throw new Error('This is not a complete .cube file');
-  return { size, data: new Float32Array(values), low, high };
 }

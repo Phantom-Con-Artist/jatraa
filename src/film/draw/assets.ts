@@ -1,4 +1,4 @@
-import { readCube } from '../grade.ts';
+import { readCube } from '../cube.ts';
 import type { Gl } from './gl.ts';
 
 /** Something on the graphics card that took time to get there. */

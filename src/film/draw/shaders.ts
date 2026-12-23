@@ -287,9 +287,11 @@ export const EFFECT_CODE: Record<string, string> = {
       return mix(vec3(dot(c, LUMA)), c, uSaturation);
     }
     void main() { vec4 c = texture(uSrc, v); o = vec4(max(graded(c.a > 0.0 ? c.rgb / c.a : vec3(0.0)), 0.0) * c.a, c.a); }`,
-  lut: `${EFFECT}uniform sampler3D uCube; uniform float uSize, amount; uniform vec3 uLow, uHigh;
+  lut: `${EFFECT}uniform sampler3D uCube; uniform float uSize, amount; uniform vec3 uLow, uHigh; uniform bool uLog;
+    const mat3 AP1 = mat3(0.6130974024, 0.0701937225, 0.0206155929, 0.3395231462, 0.9163538791, 0.1095697729, 0.0473794514, 0.0134523985, 0.8698146342);
+    vec3 cct(vec3 c) { c = AP1 * c; return mix(10.5402377416545 * c + 0.0729055341958355, (log2(max(c, 1e-10)) + 9.72) / 17.52, vec3(greaterThan(c, vec3(0.0078125)))); }
     vec3 cube(ivec3 i) { return texelFetch(uCube, i, 0).rgb; }
-    void main() { vec4 c = texture(uSrc, v); vec3 e = encode(c.a > 0.0 ? c.rgb / c.a : vec3(0.0)), p = clamp((e - uLow) / (uHigh - uLow), 0.0, 1.0) * (uSize - 1.0); ivec3 i = ivec3(min(floor(p), uSize - 2.0)); vec3 f = p - vec3(i);
+    void main() { vec4 c = texture(uSrc, v); vec3 l = c.a > 0.0 ? c.rgb / c.a : vec3(0.0), e = uLog ? cct(l) : encode(l), p = clamp((e - uLow) / (uHigh - uLow), 0.0, 1.0) * (uSize - 1.0); ivec3 i = ivec3(min(floor(p), uSize - 2.0)); vec3 f = p - vec3(i);
       // Four corners of the cell are enough, and keep greys grey.
       ivec3 a = f.r >= f.g ? (f.r >= f.b ? ivec3(1, 0, 0) : ivec3(0, 0, 1)) : (f.g >= f.b ? ivec3(0, 1, 0) : ivec3(0, 0, 1)), b = f.r >= f.g ? (f.g >= f.b ? ivec3(1, 1, 0) : ivec3(1, 0, 1)) : (f.r >= f.b ? ivec3(1, 1, 0) : ivec3(0, 1, 1));
       float x = max(f.r, max(f.g, f.b)), z = min(f.r, min(f.g, f.b)), y = f.r + f.g + f.b - x - z;
