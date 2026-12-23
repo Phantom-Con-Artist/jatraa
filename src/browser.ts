@@ -1,54 +1,108 @@
-import puppeteer, { type Browser, type CDPSession, type Page } from 'puppeteer';
+import { existsSync } from 'node:fs';
+import { availableParallelism, homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Browser as BrowserName, computeExecutablePath, install } from '@puppeteer/browsers';
+import puppeteer, { type Browser, type BrowserContext, type CDPSession, type Page } from 'puppeteer-core';
+import { PUPPETEER_REVISIONS } from 'puppeteer-core/internal/revisions.js';
 import { analyze } from './analyze.ts';
-import type { Action, Box, Capture, Inspection, Patch } from './capture.ts';
-import { installClock, type PageClock, type RawRecording } from './clock.ts';
+import type { Action, Box, Capture, Inspection, Patch, Scene, TimedAction } from './capture.ts';
+import { installClock, type PageClock, type PatchReport, type Picked, type RawRecording } from './clock.ts';
 import { formatMs, type Timeline } from './timeline.ts';
 
 export interface OpenOptions { width?: number; height?: number; fps?: number }
 
 declare const __jatraa: PageClock;
 
+/** Raised when the page reloaded itself, as dev servers make it do when the source changes. */
+class PageRestarted extends Error {}
+
+const withoutHash = (url: string) => url.replace(/#.*$/, '');
+
+/** How many pages can usefully film at once on this machine. */
+export const cameraCount = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)));
+
+/** Starts headless Chrome, downloading it the first time. Captures can share it. */
+export async function launchBrowser(onDownload?: (fraction: number) => void): Promise<Browser> {
+  const chrome = {
+    browser: BrowserName.CHROMEHEADLESSSHELL,
+    buildId: PUPPETEER_REVISIONS['chrome-headless-shell'],
+    cacheDir: process.env.PUPPETEER_CACHE_DIR ?? join(homedir(), '.cache', 'puppeteer'),
+  };
+  const executablePath = computeExecutablePath(chrome);
+  if (!existsSync(executablePath)) {
+    await install({ ...chrome, downloadProgressCallback: (done, total) => onDownload?.(total ? done / total : 0) });
+  }
+  return puppeteer.launch({
+    executablePath,
+    headless: 'shell',
+    pipe: true, // Chrome exits when this process does, and opens no network port
+    args: ['--disable-frame-rate-limit', '--disable-gpu-vsync', '--force-color-profile=srgb', '--font-render-hinting=none', '--hide-scrollbars', '--autoplay-policy=no-user-gesture-required', '--mute-audio'],
+  });
+}
+
 export class BrowserCapture implements Capture {
   readonly url: string;
   readonly fps: number;
   readonly viewport: { width: number; height: number };
   readonly browser: Browser;
+  /** Local files the page has loaded so far. */
+  readonly files = new Set<string>();
+  #ownsBrowser: boolean;
+  #context: BrowserContext;
   #page: Page;
   #cdp: CDPSession;
   #now = 0;
   #script: string | undefined;
   #patches: Patch[] = [];
-  #actions: Array<{ atUs: number; action: Action }> = [];
+  #actions: TimedAction[] = [];
   #performed = 0;
   /** Set after stopping between frames; the next frame would then depend on where we stopped. */
   #offGrid = false;
+  #loading = false;
+  #requests = 0;
+  /** Set when the page asks for nothing more once loaded, so replays need not wait to see. */
+  #quietAfterLoad = false;
+  /** Where the page went by itself, if it did. */
+  #strayed: string | undefined;
+  #landed = '';
 
-  private constructor(url: string, browser: Browser, page: Page, cdp: CDPSession, options: Required<OpenOptions>) {
+  private constructor(url: string, browser: Browser, ownsBrowser: boolean, context: BrowserContext, page: Page, cdp: CDPSession, options: Required<OpenOptions>) {
     this.url = url;
     this.browser = browser;
+    this.#ownsBrowser = ownsBrowser;
+    this.#context = context;
     this.#page = page;
     this.#cdp = cdp;
     this.fps = options.fps;
     this.viewport = { width: options.width, height: options.height };
+    page.on('dialog', (dialog) => void dialog.dismiss().catch(() => {})); // alert() would stop everything
+    page.on('popup', (popup) => void popup?.close().catch(() => {}));
+    page.on('request', (request) => {
+      this.#requests++;
+      if (request.url().startsWith('file://')) this.files.add(fileURLToPath(withoutHash(request.url()).replace(/\?.*$/, '')));
+    });
+    cdp.on('Page.frameNavigated', ({ frame }) => { if (!frame.parentId && !this.#loading) this.#strayed = frame.url; });
   }
 
-  static async open(url: string, { width = 1280, height = 720, fps = 60 }: OpenOptions = {}): Promise<BrowserCapture> {
+  /** Opens a page in the given browser, or in one of its own. */
+  static async open(url: string, { width = 1280, height = 720, fps = 60 }: OpenOptions = {}, shared?: Browser): Promise<BrowserCapture> {
     if (!(fps >= 1 && fps <= 1000)) throw new Error('fps must be between 1 and 1000');
-    const browser = await puppeteer.launch({
-      headless: 'shell',
-      defaultViewport: { width, height },
-      args: ['--disable-frame-rate-limit', '--disable-gpu-vsync', '--force-color-profile=srgb', '--font-render-hinting=none', '--hide-scrollbars', '--autoplay-policy=no-user-gesture-required', '--mute-audio'],
-    });
+    const browser = shared ?? (await launchBrowser());
+    let context: BrowserContext | undefined;
     try {
-      const page = (await browser.pages())[0] ?? (await browser.newPage());
+      context = await browser.createBrowserContext();
+      const page = await context.newPage();
+      await page.setViewport({ width, height });
       const cdp = await page.createCDPSession();
       await cdp.send('Animation.enable');
       await cdp.send('Page.enable');
-      const capture = new BrowserCapture(url, browser, page, cdp, { width, height, fps });
+      await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+      const capture = new BrowserCapture(url, browser, !shared, context, page, cdp, { width, height, fps });
       await capture.#load();
       return capture;
     } catch (error) {
-      await browser.close();
+      await (shared ? context?.close() : browser.close())?.catch(() => {});
       throw error;
     }
   }
@@ -56,17 +110,36 @@ export class BrowserCapture implements Capture {
   get nowUs() { return this.#now; }
 
   async #load() {
-    if (this.#script) await this.#page.removeScriptToEvaluateOnNewDocument(this.#script);
-    const { identifier } = await this.#page.evaluateOnNewDocument(installClock, { fps: this.fps, patches: this.#patches });
-    this.#script = identifier;
-    // Freezes CSS and Web Animations; the page clock moves them instead.
-    await this.#cdp.send('Animation.setPlaybackRate', { playbackRate: 0 });
-    await this.#page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    // One stuck image or tracker should not block the page, so these waits give up quietly.
-    await this.#page.waitForFunction(() => document.readyState === 'complete', { polling: 50, timeout: 10_000 }).catch(() => {});
-    await this.#page.waitForNetworkIdle({ idleTime: 200, timeout: 3000 }).catch(() => {});
-    const fonts = this.#page.evaluate(() => document.fonts.ready.then(() => {})).catch(() => {});
-    await Promise.race([fonts, new Promise((done) => setTimeout(done, 3000))]);
+    this.#loading = true;
+    try {
+      if (this.#script) await this.#page.removeScriptToEvaluateOnNewDocument(this.#script);
+      const { identifier } = await this.#page.evaluateOnNewDocument(installClock, { fps: this.fps, patches: this.#patches });
+      this.#script = identifier;
+      // Freezes CSS and Web Animations; the page clock moves them instead.
+      await this.#cdp.send('Animation.setPlaybackRate', { playbackRate: 0 });
+      const { protocol, origin } = new URL(this.url);
+      await this.#cdp.send('Storage.clearDataForOrigin', { origin: protocol === 'file:' ? 'file://' : origin, storageTypes: 'cookies,local_storage,indexeddb,cache_storage,service_workers' });
+      await this.#page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      // One stuck image or tracker should not block the page, so these waits give up quietly.
+      const upTo = (ms: number, wait: Promise<unknown>) => {
+        let timer: NodeJS.Timeout;
+        return Promise.race([wait.catch(() => {}), new Promise((done) => { timer = setTimeout(done, ms); })]).finally(() => clearTimeout(timer));
+      };
+      await upTo(10_000, this.#page.evaluate(() => new Promise<void>((done) => {
+        if (document.readyState === 'complete') done();
+        else addEventListener('load', () => done(), { once: true });
+      })));
+      if (!this.#quietAfterLoad) {
+        const asked = this.#requests;
+        await this.#page.waitForNetworkIdle({ idleTime: 200, timeout: 3000 }).catch(() => {});
+        this.#quietAfterLoad = this.#requests === asked;
+      }
+      await upTo(3000, this.#page.evaluate(() => document.fonts.ready.then(() => {})));
+      this.#landed = this.#page.url();
+    } finally {
+      this.#loading = false;
+    }
+    this.#strayed = undefined;
     this.#now = 0;
     this.#performed = 0;
     this.#offGrid = false;
@@ -74,30 +147,48 @@ export class BrowserCapture implements Capture {
   }
 
   async #advance(us: number) {
-    const reached = await this.#page
-      .evaluate(async (t) => { await __jatraa.advance(t); return __jatraa.now(); }, us)
-      .catch((error: Error) => { throw new Error(`The page navigated or crashed near ${formatMs(us)}: ${error.message}`); });
-    if (reached !== us) throw new Error(`The page navigated to ${this.#page.url()}, which restarted its clock. Open that address instead.`);
+    let failure: unknown;
+    await this.#page.evaluate((t) => __jatraa.advance(t), us).catch((error) => { failure = error; });
+    if (this.#strayed !== undefined) {
+      if ([this.url, this.#landed].some((url) => withoutHash(url) === withoutHash(this.#strayed!))) throw new PageRestarted();
+      throw new Error(`The page went to ${this.#strayed} by ${formatMs(us)}. Open that address to see what happens there.`);
+    }
+    if (failure) throw new Error(`The page stopped responding by ${formatMs(us)}: ${failure instanceof Error ? failure.message : failure}`);
     this.#now = us;
   }
 
-  #snap(us: number) {
+  /** The nearest frame. Scripts and recordings only exist on frames. */
+  snap(us: number) {
     const frame = Math.round((us * this.fps) / 1e6);
     return Math.round((frame * 1e6) / this.fps);
   }
 
   async seek(us: number) {
     if (!Number.isInteger(us) || us < 0) throw new Error('Time must be zero or more');
+    for (let restarts = 0; ; restarts++) {
+      try {
+        if (this.#strayed !== undefined) await this.#load();
+        return await this.#seek(us);
+      } catch (error) {
+        if (!(error instanceof PageRestarted)) throw error;
+        if (restarts) throw new Error(`The page keeps reloading itself before ${formatMs(us)}`);
+      }
+    }
+  }
+
+  async #seek(us: number) {
     const nextFrame = Math.round(((Math.floor((this.#now * this.fps) / 1e6 + 1e-6) + 1) * 1e6) / this.fps);
     if (us < this.#now || (this.#offGrid && us >= nextFrame)) await this.#load();
     while (this.#performed < this.#actions.length && this.#actions[this.#performed]!.atUs <= us) {
       const { atUs, action } = this.#actions[this.#performed]!;
       if (atUs > this.#now) await this.#advance(atUs);
-      await this.#perform(action);
+      await this.#perform(action).catch((error: Error) => {
+        throw new Error(`Could not ${describeAction(action)} at ${formatMs(atUs)}: ${error.message.split('\n')[0]}`);
+      });
       this.#performed++;
     }
     if (us > this.#now) await this.#advance(us);
-    this.#offGrid = this.#snap(us) !== us;
+    this.#offGrid = this.snap(us) !== us;
   }
 
   async #perform(action: Action) {
@@ -111,7 +202,7 @@ export class BrowserCapture implements Capture {
   }
 
   async act(action: Action, atUs: number) {
-    const at = this.#snap(atUs);
+    const at = this.snap(atUs);
     const index = this.#actions.findLastIndex((a) => a.atUs <= at) + 1;
     const entry = { atUs: at, action };
     this.#actions.splice(index, 0, entry);
@@ -125,22 +216,21 @@ export class BrowserCapture implements Capture {
     }
   }
 
-  async record(fromUs: number, toUs: number): Promise<Timeline> {
-    const from = this.#snap(fromUs);
-    const to = this.#snap(toUs);
+  async record(fromUs: number, toUs: number, { detail = false } = {}): Promise<Timeline> {
+    const from = this.snap(fromUs);
+    const to = this.snap(toUs);
     if (to <= from) throw new Error('The end must be after the start');
-    if (this.#now > from) await this.#load();
-    // Stop just before actions at the starting frame, so their effect is recorded.
-    if (from > this.#now) {
-      if (this.#actions.some((a) => a.atUs === from)) await this.seek(this.#snap(from - 1e6 / this.fps));
-      else await this.seek(from);
-    }
-    await this.#page.evaluate(() => __jatraa.startRecording());
+    // Begin just before any action at the starting frame, so its effect is recorded.
+    const begin = this.#actions.some((a) => a.atUs === from) ? Math.max(0, this.snap(from - 1e6 / this.fps)) : from;
+    const latest = this.#actions[this.#performed - 1];
+    if (this.#now > begin || this.#offGrid || (latest && latest.atUs >= from)) await this.#load();
+    if (begin > this.#now) await this.seek(begin);
+    await this.#page.evaluate((d) => __jatraa.startRecording(d), detail);
     await this.seek(to);
     const raw: RawRecording = await this.#page.evaluate(() => __jatraa.stopRecording());
     return analyze(raw, {
-      source: this.url, viewport: this.viewport, fps: this.fps, fromUs: from, toUs: to,
-      actions: this.#actions.map(({ atUs, action: { type, ...rest } }) => ({ atUs, detail: `${type} ${Object.values(rest).join(' ')}` })),
+      source: this.url, viewport: this.viewport, fps: this.fps, fromUs: from, toUs: to, detail,
+      actions: this.#actions.map(({ atUs, action }) => ({ atUs, detail: describeAction(action) })),
     });
   }
 
@@ -161,9 +251,16 @@ export class BrowserCapture implements Capture {
     return found.map((f) => ({ atUs: this.#now, ...f }));
   }
 
-  async screenshot(clip?: Box, scale = 1): Promise<Buffer> {
+  /** The topmost element at a point of the viewport, now. */
+  async pick(x: number, y: number): Promise<Picked | null> {
+    return this.#page.evaluate((px, py) => __jatraa.pick(px, py), x, y);
+  }
+
+  async screenshot(clip?: Box, scale = 1, format: 'png' | 'jpeg' = 'png'): Promise<Buffer> {
     const { data } = await this.#cdp.send('Page.captureScreenshot', {
-      format: 'png',
+      format,
+      ...(format === 'jpeg' && { quality: 88 }),
+      optimizeForSpeed: true,
       clip: { ...(clip ?? { x: 0, y: 0, ...this.viewport }), scale },
       captureBeyondViewport: false,
     });
@@ -173,28 +270,59 @@ export class BrowserCapture implements Capture {
   async patch(patch: Patch) {
     if (!patch.selector && !patch.css) throw new Error('A patch needs a selector or css');
     const now = this.#now;
-    this.#patches.push(patch);
-    try {
-      await this.#load();
-      await this.seek(now);
-    } catch (error) {
-      this.#patches.pop();
-      await this.#load();
-      throw error;
-    }
+    await this.configure({ patches: [...this.#patches, patch], actions: this.#actions });
+    await this.seek(now);
   }
 
   async clearPatches() {
     const now = this.#now;
-    this.#patches = [];
-    await this.#load();
+    await this.configure({ patches: [], actions: this.#actions });
     await this.seek(now);
   }
 
-  /** How many animations each patch has changed up to the current time. */
-  async patchHits(): Promise<number[]> {
-    return this.#page.evaluate(() => __jatraa.patchHits());
+  /** Starts over at 0 unless this is already the scene. A scene that cannot be loaded is not kept. */
+  async configure({ patches, actions }: Scene) {
+    const ordered = this.#order(actions);
+    if (JSON.stringify([patches, ordered]) === JSON.stringify([this.#patches, this.#actions])) return;
+    const before = { patches: this.#patches, actions: this.#actions };
+    this.#patches = [...patches];
+    this.#actions = ordered;
+    try {
+      await this.#load();
+    } catch (error) {
+      this.#patches = before.patches;
+      this.#actions = before.actions;
+      await this.#load().catch(() => {});
+      throw error;
+    }
   }
 
-  async close() { await this.browser.close(); }
+  /** Loads the page again from its source, ignoring anything cached, and optionally with another scene. */
+  async reload(scene?: Scene) {
+    await this.#cdp.send('Network.clearBrowserCache');
+    this.files.clear();
+    this.#quietAfterLoad = false;
+    if (scene) {
+      this.#patches = [...scene.patches];
+      this.#actions = this.#order(scene.actions);
+    }
+    await this.#load();
+  }
+
+  #order(actions: TimedAction[]): TimedAction[] {
+    return actions.map(({ atUs, action }) => ({ atUs: this.snap(atUs), action })).sort((a, b) => a.atUs - b.atUs);
+  }
+
+  /** What each patch has done up to the current time. */
+  async patchReport(): Promise<PatchReport[]> {
+    return this.#page.evaluate(() => __jatraa.patchReport());
+  }
+
+  async close() {
+    await (this.#ownsBrowser ? this.browser.close() : this.#context.close()).catch(() => {}); // it may be gone already
+  }
+}
+
+export function describeAction({ type, ...rest }: Action): string {
+  return `${type} ${Object.values(rest).join(' ')}`;
 }

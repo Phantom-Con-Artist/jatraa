@@ -6,9 +6,11 @@ export type Action =
   | { type: 'press'; key: string }
   | { type: 'scroll'; y: number };
 
+export interface TimedAction { atUs: number; action: Action }
+
 /** A change to try out. It survives seeking, but never touches the source files. */
 export interface Patch {
-  /** Elements whose animations to change. Required unless only css is given. */
+  /** Elements whose animations to change, optionally ending in ::before or ::after. Required unless only css is given. */
   selector?: string;
   /** Limit to one CSS animation name, transition property or animation id. */
   name?: string;
@@ -19,6 +21,9 @@ export interface Patch {
   /** Extra stylesheet, applied after the page's own styles. */
   css?: string;
 }
+
+/** Everything done to a page beyond opening it. */
+export interface Scene { patches: Patch[]; actions: TimedAction[] }
 
 export interface Box {
   x: number;
@@ -42,10 +47,13 @@ export interface Inspection {
 export interface Capture {
   readonly nowUs: number;
   seek(us: number): Promise<void>;
-  record(fromUs: number, toUs: number): Promise<Timeline>;
+  /** With detail, the timeline also carries what is needed to draw it. */
+  record(fromUs: number, toUs: number, options?: { detail?: boolean }): Promise<Timeline>;
   inspect(selector: string): Promise<Inspection[]>;
-  screenshot(clip?: Box, scale?: number): Promise<Buffer>;
+  screenshot(clip?: Box, scale?: number, format?: 'png' | 'jpeg'): Promise<Buffer>;
   act(action: Action, atUs: number): Promise<void>;
   patch(patch: Patch): Promise<void>;
+  /** Replaces all patches and actions at once. */
+  configure(scene: Scene): Promise<void>;
   close(): Promise<void>;
 }

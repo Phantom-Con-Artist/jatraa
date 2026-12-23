@@ -26,15 +26,23 @@ export interface RawRecording {
   animations: RawAnimation[];
   audio: Array<{ atUs: number; detail: string }>;
   blindSpots: string[];
+  boxes: Record<number, Array<[number, number, number, number, number]>>;
 }
+
+export interface PatchReport { hits: number; error?: string }
+
+export interface Picked { selector: string; text: string; box: { x: number; y: number; width: number; height: number } }
 
 export interface PageClock {
   now(): number;
   advance(us: number): Promise<void>;
-  startRecording(): void;
+  startRecording(detail: boolean): void;
   stopRecording(): RawRecording;
   props(el: Element): Record<string, RawValue>;
-  patchHits(): number[];
+  /** The topmost element at a point in the viewport. */
+  pick(x: number, y: number): Picked | null;
+  /** Per patch: how many animations it has changed so far, and why it could not. */
+  patchReport(): PatchReport[];
 }
 
 /**
@@ -49,7 +57,12 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
   const w = window as any;
   if (w.__jatraa) return;
 
+  // Every load is a first visit, or a page that remembers being seen would replay differently.
+  try { sessionStorage.clear(); } catch { /* not allowed here, so nothing is stored either */ }
+
   const realRaf = w.requestAnimationFrame.bind(w) as typeof requestAnimationFrame;
+  const realTimeout = w.setTimeout.bind(w) as (fn: () => void, ms: number) => number;
+  const realNow = performance.now.bind(performance);
   const RealDate = Date;
   const EPOCH = RealDate.UTC(2026, 0, 1);
   const frameTime = (n: number) => Math.round((n * 1e6) / config.fps);
@@ -57,6 +70,58 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
   let now = 0;
   let frame = -1;
   let started = false;
+
+  const wrap = (owner: any, name: string, around: (real: (...args: any[]) => any) => (this: any, ...args: any[]) => any) => {
+    if (typeof owner?.[name] === 'function') owner[name] = around(owner[name]);
+  };
+
+  // --- Real frames ---------------------------------------------------------
+  // Drawing is slow, so the browser only draws a virtual frame when it may have something to
+  // tell the page: animation events, observers, scrolling. Now and then it does so regardless.
+  const DRAW_EVERY = 6;
+  let drawAlways = false;
+  let drawNext = true;
+  for (const name of ['ResizeObserver', 'IntersectionObserver']) {
+    if (w[name]) w[name] = new Proxy(w[name], { construct(target, args, newTarget) { drawAlways = true; return Reflect.construct(target, args, newTarget); } });
+  }
+  wrap(Document.prototype, 'startViewTransition', (real) => function (...args) { drawAlways = true; return real.apply(this, args); });
+  for (const owner of [w, Element.prototype]) {
+    for (const name of ['scroll', 'scrollTo', 'scrollBy', 'scrollIntoView']) {
+      wrap(owner, name, (real) => function (...args) { drawNext = true; return real.apply(this, args); });
+    }
+  }
+  for (const name of ['scrollTop', 'scrollLeft']) {
+    const { get, set } = Object.getOwnPropertyDescriptor(Element.prototype, name)!;
+    Object.defineProperty(Element.prototype, name, { configurable: true, enumerable: true, get, set(value) { drawNext = true; set!.call(this, value); } });
+  }
+
+  // --- Network -------------------------------------------------------------
+  // Time stands still while the page waits for an answer, so it arrives at the same moment in every run.
+  const PATIENCE_MS = 3000;
+  let inFlight = 0;
+  let givenUpOn = 0;
+  const track = (promise: Promise<unknown>) => {
+    inFlight++;
+    const settle = () => { inFlight--; givenUpOn = Math.min(givenUpOn, inFlight); };
+    promise.then(settle, settle);
+    return promise;
+  };
+  wrap(w, 'fetch', (real) => function (...args) { return track(real.apply(w, args)); });
+  for (const read of ['json', 'text', 'arrayBuffer', 'blob', 'bytes', 'formData']) {
+    wrap(w.Response?.prototype, read, (real) => function (...args) { return track(real.apply(this, args)); });
+  }
+  wrap(XMLHttpRequest.prototype, 'send', (real) => function (...args) {
+    void track(new Promise<void>((done) => this.addEventListener('loadend', () => done(), { once: true })));
+    return real.apply(this, args);
+  });
+  const network = async () => {
+    const since = realNow();
+    while (inFlight > givenUpOn) {
+      if (realNow() - since > PATIENCE_MS) { givenUpOn = inFlight; return; } // a stream, or a server that never answers
+      await new Promise<void>((done) => realTimeout(done, 2));
+      await yieldTask(); // reading the body counts as a new wait
+    }
+  };
 
   // Yields to the browser's task queue so promises and messages can run.
   const channel = new MessageChannel();
@@ -165,10 +230,10 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
 
   // --- CSS and Web Animations ----------------------------------------------
   /** base is currentTime at sinceUs; lastSet and syncedUs describe the latest update. */
-  interface Live { raw: RawAnimation; base: number; sinceUs: number; lastSet: number; syncedUs: number; rate: number; finished: boolean }
+  interface Live { raw: RawAnimation; base: number; sinceUs: number; lastSet: number; syncedUs: number; rate: number; finished: boolean; stage: string }
   const live = new Map<Animation, Live>();
   const declared: RawAnimation[] = [];
-  const hits = config.patches.map(() => 0);
+  const reports: PatchReport[] = config.patches.map(() => ({ hits: 0 }));
 
   if (config.patches.some((p) => p.css)) {
     const sheet = new CSSStyleSheet();
@@ -180,21 +245,28 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
 
   const applyPatches = (a: Animation, effect: KeyframeEffect) => {
     config.patches.forEach((patch, i) => {
-      if (!patch.selector || !effect.target?.matches(patch.selector)) return;
+      const [, selector, pseudo = null] = /^(.*?)(::[\w-]+)?$/s.exec(patch.selector ?? '')!;
+      if (!selector || !effect.target?.matches(selector) || effect.pseudoElement !== pseudo) return;
       if (patch.name && patch.name !== nameOf(a)) return;
-      hits[i]!++;
-      const timing: OptionalEffectTiming = {};
-      if (patch.durationMs !== undefined) timing.duration = patch.durationMs;
-      if (patch.delayMs !== undefined) timing.delay = patch.delayMs;
-      if (patch.easing !== undefined && a.constructor.name === 'Animation') timing.easing = patch.easing;
-      effect.updateTiming(timing);
-      if (patch.keyframes) effect.setKeyframes(patch.keyframes as Keyframe[]);
-      // CSS keeps its easing on each keyframe rather than on the whole animation.
-      if (patch.easing !== undefined) {
-        const own = a.constructor.name !== 'Animation';
-        effect.setKeyframes(effect.getKeyframes().map(({ computedOffset, ...k }) => ({ ...k, easing: own ? patch.easing! : 'linear' })) as Keyframe[]);
-      }
+      const report = reports[i]!;
+      try { applyPatch(a, effect, patch); report.hits++; } catch (error) { report.error = error instanceof Error ? error.message : String(error); }
     });
+  };
+
+  const applyPatch = (a: Animation, effect: KeyframeEffect, patch: Patch) => {
+    const timing: OptionalEffectTiming = {};
+    // Patches are in real time, so an animation playing at double speed needs double the value.
+    const rate = Math.abs(a.playbackRate) || 1;
+    if (patch.durationMs !== undefined) timing.duration = patch.durationMs * rate;
+    if (patch.delayMs !== undefined) timing.delay = patch.delayMs * rate;
+    if (patch.easing !== undefined && a.constructor.name === 'Animation') timing.easing = patch.easing;
+    effect.updateTiming(timing);
+    if (patch.keyframes) effect.setKeyframes(patch.keyframes as Keyframe[]);
+    // CSS keeps its easing on each keyframe rather than on the whole animation.
+    if (patch.easing !== undefined) {
+      const own = a.constructor.name !== 'Animation';
+      effect.setKeyframes(effect.getKeyframes().map(({ computedOffset, ...k }) => ({ ...k, easing: own ? patch.easing! : 'linear' })) as Keyframe[]);
+    }
   };
 
   const register = (a: Animation) => {
@@ -221,7 +293,8 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
       }),
     };
     declared.push(raw);
-    live.set(a, { raw, base: at, sinceUs: now, lastSet: at, syncedUs: now, rate: a.playbackRate, finished: false });
+    live.set(a, { raw, base: at, sinceUs: now, lastSet: at, syncedUs: now, rate: a.playbackRate, finished: false, stage: '' });
+    drawNext = true;
   };
 
   const syncAnimations = () => {
@@ -240,12 +313,15 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
       if (a.playState === 'running') a.currentTime = state.base + ((now - state.sinceUs) / 1000) * state.rate;
       state.lastSet = Number(a.currentTime ?? 0);
       state.syncedUs = now;
+      const stage = `${a.playState} ${a.effect?.getComputedTiming().currentIteration}`;
+      if (stage !== state.stage) { state.stage = stage; drawNext = true; } // it has events to send
     }
     for (const [a, state] of live) {
       if (a.playState === 'finished') state.finished = true;
       else if (a.playState === 'idle') {
         if (!state.finished) state.raw.interruptedUs = now;
         live.delete(a);
+        drawNext = true;
       }
     }
   };
@@ -329,6 +405,7 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
   };
 
   let tracks: RawRecording['tracks'] | null = null;
+  let boxes: RawRecording['boxes'] | null = null;
   let presence: RawRecording['presence'] = [];
   let present = new Set<number>();
   const last = new Map<number, Record<string, RawValue>>();
@@ -353,6 +430,12 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
       const id = idOf(el);
       seen.add(id);
       note(id, props(el, cs));
+      if (boxes) {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        const box = [x, y, width, height].map((n) => Math.round(n * 100) / 100) as [number, number, number, number];
+        const track = (boxes[id] ??= []);
+        if (track.at(-1)?.slice(1).join() !== box.join()) track.push([now, ...box]);
+      }
     }
     if (!first) {
       for (const id of seen) if (!present.has(id)) presence.push({ atUs: now, element: id, present: true });
@@ -370,8 +453,13 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
     syncAnimations();
     runFrameCallbacks();
     syncAnimations();
-    await realFrame(); // lets the browser send animation events and run observers
-    await yieldTask();
+    if (drawAlways || drawNext || n % DRAW_EVERY === 0) {
+      drawNext = false;
+      await realFrame();
+    }
+    // Frameworks spread their updates over a few tasks.
+    for (let i = 0; i < 3; i++) await yieldTask();
+    await network();
     sample();
   };
 
@@ -387,8 +475,9 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
         await realFrame();
       }
     },
-    startRecording() {
+    startRecording(detail) {
       tracks = {};
+      boxes = detail ? {} : null;
       presence = [];
       present = new Set();
       last.clear();
@@ -401,6 +490,9 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
         if (kept.length) changed[Number(id)] = Object.fromEntries(kept);
       }
       tracks = null;
+      const moving = new Set([...Object.keys(changed).map(Number), ...declared.map((a) => a.element), ...presence.map((p) => p.element)]);
+      const movingBoxes = Object.fromEntries(Object.entries(boxes ?? {}).filter(([id]) => moving.has(Number(id))));
+      boxes = null;
       const blindSpots: string[] = [];
       const count = (selector: string, why: string) => {
         const n = document.querySelectorAll(selector).length;
@@ -411,10 +503,17 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
       count('iframe', 'content inside it is neither controlled nor described');
       const shadows = [...document.querySelectorAll('*')].filter((el) => el.shadowRoot).length;
       if (shadows) blindSpots.push(`${shadows} shadow root(s): content inside is not described`);
-      return { tracks: changed, presence, elements: infos, animations: declared, audio, blindSpots };
+      return { tracks: changed, presence, elements: infos, animations: declared, audio, blindSpots, boxes: movingBoxes };
     },
     props: (el) => props(el),
-    patchHits: () => hits,
+    pick(x, y) {
+      const el = document.elementsFromPoint(x, y).find((e) => e !== document.documentElement && e !== document.body);
+      if (!el) return null;
+      const { selector, text } = infos[idOf(el)]!;
+      const box = el.getBoundingClientRect();
+      return { selector, text, box: { x: box.x, y: box.y, width: box.width, height: box.height } };
+    },
+    patchReport: () => reports,
   };
   Object.defineProperty(w, '__jatraa', { value: clock, enumerable: false });
 }

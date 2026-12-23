@@ -25,6 +25,8 @@ export interface Context {
   fromUs: number;
   toUs: number;
   actions: Array<{ atUs: number; detail: string }>;
+  /** Also produce curves and screen boxes. */
+  detail?: boolean;
 }
 
 export function analyze(raw: RawRecording, context: Context): Timeline {
@@ -48,7 +50,7 @@ export function analyze(raw: RawRecording, context: Context): Timeline {
   const moves: Move[] = raw.animations.map(declaredMove).filter((m) => m.startUs <= toUs && (m.interruptedUs ?? m.endUs ?? Infinity) >= fromUs);
   const explained = new Map<string, Array<[number, number]>>();
   for (const m of moves) {
-    if (m.name?.startsWith('::')) continue; // a pseudo-element, whose values are not measured
+    if (m.pseudo) continue; // its values are not measured
     const props = m.changes.flatMap((c) => EXPLAINS[c.prop] ?? (PROPS_WITH_SAME_NAME.includes(c.prop) ? [c.prop] : []));
     for (const prop of props) {
       const key = `${m.element}:${prop}`;
@@ -84,10 +86,60 @@ export function analyze(raw: RawRecording, context: Context): Timeline {
   events.sort((a, b) => a.atUs - b.atUs);
   const used = new Set([...moves.map((m) => m.element), ...events.flatMap((e) => e.element ?? [])]);
   const elements: ElementInfo[] = raw.elements.filter((e) => used.has(e.id));
+  if (context.detail) for (const m of moves) {
+    const curve = curveOf(m, raw.tracks[m.element], toUs);
+    if (curve) m.curve = curve;
+  }
   return {
     version: 1, source: context.source, viewport: context.viewport, fps, fromUs, toUs,
     elements, moves, staggers: findStaggers(moves, parentOf, frameUs), events, blindSpots: raw.blindSpots,
+    ...(context.detail && { boxes: raw.boxes }),
   };
+}
+
+const parseColor = (c: string) => { const n = (c.match(/[\d.]+/g) ?? []).map(Number); return [n[0] ?? 0, n[1] ?? 0, n[2] ?? 0, (n[3] ?? 1) * 255]; };
+
+/** Turns colors into the channel that changes most, and leaves numbers alone. */
+function asNumbers(points: Array<[number, RawValue]>): Array<[number, number]> | null {
+  if (points.every(([, v]) => typeof v === 'number')) return points as Array<[number, number]>;
+  if (!points.every(([, v]) => String(v).startsWith('rgb'))) return countingText(points);
+  const colors = points.map(([t, v]) => [t, parseColor(String(v))] as const);
+  const spread = [0, 1, 2, 3].map((ch) => Math.max(...colors.map(([, c]) => c[ch]!)) - Math.min(...colors.map(([, c]) => c[ch]!)));
+  const channel = spread.indexOf(Math.max(...spread));
+  return colors.map(([t, c]) => [t, c[channel]!]);
+}
+
+/** The measured shape of a move, from the property that changed most relative to its own scale. */
+function curveOf(move: Move, track: Record<string, Array<[number, RawValue]>> | undefined, toUs: number): number[] | undefined {
+  if (!track || move.pseudo || move.easing.name === 'jump') return;
+  const end = Math.min(toUs, move.interruptedUs ?? Infinity, move.startUs + (move.endUs === null && move.precision === 'sampled' ? toUs : move.durationUs));
+  if (end <= move.startUs) return;
+  const steps = 40;
+  let best: number[] | undefined;
+  let bestSpan = 0;
+  for (const prop of move.changes.flatMap((c) => EXPLAINS[c.prop] ?? [c.prop])) {
+    const numbers = track[prop] && asNumbers(track[prop]);
+    if (!numbers) continue;
+    const points = prop.startsWith('rotate') ? unwind(numbers) : numbers;
+    const at = (us: number) => {
+      const next = points.findIndex(([t]) => t > us);
+      if (next === 0) return points[0]![1];
+      if (next < 0) return points.at(-1)![1];
+      const [[t0, a], [t1, b]] = [points[next - 1]!, points[next]!];
+      return a + ((b - a) * (us - t0)) / (t1 - t0);
+    };
+    const values = Array.from({ length: steps + 1 }, (_, i) => at(move.startUs + ((end - move.startUs) * i) / steps));
+    const low = Math.min(...values);
+    const high = Math.max(...values);
+    const span = (high - low) / (['opacity', 'scaleX', 'scaleY'].includes(prop) ? 1 : 100);
+    if (span <= bestSpan) continue;
+    bestSpan = span;
+    // Progress runs from start to end value, or between the extremes when it comes back to where it began.
+    const returns = Math.abs(values.at(-1)! - values[0]!) < (high - low) * 0.3;
+    const [zero, one] = returns ? [low, high] : [values[0]!, values.at(-1)!];
+    best = values.map((v) => round((v - zero) / (one - zero)));
+  }
+  return best;
 }
 
 function declaredMove(a: RawAnimation): Move {
@@ -102,16 +154,17 @@ function declaredMove(a: RawAnimation): Move {
   const perKeyframe = steps.size === 1 ? [...steps][0]! : 'per keyframe';
   const easing = a.easing === 'linear' ? perKeyframe : perKeyframe === 'linear' ? a.easing : `${a.easing} over ${perKeyframe}`;
   const kinds: Record<string, string> = { CSSAnimation: 'css-animation', CSSTransition: 'css-transition' };
-  const name = [a.pseudo, a.kind === 'CSSTransition' ? '' : a.name].filter(Boolean).join(' ');
   return {
     element: a.element,
     precision: 'declared',
     source: kinds[a.kind] ?? 'web-animation',
-    ...(name && { name }),
+    ...(a.name && { name: a.name }),
+    ...(a.pseudo && { pseudo: a.pseudo }),
     changes,
     startUs,
     endUs: a.iterations === 'infinite' ? null : startUs + Math.round(durationUs * a.iterations),
     durationUs,
+    delayUs: Math.round((a.delay * 1000) / rate),
     iterations: a.iterations,
     ...(a.direction !== 'normal' && { direction: a.direction }),
     easing: { name: easing },
@@ -128,6 +181,16 @@ function countingText(points: Array<[number, RawValue]>): Array<[number, number]
 
 const sameTrack = (a: Array<[number, RawValue]> | undefined, b: Array<[number, RawValue]>) => JSON.stringify(a) === JSON.stringify(b);
 
+/** Measured angles jump at 180 degrees. This makes a full turn read as 0 to 360. */
+function unwind(points: Array<[number, number]>): Array<[number, number]> {
+  let turns = 0;
+  return points.map(([t, v], i) => {
+    const step = i ? v - points[i - 1]![1] : 0;
+    if (Math.abs(step) > 180) turns -= Math.sign(step);
+    return [t, v + turns * 360];
+  });
+}
+
 /** Expands stored changes to one value per frame. Frames before the first point have no value. */
 function dense<T>(points: Array<[number, T]>, frames: number[]): Array<[number, T]> {
   const out: Array<[number, T]> = [];
@@ -141,13 +204,7 @@ function dense<T>(points: Array<[number, T]>, frames: number[]): Array<[number, 
 
 /** Changes inside the explained windows belong to a declared animation and are left out. */
 function sampledMoves(element: number, prop: string, points: Array<[number, number]>, frames: number[], frameUs: number, toUs: number, explained: Array<[number, number]> = []): Move[] {
-  const series = dense(points, frames);
-  if (prop.startsWith('rotate')) {
-    for (let i = 1; i < series.length; i++) {
-      while (series[i]![1] - series[i - 1]![1] > 180) series[i]![1] -= 360;
-      while (series[i]![1] - series[i - 1]![1] < -180) series[i]![1] += 360;
-    }
-  }
+  const series = dense(prop.startsWith('rotate') ? unwind(points) : points, frames);
   const threshold = THRESHOLD[prop] ?? 0.01;
   const runs: Array<[number, number]> = [];
   const pause = Math.max(2, Math.round(50_000 / frameUs));
@@ -221,13 +278,9 @@ function describeRun(element: number, prop: string, run: Array<[number, number]>
 }
 
 function colorMoves(element: number, prop: string, points: Array<[number, string]>, frames: number[], frameUs: number, toUs: number, explained: Array<[number, number]>): Move[] {
-  const parse = (c: string) => { const n = (c.match(/[\d.]+/g) ?? []).map(Number); return [n[0] ?? 0, n[1] ?? 0, n[2] ?? 0, (n[3] ?? 1) * 255]; };
   if (points.some(([, c]) => !c.startsWith('rgb'))) return [];
-  const parsed = points.map(([t, c]) => [t, parse(c)] as const);
-  const spread = [0, 1, 2, 3].map((ch) => Math.max(...parsed.map(([, c]) => c[ch]!)) - Math.min(...parsed.map(([, c]) => c[ch]!)));
-  const channel = spread.indexOf(Math.max(...spread));
   const at = (us: number) => points.findLast(([t]) => t <= us)?.[1] ?? points[0]![1];
-  return sampledMoves(element, prop, parsed.map(([t, c]) => [t, c[channel]!]), frames, frameUs, toUs, explained).map((m) => ({
+  return sampledMoves(element, prop, asNumbers(points)!, frames, frameUs, toUs, explained).map((m) => ({
     ...m,
     changes: [{ prop, from: at(m.startUs - (m.durationUs ? 0 : 1)), to: at((m.endUs ?? toUs) + frameUs) }],
   }));

@@ -40,7 +40,10 @@ export interface Move {
   precision: Precision;
   /** css-animation, css-transition, web-animation or script */
   source: string;
+  /** Animation name, transition property or animation id, as a patch needs it. */
   name?: string;
+  /** Set when the motion belongs to a pseudo-element, such as ::before. */
+  pseudo?: string;
   changes: PropChange[];
   /** When motion begins, after any delay. */
   startUs: number;
@@ -48,6 +51,8 @@ export interface Move {
   endUs: number | null;
   /** Length of one iteration. */
   durationUs: number;
+  /** Wait before it starts. Only declared motion has one. */
+  delayUs?: number;
   iterations: number | 'infinite';
   direction?: string;
   easing: Easing;
@@ -57,7 +62,12 @@ export interface Move {
   interruptedUs?: number;
   /** Declared keyframes, only when there are more than two. */
   keyframes?: Array<{ offset: number; easing: string; values: Record<string, string> }>;
+  /** Measured progress at even steps through one iteration, for drawing. Only when detail is asked for. */
+  curve?: number[];
 }
+
+/** Where an element is on screen: [time, x, y, width, height], stored when it changes. */
+export type BoxTrack = Array<[number, number, number, number, number]>;
 
 export interface Stagger {
   /** Indexes into moves, in start order. */
@@ -85,6 +95,13 @@ export interface Timeline {
   events: TimelineEvent[];
   /** Things present that this timeline cannot describe. */
   blindSpots: string[];
+  /** Screen boxes of moving elements by element id. Only when detail is asked for. */
+  boxes?: Record<number, BoxTrack>;
+}
+
+/** The selector a patch needs to reach this motion. */
+export function targetOf(timeline: Timeline, move: Move): string {
+  return (timeline.elements.find((e) => e.id === move.element)?.selector ?? '?') + (move.pseudo ?? '');
 }
 
 export const toUs = (ms: number): number => Math.round(ms * 1000);

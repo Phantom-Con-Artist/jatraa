@@ -1,4 +1,4 @@
-import { formatMs, type Move, type Timeline } from './timeline.ts';
+import { formatMs, targetOf, type Move, type Timeline } from './timeline.ts';
 
 /** Writes a timeline as compact text for a language model. */
 export function describe(timeline: Timeline): string {
@@ -9,11 +9,11 @@ export function describe(timeline: Timeline): string {
     '',
     timeline.moves.length ? `MOTION (${timeline.moves.length})` : 'MOTION: none',
   ];
-  for (const m of timeline.moves) lines.push(`  ${names.get(m.element)}  ${describeMove(m)}`);
+  for (const m of timeline.moves) lines.push(`  ${names.get(m.element)}${m.pseudo ?? ''}  ${describeMove(m)}`);
   if (timeline.staggers.length) {
     lines.push('', 'STAGGERS');
     for (const s of timeline.staggers) {
-      lines.push(`  ${s.moves.length} elements, ${formatMs(s.gapUs)} apart: ${s.moves.map((i) => timeline.elements.find((e) => e.id === timeline.moves[i]!.element)?.selector).join(', ')}`);
+      lines.push(`  ${s.moves.length} elements, ${formatMs(s.gapUs)} apart: ${s.moves.map((i) => targetOf(timeline, timeline.moves[i]!)).join(', ')}`);
     }
   }
   if (timeline.events.length) {
@@ -24,7 +24,7 @@ export function describe(timeline: Timeline): string {
   return lines.join('\n');
 }
 
-function describeMove(m: Move): string {
+export function describeMove(m: Move): string {
   const time = m.easing.name === 'jump' ? `at ${formatMs(m.startUs)}` : `${formatMs(m.startUs)} to ${m.endUs === null ? 'beyond the end' : formatMs(m.endUs)}`;
   const { spring, error, points, name } = m.easing;
   const notes = [
@@ -38,5 +38,5 @@ function describeMove(m: Move): string {
     m.keyframes && `keyframes at ${m.keyframes.map((k) => `${Number((k.offset * 100).toFixed(1))}%`).join(' ')}`,
   ].filter(Boolean);
   const changes = m.changes.map((c) => `${c.prop} ${c.from} → ${c.to}`).join(', ');
-  return `${time}  ${changes}  [${notes.join(', ')}]  (${m.precision}, ${m.source}${m.name ? ` ${m.name}` : ''})`;
+  return `${time}  ${changes}  [${notes.join(', ')}]  (${m.precision}, ${m.source}${m.name && m.source !== 'css-transition' ? ` ${m.name}` : ''})`;
 }

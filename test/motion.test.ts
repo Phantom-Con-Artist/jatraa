@@ -60,7 +60,7 @@ test('patches change motion until cleared', async () => {
   assert.deepEqual([css!.startUs, css!.endUs, css!.easing.name], [200_000, 600_000, 'linear']);
   await page.seek(400_000);
   assert.ok(near((await page.inspect('#css'))[0]!.box.x, 340, 0.1));
-  assert.deepEqual(await page.patchHits(), [1]);
+  assert.deepEqual(await page.patchReport(), [{ hits: 1 }]);
   await page.clearPatches();
   assert.equal(movesOf(await page.record(0, 2_000_000), '#css')[0]!.durationUs, 1_000_000);
 });

@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><style>
+body{margin:0;height:3000px;background:#fff}
+#card{position:absolute;top:1200px;left:50px;width:200px;height:100px;background:#36c;opacity:0;transition:opacity 400ms linear}
+#card.seen{opacity:1}
+#data{position:absolute;top:20px;left:20px;transition:color 200ms linear;color:rgb(0,0,0)}
+</style><div id="card"></div><p id="data">loading</p>
+<script>
+new IntersectionObserver(([e])=>{if(e.isIntersecting)card.classList.add('seen')}).observe(card);
+setTimeout(async()=>{const r=await fetch('/slow');const {text}=await r.json();data.textContent=text;data.style.color='rgb(255,0,0)'},300);
+</script>
