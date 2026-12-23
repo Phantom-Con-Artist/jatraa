@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pageAddress } from './address.ts';
-import { BrowserCapture } from './browser.ts';
+import { BrowserCapture, launchBrowser } from './browser.ts';
 import { describe } from './describe.ts';
 import { contactSheet, keyTimes } from './sheet.ts';
 import { toUs } from './timeline.ts';
@@ -39,13 +39,26 @@ const number = (value: string, name: string) => {
   return n;
 };
 
+/** Tells about Chrome's first download: counting up on a terminal, once anywhere else. */
+let shown: number | undefined;
+const downloading = (fraction: number) => {
+  const percent = Math.round(fraction * 100);
+  if (percent === shown || (shown !== undefined && !process.stderr.isTTY)) return;
+  shown = percent;
+  if (process.stderr.isTTY) process.stderr.write(`\rDownloading Chrome for the first time, ${percent}%${percent === 100 ? '\n' : ''}`);
+  else console.error('Downloading Chrome for the first time. This can take a few minutes.');
+};
+
 if (command === 'mcp') {
   await (await import('./mcp.ts')).serve();
 } else if (command === 'app' && !values.help) {
   await (await import('./app/launch.ts')).launch(target && pageAddress(target));
 } else if ((command === 'describe' || command === 'sheet') && target && !values.help) {
-  const capture = await BrowserCapture.open(pageAddress(target), { fps: number(values.fps, 'fps'), width: number(values.width, 'width'), height: number(values.height, 'height') });
+  const url = pageAddress(target);
+  const options = { fps: number(values.fps, 'fps'), width: number(values.width, 'width'), height: number(values.height, 'height') };
+  const browser = await launchBrowser(downloading);
   try {
+    const capture = await BrowserCapture.open(url, options, browser);
     for (const click of values.click ?? []) {
       const split = click.lastIndexOf('@');
       if (split < 1) throw new Error('--click looks like "#button@500"');
@@ -63,7 +76,7 @@ if (command === 'mcp') {
       console.log(resolve(values.out));
     }
   } finally {
-    await capture.close();
+    await browser.close();
   }
 } else {
   console.log(USAGE);
