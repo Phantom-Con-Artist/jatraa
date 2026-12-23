@@ -103,11 +103,11 @@ export class Session extends EventEmitter<{ state: []; notify: [{ title: string;
   #stillTicket = 0;
   #closed = false;
 
-  constructor({ shared = false, store }: { shared?: boolean; store?: Store } = {}) {
+  constructor({ shared = false, store, cameras }: { shared?: boolean; store?: Store; cameras?: number } = {}) {
     super();
     this.shared = shared;
     this.#store = store;
-    this.studio = shared ? new Studio(() => this.#launch()) : null;
+    this.studio = shared ? new Studio(() => this.#launch(), cameras) : null;
     this.studio?.on('end', (take) => {
       if (take.key === this.#shots.current?.key && take.error) { this.#error = take.error; this.#changed(); }
     });

@@ -28,7 +28,7 @@ export function folder() {
 
 /** A session with a person at the window and one agent. */
 export async function together(url: string, store?: Store) {
-  const session = new Session({ shared: true, store });
+  const session = new Session({ shared: true, store, cameras: 2 });
   after(() => session.close());
   await session.open('human', { url, width: 640, height: 480, fps: 60 });
   const agent = session.join('Tester');

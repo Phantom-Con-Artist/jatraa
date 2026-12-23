@@ -39,7 +39,7 @@ test('alone, an agent can open, describe, view, act and patch', async () => {
 
 test('with the app open, the agent shares its page until the app closes', async () => {
   const path = join(folder(), 'app.sock');
-  const session = new Session({ shared: true });
+  const session = new Session({ shared: true, cameras: 2 });
   after(() => session.close());
   const server = await listen(session, path);
   const sockets = new Set<import('node:net').Socket>();

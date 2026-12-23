@@ -44,6 +44,7 @@ export function makeShot(shot: Omit<Shot, 'key'>): Shot {
 export class Studio extends EventEmitter<{ timeline: [Take]; frame: [Take, number]; end: [Take] }> {
   readonly takes = new Map<string, Take>();
   #browser: () => Promise<Browser>;
+  #count: number;
   #cameras: Array<Promise<BrowserCapture>> = [];
   /** The page and version the cameras have open. */
   #page = '';
@@ -55,9 +56,10 @@ export class Studio extends EventEmitter<{ timeline: [Take]; frame: [Take, numbe
   #elsewhere = new Map<string, Promise<void>>();
   #closed = false;
 
-  constructor(browser: () => Promise<Browser>) {
+  constructor(browser: () => Promise<Browser>, cameras = cameraCount) {
     super();
     this.#browser = browser;
+    this.#count = cameras;
   }
 
   /** Films these shots, first to last, and stops filming any others. */
@@ -155,7 +157,7 @@ export class Studio extends EventEmitter<{ timeline: [Take]; frame: [Take, numbe
     if (this.#page !== key || !this.#cameras.length) {
       const before = this.#dismiss();
       const open = async () => { await before; return BrowserCapture.open(page.url, page, await this.#browser()); };
-      this.#cameras = Array.from({ length: cameraCount }, open);
+      this.#cameras = Array.from({ length: this.#count }, open);
       this.#page = key;
     } else if (this.#version !== version) {
       this.#cameras = this.#cameras.map(async (ready) => { const camera = await ready; await camera.reload(); return camera; });
