@@ -47,7 +47,7 @@ npm start
 
 No agent at hand? Open **One frame, then the next** on the start screen, press Space, and drag something.
 
-The first start takes a little longer, because Jatraa fetches a headless Chrome for its renderer. That is the only thing it ever downloads. There is no account, no cloud and no telemetry.
+The first start takes a few minutes, because Electron and a headless Chrome for the renderer are fetched once. After that Jatraa works offline. There is no account, no cloud and no telemetry.
 
 ## Connect your agent
 
