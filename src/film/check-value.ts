@@ -63,6 +63,7 @@ function readPlain(spec: Spec, value: unknown, film: Film, what: string): unknow
     if (['number', 'color', 'paint'].includes(spec.kind)) { const found = lookUp(film.values, value); if (spec.kind === 'number' ? typeof found !== 'number' : !parsePaint(found)) throw new EditError(`${what} needs a ${spec.kind === 'number' ? 'number' : 'colour'}, but ${value} is ${short(found)}`); }
     return value;
   }
+  if (spec.unit === 'ms' && typeof value === 'string') value = readTime(film, value, what);
   switch (spec.kind) {
     case 'number': {
       if (typeof value !== 'number' || !Number.isFinite(value)) throw new EditError(`${what} must be a number${spec.unit ? ` (${spec.unit})` : ''}, not ${short(value)}${typeof value === 'string' && /[a-z(]/i.test(value) ? `. For a rule write {"expr": ${short(value)}}` : ''}`);

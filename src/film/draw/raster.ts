@@ -31,6 +31,8 @@ function dress(ctx: OffscreenCanvasRenderingContext2D, props: Props, px: number)
 /** In units of the type size, from the middle of the block. */
 interface Layout { box: Box; ink: Box; rows: Array<{ text: string; x: number; y: number; right: boolean }>; glyphs: Array<{ text: string; box: Box; x: number; y: number; word: number; line: number }>; words: Array<{ text: string; box: Box; x: number; y: number; line: number }>; lines: Box[] }
 const layouts = new Map<string, Layout>();
+/** A font has arrived that some text was measured without. */
+export const forgetText = () => layouts.clear();
 const layoutKey = (p: Props) => [p.text, p.font, Math.round(p.weight), p.stretch, p.italic, p.tracking.toFixed(4), p.leading.toFixed(3), p.width ? (p.width / p.size).toFixed(3) : 0, p.align].join('\u0001');
 
 function layout(props: Props, key: string, keep: boolean): Layout {

@@ -7,7 +7,8 @@ import { boxOf, Scene, shapeGeometry, type Box, type Drawn, type DrawnEffect, ty
 import type { Gradient, Paint } from '../track.ts';
 import { Assets, svgSize, type Loaded } from './assets.ts';
 import { Gl, type Surface, type Uniform } from './gl.ts';
-import { fontOf, measureText, pathMask, textKey, textMask, type Drawing, type Mask, type Parts, type TextGeometry } from './raster.ts';
+import { HeardSounds } from './heard.ts';
+import { fontOf, forgetText, measureText, pathMask, textKey, textMask, type Drawing, type Mask, type Parts, type TextGeometry } from './raster.ts';
 import { ADD, BELL, BOX, COMPOSITE, EFFECT_CODE, GROW, HALF, INSTANCE, LAYOUT, LEAF, LEAF_VERTEX, MAX_STOPS, OUTPUT, shaderLayer, VIDEO } from './shaders.ts';
 
 /** A picture being drawn, and where its corner lies in the frame. */
@@ -37,6 +38,7 @@ const step = (x: number) => 2 ** (Math.ceil(Math.log2(Math.max(1e-3, x)) * 2 - 1
 export class Projector {
   readonly gl: Gl;
   readonly assets: Assets;
+  readonly sounds = new HeardSounds();
   /** What went wrong while drawing, by layer. */
   readonly problems = new Map<string, string>();
   scene: Scene | null = null;
@@ -44,6 +46,8 @@ export class Projector {
   #buffer: WebGLBuffer;
   #fonts = new Map<string, Promise<unknown> | true>();
   #waitingFonts = new Set<Promise<unknown>>();
+  /** Fonts that came with the film, by file. */
+  #faces = new Map<string, FontFace>();
   #out: Surface | null = null;
   #moment: Moment = { T: 0, F: 0 };
   /** Which earlier frame of a clip to show while the right one is on its way. */
@@ -70,13 +74,29 @@ export class Projector {
   load(film: Film, sounds?: Sounds): Scene {
     this.assets.forgive();
     this.problems.clear();
-    this.scene = new Scene(film, this.measure, sounds);
+    this.#loadFonts(film);
+    this.scene = new Scene(film, this.measure, sounds ?? this.sounds);
+    this.sounds.base = this.assets.base;
+    this.sounds.onArrive = () => this.assets.onArrive();
+    this.sounds.listenTo(this.scene);
     return this.scene;
   }
 
+  #loadFonts(film: Film) {
+    let fresh = false;
+    for (const m of film.media ?? []) {
+      if (m.kind !== 'font' || !m.family || this.#faces.has(m.file)) continue;
+      const face = new FontFace(m.family, `url("${this.assets.base}media/${encodeURIComponent(m.id)}")`, { weight: m.weight ?? '400', style: m.style ?? 'normal', display: 'block' });
+      document.fonts.add(face);
+      this.#faces.set(m.file, face);
+      fresh = true;
+    }
+    if (fresh) { this.#fonts.clear(); forgetText(); this.assets.drop('text'); }
+  }
+
   /** Waits until everything the last drawing was missing has arrived. */
-  async settle() { while (this.assets.pending || this.#waitingFonts.size) { await Promise.all(this.#waitingFonts); await this.assets.settle(); } }
-  get pending(): boolean { return this.assets.pending || this.#waitingFonts.size > 0; }
+  async settle() { while (this.pending) { await Promise.all(this.#waitingFonts); await this.assets.settle(); await this.sounds.settle(); } }
+  get pending(): boolean { return this.assets.pending || this.#waitingFonts.size > 0 || this.sounds.pending; }
 
   #fontReady(props: Props): boolean {
     const text = String(props.text);

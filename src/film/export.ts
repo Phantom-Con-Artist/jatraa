@@ -1,0 +1,181 @@
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, join, relative } from 'node:path';
+import { findProgram, start } from '../programs.ts';
+import { EditError } from './edit.ts';
+import type { Film } from './format.ts';
+import type { Camera } from './host/camera.ts';
+import { probe } from './host/media.ts';
+import { hasSound, type Rig } from './host/rig.ts';
+import { OWN, pathIn } from './project.ts';
+import { loudness, master } from './sound/loudness.ts';
+import { wav } from './host/sound-files.ts';
+
+type Pixels = 'yuv420p' | 'yuv420p10le' | 'rgba' | 'rgba64le';
+interface Format { ending: string; about: string; pixels: Pixels; sound: boolean; alpha: boolean; video(quality: Quality): string[]; audio?: string[]; mux?: string[] }
+export type Quality = 'draft' | 'high' | 'best';
+
+const tags = ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv'];
+const toVideo = (format: string) => ['-vf', `scale=out_color_matrix=bt709:out_range=limited:flags=accurate_rnd+full_chroma_int,format=${format}`];
+const pick = <T>(quality: Quality, draft: T, high: T, best: T): T => ({ draft, high, best })[quality];
+
+export const FORMATS: Record<string, Format> = {
+  mp4: { ending: '.mp4', about: 'H.264, plays everywhere', pixels: 'yuv420p', sound: true, alpha: false, video: (q) => ['-c:v', 'libx264', '-preset', pick(q, 'veryfast', 'slow', 'slower'), '-crf', pick(q, '23', '17', '13'), '-profile:v', 'high', '-pix_fmt', 'yuv420p', ...tags], audio: ['-c:a', 'aac', '-b:a', '256k'], mux: ['-movflags', '+faststart'] },
+  hevc: { ending: '.mp4', about: 'H.265 with 10 bits: smoother gradients, half the size', pixels: 'yuv420p10le', sound: true, alpha: false, video: (q) => ['-c:v', 'libx265', '-preset', pick(q, 'veryfast', 'medium', 'slow'), '-crf', pick(q, '25', '19', '15'), '-pix_fmt', 'yuv420p10le', '-tag:v', 'hvc1', '-x265-params', 'log-level=error', ...tags], audio: ['-c:a', 'aac', '-b:a', '256k'], mux: ['-movflags', '+faststart'] },
+  av1: { ending: '.mp4', about: 'AV1 with 10 bits, the smallest files for the web', pixels: 'yuv420p10le', sound: true, alpha: false, video: (q) => ['-c:v', 'libsvtav1', '-preset', pick(q, '10', '6', '4'), '-crf', pick(q, '35', '24', '18'), '-pix_fmt', 'yuv420p10le', ...tags], audio: ['-c:a', 'aac', '-b:a', '256k'], mux: ['-movflags', '+faststart'] },
+  prores: { ending: '.mov', about: 'ProRes 4444 with transparency, for other editing programs', pixels: 'rgba64le', sound: true, alpha: true, video: () => [...toVideo('yuva444p10le'), '-c:v', 'prores_ks', '-profile:v', '4', '-alpha_bits', '16', '-vendor', 'apl0', ...tags], audio: ['-c:a', 'pcm_s24le'] },
+  webm: { ending: '.webm', about: 'VP9 with transparency, for web pages', pixels: 'rgba', sound: true, alpha: true, video: (q) => [...toVideo('yuva420p'), '-c:v', 'libvpx-vp9', '-crf', pick(q, '32', '20', '14'), '-b:v', '0', '-row-mt', '1', '-cpu-used', pick(q, '6', '3', '1'), '-auto-alt-ref', '0', '-metadata:s:v:0', 'alpha_mode=1', ...tags], audio: ['-c:a', 'libopus', '-b:a', '192k'] },
+  gif: { ending: '.gif', about: 'without sound, 256 colours', pixels: 'rgba', sound: false, alpha: true, video: () => ['-filter_complex', '[0:v]split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle', '-loop', '0'] },
+  webp: { ending: '.webp', about: 'animated WebP: a better GIF', pixels: 'rgba', sound: false, alpha: true, video: (q) => ['-c:v', 'libwebp_anim', '-quality', pick(q, '70', '85', '95'), '-loop', '0'] },
+  png: { ending: '', about: 'a folder of numbered PNG pictures', pixels: 'rgba', sound: false, alpha: true, video: () => ['-c:v', 'png', '-start_number', '0'] },
+  wav: { ending: '.wav', about: 'only the sound', pixels: 'rgba', sound: true, alpha: false, video: () => [], audio: ['-c:a', 'pcm_s24le'] },
+};
+
+export interface ExportOptions {
+  format?: string;
+  /** Within the film's folder. Left out, it goes into renders/ under the film's name. */
+  file?: string;
+  /** Width of the picture; the height follows. */
+  width?: number;
+  from?: number; to?: number;
+  quality?: Quality;
+  /** Loudness in LUFS, or null to leave the mix as it is. */
+  loudness?: number | null;
+  /** Leaves out the background, for formats that can. */
+  transparent?: boolean;
+  /** Only for GIF and WebP; other formats use the film's own. */
+  fps?: number;
+}
+export interface Report { file: string; width: number; height: number; fps: number; frames: number; seconds: number; bytes: number; sound: { lufs: number; peak: number } | null; took: number; notes: string[] }
+export type Progress = (done: number, total: number, text: string) => void;
+
+const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+
+/** Turns a film into a file. */
+export async function exportFilm(rig: Rig, options: ExportOptions = {}, { film = rig.desk.film, progress = () => {}, signal }: { film?: Film; progress?: Progress; signal?: AbortSignal } = {}): Promise<Report> {
+  const began = Date.now();
+  const name = options.format ?? 'mp4';
+  const format = FORMATS[name];
+  if (!format) throw new EditError(`There is no format "${name}". There are ${Object.keys(FORMATS).join(', ')}`);
+  const quality = options.quality ?? 'high';
+  if (!['draft', 'high', 'best'].includes(quality)) throw new EditError('quality is draft, high or best');
+  findProgram('ffmpeg');
+  const moving = name === 'gif' || name === 'webp';
+  const fps = moving ? Math.min(50, options.fps ?? Math.min(25, film.fps)) : film.fps;
+  const from = Math.max(0, options.from ?? 0);
+  const to = Math.min(film.length, options.to ?? film.length);
+  if (!(to > from)) throw new EditError(`There is nothing between ${from} and ${to} ms: the film is ${film.length} ms long`);
+  const total = Math.max(1, Math.round(((to - from) * fps) / 1000));
+  const width = even(options.width ?? (moving ? Math.min(960, film.width) : film.width));
+  if (width < 16 || width > 7680) throw new EditError('width must be from 16 to 7680');
+  const height = even((width * film.height) / film.width);
+  const scale = width / film.width;
+  const transparent = !!options.transparent;
+  if (transparent && !format.alpha) throw new EditError(`${name} cannot be transparent. Use prores, webm, webp, gif or png`);
+  const notes: string[] = [];
+
+  let file = options.file ?? `renders/${film.name.replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'film'}${width === film.width ? '' : ` ${width}`}${transparent ? ' transparent' : ''}${name === 'hevc' || name === 'av1' ? ` ${name}` : ''}`;
+  if (format.ending && extname(file).toLowerCase() !== format.ending) file += format.ending;
+  let path = pathIn(rig.desk.folder, file);
+  if (options.file === undefined) for (let n = 2; await stat(path).catch(() => null); n++) path = pathIn(rig.desk.folder, format.ending ? file.replace(/(\.\w+)$/, ` ${n}$1`) : `${file} ${n}`);
+  if (!format.ending && await stat(path).catch(() => null)) throw new EditError(`${file} is already there. Name another folder for the pictures`);
+  if (path === join(rig.desk.folder, 'film.json') || relative(rig.desk.folder, path).startsWith(OWN) || relative(rig.desk.folder, path).startsWith('media')) throw new EditError('Exports go into renders/ or another folder of their own');
+  await mkdir(dirname(path), { recursive: true });
+  await mkdir(join(rig.desk.folder, OWN, 'work'), { recursive: true });
+  const work = await mkdtemp(join(rig.desk.folder, OWN, 'work', 'export-'));
+
+  try {
+    // Sound first: it is quick, and the encoder needs it from the start.
+    let sound: Report['sound'] = null;
+    const track = join(work, 'sound.wav');
+    if (format.sound && hasSound(film)) {
+      progress(0, total, 'Mixing the sound');
+      const samples = await rig.mix(film);
+      const { lufs } = loudness(samples);
+      if (Number.isFinite(lufs)) {
+        const target = options.loudness === undefined ? -14 : options.loudness;
+        if (target !== null) { const { gain, held } = master(samples, target); if (held < -6) notes.push(`The loudest moments were held back by ${Math.abs(held).toFixed(0)} dB to reach ${target} LUFS. A quieter target, or softer hits, would sound more open`); if (Math.abs(gain) > 12) notes.push(`The mix was ${gain > 0 ? 'raised' : 'lowered'} by ${Math.abs(gain).toFixed(0)} dB`); }
+        const cut = (x: Float32Array) => x.slice(Math.round(from * 48), Math.round(to * 48));
+        const part = { left: cut(samples.left), right: cut(samples.right) };
+        const after = loudness(part);
+        sound = { lufs: Number(after.lufs.toFixed(1)), peak: Number(after.peak.toFixed(1)) };
+        await writeFile(track, wav(part));
+      } else notes.push('The film has sound layers, but nothing can be heard');
+    } else if (name === 'wav') throw new EditError('The film has no sound');
+
+    const out = format.ending ? join(work, `film${format.ending}`) : join(work, 'frames');
+    if (!format.ending) await mkdir(out);
+    if (name === 'wav') await encode(['-i', track, ...format.audio!, out], null, signal);
+    else {
+      const input = ['-f', 'rawvideo', '-pixel_format', format.pixels, '-video_size', `${width}x${height}`, '-framerate', String(fps), ...(format.pixels.startsWith('yuv') ? tags : []), '-i', 'pipe:0'];
+      const args = [...input, ...(sound ? ['-i', track] : []), ...(moving ? [] : ['-map', '0:v:0', ...(sound ? ['-map', '1:a:0', ...format.audio!] : [])]), ...format.video(quality), ...(format.mux ?? []), format.ending ? out : join(out, '%05d.png')];
+      await encode(args, (write) => drawAll(rig, film, { count: total, time: (n) => from + (n * 1000) / fps, scale, pixels: format.pixels, bare: transparent, most: pick(quality, 6, 24, 48), signal, progress }, write), signal);
+    }
+    progress(total, total, 'Finishing');
+    await rename(out, path);
+    const report: Report = { file: relative(rig.desk.folder, path), width, height, fps, frames: total, seconds: total / fps, bytes: await sizeOf(path, !format.ending), sound, took: (Date.now() - began) / 1000, notes };
+    await verify(path, name, report);
+    return report;
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
+const sizeOf = async (path: string, folder: boolean): Promise<number> => (folder ? 0 : (await stat(path)).size);
+
+/** The finished file is opened again, to be sure that it holds what it should. */
+async function verify(path: string, name: string, report: Report) {
+  if (name === 'png' || name === 'wav' || name === 'webp') return;
+  const { streams, format } = await probe(path);
+  const video = streams.find((s) => s.codec_type === 'video');
+  if (!video || video.width !== report.width || video.height !== report.height) throw new Error(`${basename(path)} did not come out as ${report.width} by ${report.height}`);
+  const seconds = Number(format.duration ?? 0);
+  if (Math.abs(seconds - report.seconds) > 0.15) throw new Error(`${basename(path)} is ${seconds.toFixed(2)} s long instead of ${report.seconds.toFixed(2)} s`);
+  if (report.sound && !streams.some((s) => s.codec_type === 'audio')) throw new Error(`${basename(path)} has no sound`);
+}
+
+async function encode(args: string[], feed: ((write: (bytes: Buffer) => Promise<void>) => Promise<void>) | null, signal?: AbortSignal) {
+  const child = start('ffmpeg', ['-v', 'error', '-y', ...(feed ? [] : ['-nostdin']), ...args]);
+  let words = '';
+  child.stderr.setEncoding('utf8').on('data', (d: string) => { words = (words + d).slice(-4000); });
+  child.stdout.resume();
+  child.stdin.on('error', () => {}); // told by its exit
+  const ended = new Promise<number | null>((done, fail) => { child.on('error', fail); child.on('close', done); });
+  let over = false;
+  void ended.then(() => { over = true; }, () => { over = true; });
+  const stop = () => child.kill('SIGKILL');
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    if (feed) await feed(async (bytes) => { if (over) throw new Error('The encoder stopped'); if (!child.stdin.write(bytes)) await Promise.race([once(child.stdin, 'drain'), ended]); }).catch((error: Error) => { if (!over) { stop(); throw error; } });
+    child.stdin.end();
+    const code = await ended;
+    if (signal?.aborted) throw new Error('Stopped');
+    if (code !== 0) throw new Error(`The file could not be written: ${words.trim().split('\n').slice(-3).join(' ') || `ffmpeg stopped with ${code}`}`);
+  } finally { signal?.removeEventListener('abort', stop); }
+}
+
+interface Shoot { count: number; time(n: number): number; scale: number; pixels: Pixels; bare: boolean; most: number; signal?: AbortSignal; progress: Progress }
+
+/** Draws the frames on two pages at once and hands them on in order. */
+async function drawAll(rig: Rig, film: Film, { count, time, scale, pixels, bare, most, signal, progress }: Shoot, write: (bytes: Buffer) => Promise<void>) {
+  const main = await rig.camera();
+  const cameras: Camera[] = [await main.another(), ...(count > 20 ? [await main.another()] : [])];
+  try {
+    await Promise.all(cameras.map((camera) => camera.load(film)));
+    const ahead = cameras.length * 3;
+    const coming: Array<Promise<Buffer>> = [];
+    let asked = 0;
+    const next = () => { const n = asked++; const frame = cameras[n % cameras.length]!.ask('frame', { T: time(n), scale, most, pixels, bare }, signal).then(({ body }) => body); frame.catch(() => {}); coming.push(frame); };
+    while (asked < Math.min(count, ahead)) next();
+    for (let n = 0; n < count; n++) {
+      if (signal?.aborted) throw new Error('Stopped');
+      const bytes = await coming.shift()!;
+      if (asked < count) next();
+      await write(bytes);
+      progress(n + 1, count, 'Drawing');
+    }
+    const { problems } = await cameras[0]!.json<{ problems: Record<string, string> }>('problems');
+    const first = Object.entries(problems)[0];
+    if (first) throw new EditError(`${first[0]}: ${first[1]}`);
+  } finally { await Promise.all(cameras.map((camera) => camera.close().catch(() => {}))); }
+}

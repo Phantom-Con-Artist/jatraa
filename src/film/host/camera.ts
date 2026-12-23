@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Browser } from 'puppeteer-core';
+import type { Browser, Page } from 'puppeteer-core';
 import { launchBrowser } from '../../browser.ts';
 import type { Film } from '../format.ts';
 import type { Work } from './camera-page.ts';
@@ -12,33 +13,36 @@ interface Job { work: Work; resolve(answer: { type: string; body: Buffer }): voi
 /** A hidden browser page that draws films with the same code as the preview. */
 export class Camera {
   readonly server: LocalServer;
-  readonly #browser: Browser;
+  readonly browser: Browser;
+  readonly #key = randomBytes(6).toString('hex');
+  readonly #owner: boolean;
+  #page: Page | null = null;
   #next = 1;
   #queue: Job[] = [];
   #running = new Map<number, Job>();
   #idle: Array<(work: Work) => void> = [];
   #lost: Error | null = null;
 
-  private constructor(server: LocalServer, browser: Browser) {
+  private constructor(server: LocalServer, browser: Browser, owner: boolean) {
     this.server = server;
-    this.#browser = browser;
+    this.browser = browser;
+    this.#owner = owner;
     server.on('camera.html', (_, response) => sendFile(response, join(BUILD, 'camera.html')));
     server.on('camera.js', (_, response) => sendFile(response, join(BUILD, 'camera.js')));
     server.on('film-fonts.css', (_, response) => sendFile(response, join(BUILD, 'film-fonts.css')));
     server.on('film-fonts', (_, response, [file]) => sendFile(response, join(BUILD, 'film-fonts', (file ?? '').replace(/[^\w.-]/g, ''))));
-    server.on('next', (request, response) => {
+    server.on(`next-${this.#key}`, (request, response) => {
       const give = (work: Work) => { response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(work)); };
       this.#idle.push(give);
-      request.on('close', () => { this.#idle = this.#idle.filter((g) => g !== give); });
+      response.on('close', () => { this.#idle = this.#idle.filter((g) => g !== give); });
       this.#hand();
     });
-    server.on('done', async (request, response, [id]) => {
+    server.on(`done-${this.#key}`, async (request, response, [id]) => {
       const body = await readBody(request);
       response.writeHead(204).end();
-      const job = this.#take(Number(id));
-      job?.resolve({ type: request.headers['content-type'] ?? '', body });
+      this.#take(Number(id))?.resolve({ type: request.headers['content-type'] ?? '', body });
     });
-    server.on('failed', async (request, response, [id]) => {
+    server.on(`failed-${this.#key}`, async (request, response, [id]) => {
       const body = await readBody(request);
       response.writeHead(204).end();
       this.#take(Number(id))?.reject(new Error(body.toString()));
@@ -47,23 +51,31 @@ export class Camera {
   }
 
   /** `graphics` picks the graphics card, or the processor when that does not work. */
-  static async open(server: LocalServer, { onDownload, graphics = 'card' }: { onDownload?: (share: number) => void; graphics?: 'card' | 'processor' } = {}): Promise<Camera> {
-    const args = graphics === 'card' ? ['--use-angle=gl-egl', '--ignore-gpu-blocklist'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+  static async open(server: LocalServer, { onDownload, graphics = process.env.JATRAA_GRAPHICS === 'processor' ? 'processor' : 'card' }: { onDownload?: (share: number) => void; graphics?: 'card' | 'processor' } = {}): Promise<Camera> {
+    const args = [...(graphics === 'card' ? ['--use-angle=gl-egl', '--ignore-gpu-blocklist'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']), '--enable-features=CanvasDrawElement', '--disable-background-timer-throttling', '--disable-renderer-backgrounding'];
     const browser = await launchBrowser(onDownload, args);
-    const camera = new Camera(server, browser);
     try {
-      const page = await browser.newPage();
-      let problem = '';
-      page.on('pageerror', (error) => { problem ||= (error as Error).message; });
-      page.on('console', (message) => { if (process.env.JATRAA_DEBUG) console.error('camera:', message.text()); });
-      await page.goto(`${server.url}camera.html`);
-      await Promise.race([camera.ask('about'), new Promise((_, reject) => { setTimeout(() => reject(new Error(problem || 'The hidden browser does not answer')), 15_000).unref(); page.on('pageerror', (error) => reject(error)); })]);
-      return camera;
+      return await new Camera(server, browser, true).#start();
     } catch (error) {
       await browser.close();
       if (graphics === 'card') return Camera.open(server, { onDownload, graphics: 'processor' });
       throw error;
     }
+  }
+
+  /** One more page in the same browser, for work that can be shared out. */
+  another(): Promise<Camera> { return new Camera(this.server, this.browser, false).#start(); }
+
+  async #start(): Promise<this> {
+    const page = (this.#page = await this.browser.newPage());
+    let problem = '';
+    page.on('pageerror', (error) => { problem ||= (error as Error).message; });
+    page.on('console', (message) => { if (process.env.JATRAA_DEBUG) console.error('camera:', message.text()); });
+    page.on('close', () => this.#fail(new Error('The page that draws the film was closed')));
+    await page.goto(`${this.server.url}camera.html?${this.#key}`);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([this.ask('about'), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(problem || 'The hidden browser does not answer')), 15_000); page.on('pageerror', (error) => reject(error)); })]).finally(() => clearTimeout(timer));
+    return this;
   }
 
   #hand() {
@@ -85,5 +97,9 @@ export class Camera {
   async load(film: Film) { await this.ask('load', { film }); }
 
   get lost(): boolean { return this.#lost !== null; }
-  async close() { this.#fail(new Error('The camera was closed')); await this.#browser.close(); }
+  async close() {
+    this.#fail(new Error('The camera was closed'));
+    for (const name of ['next', 'done', 'failed']) this.server.off(`${name}-${this.#key}`);
+    if (this.#owner) await this.browser.close(); else await this.#page?.close().catch(() => {});
+  }
 }

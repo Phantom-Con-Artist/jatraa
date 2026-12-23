@@ -55,6 +55,9 @@ export class Assets {
     return null;
   }
 
+  /** Throws away everything of one kind, such as text drawn before its font was there. */
+  drop(kind: string) { for (const [key, entry] of this.#entries) if (key.startsWith(kind)) { if (entry.loaded) this.gl.gl.deleteTexture(entry.loaded.texture); this.#bytes -= entry.bytes; this.#entries.delete(key); } }
+
   /** Tries again what failed, after the film changed. */
   forgive() { for (const [key, entry] of this.#entries) if (entry.error) { this.#entries.delete(key); this.problems.delete(key); } }
 

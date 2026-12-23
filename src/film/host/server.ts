@@ -53,7 +53,8 @@ export class LocalServer {
       const handler = key === secret && own ? own.#handlers.get(name ?? '') : undefined;
       if (request.method === 'OPTIONS') { response.writeHead(204).end(); return; }
       if (!handler) { response.writeHead(404).end(); return; }
-      Promise.resolve(handler(request, response, rest, url.searchParams)).catch((error: Error) => {
+      // Handlers may throw at once or later: neither may ever stop the program or leave a caller waiting.
+      (async () => handler(request, response, rest, url.searchParams))().catch((error: Error) => {
         if (response.headersSent) response.destroy(); else response.writeHead(error instanceof NotFound ? 404 : 500, { 'content-type': 'text/plain; charset=utf-8' }).end(error.message);
       });
     });
@@ -65,5 +66,6 @@ export class LocalServer {
   }
 
   on(name: string, handler: Handler) { this.#handlers.set(name, handler); }
+  off(name: string) { this.#handlers.delete(name); }
   close() { this.#server.closeAllConnections(); this.#server.close(); }
 }

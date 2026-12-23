@@ -19,6 +19,7 @@ export interface Work { id: number; what: string; params: any }
 type Answer = Blob | Uint8Array | object;
 
 const base = location.href.replace(/camera\.html.*$/, '');
+const key = location.search.slice(1);
 const projector = new Projector(new OffscreenCanvas(16, 16));
 projector.assets.base = base;
 
@@ -57,19 +58,24 @@ const works: Record<string, (params: any) => Promise<Answer>> = {
   },
 };
 
+async function hand(work: Work, answer: Answer | Error) {
+  if (answer instanceof Error) { await fetch(`${base}failed-${key}/${work.id}`, { method: 'POST', body: answer.message }); return; }
+  const binary = answer instanceof Blob || answer instanceof Uint8Array;
+  await fetch(`${base}done-${key}/${work.id}`, { method: 'POST', body: answer instanceof Uint8Array ? new Blob([answer as BlobPart]) : binary ? (answer as Blob) : JSON.stringify(answer), headers: { 'content-type': answer instanceof Blob ? answer.type : binary ? 'application/octet-stream' : 'application/json' } });
+}
+
 async function run() {
+  let sending: Promise<void> = Promise.resolve();
   for (;;) {
-    const work = (await (await fetch(`${base}next`)).json()) as Work;
-    let answer: Answer;
+    const work = (await (await fetch(`${base}next-${key}`)).json()) as Work;
+    let answer: Answer | Error;
     try {
       answer = await works[work.what]!(work.params);
       if (projector.gl.gl.isContextLost()) throw new Error('The graphics card stopped responding');
-    } catch (error) {
-      await fetch(`${base}failed/${work.id}`, { method: 'POST', body: (error as Error).message });
-      continue;
-    }
-    const binary = answer instanceof Blob || answer instanceof Uint8Array;
-    await fetch(`${base}done/${work.id}`, { method: 'POST', body: answer instanceof Uint8Array ? new Blob([answer as BlobPart]) : binary ? (answer as Blob) : JSON.stringify(answer), headers: { 'content-type': answer instanceof Blob ? answer.type : binary ? 'application/octet-stream' : 'application/json' } });
+    } catch (error) { answer = error as Error; }
+    // The next piece is drawn while this one is on its way, but no more than one waits.
+    await sending;
+    sending = hand(work, answer);
   }
 }
 void run().catch(() => close());
