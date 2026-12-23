@@ -25,7 +25,8 @@ function Connect({ onClose }: { onClose: () => void }) {
   if (!setup) return null;
   const { command, args, env } = setup;
   const variables = Object.entries(env);
-  const claude = ['claude mcp add --scope user', ...variables.map(([k, v]) => `--env ${k}=${quote(v)}`), 'jatraa --', ...[command, ...args].map(quote)].join(' ');
+  // The name comes first, or it would be read as one more variable.
+  const claude = ['claude mcp add --scope user jatraa', ...variables.map(([k, v]) => `-e ${k}=${quote(v)}`), '--', ...[command, ...args].map(quote)].join(' ');
   const json = JSON.stringify({ mcpServers: { jatraa: { command, args, ...(variables.length && { env }) } } }, null, 2);
   return (
     <Dialog title="Connect an agent" onClose={onClose}>

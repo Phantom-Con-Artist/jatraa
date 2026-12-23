@@ -1,0 +1,22 @@
+# Makes the installer: npm run package
+appId: jatraa
+productName: Jatraa
+extraMetadata:
+  homepage: https://jatraa.invalid # .deb packages must name one; replace it once there is a real page
+asar: false # agents start src/cli.ts from outside the app
+directories:
+  output: dist
+files:
+  - src
+  - '!src/app/ui'
+  - build
+  - '!build/*.map'
+  - assets/icon.png
+  - samples
+linux:
+  target: deb
+  icon: assets/icon.png
+  category: Development
+  maintainer: Jatraa
+  synopsis: Work on web animation together with AI agents
+  syncDesktopName: true

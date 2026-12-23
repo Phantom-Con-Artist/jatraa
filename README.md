@@ -6,7 +6,7 @@ A desktop app in which you and your AI agents work on web animation together. Ag
 
 ## Start
 
-You need Node 24 or newer. So far Jatraa has only been tried on Linux.
+You need Node 24 or newer. So far Jatraa has only been tried on Linux Mint.
 
 ```sh
 npm install
@@ -14,6 +14,13 @@ npm start
 ```
 
 The first page takes longer to open, because Jatraa downloads a headless Chrome of its own. **Try the sample** opens a page to practise on, and F1 lists the keyboard shortcuts.
+
+To have Jatraa in the menu like any other program, make an installer for Debian, Ubuntu or Linux Mint. It needs no Node once installed.
+
+```sh
+npm run package
+sudo apt install ./dist/jatraa_0.2.0_amd64.deb
+```
 
 ## Connect an agent
 

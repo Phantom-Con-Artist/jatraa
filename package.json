@@ -5,6 +5,7 @@
   "description": "See, discuss and change web animation together with AI agents that cannot watch video.",
   "type": "module",
   "main": "src/app/main.ts",
+  "desktopName": "jatraa.desktop",
   "engines": {
     "node": ">=24"
   },
@@ -16,7 +17,8 @@
     "build": "node scripts/build-ui.ts",
     "test": "npm run build && node --test --test-concurrency=4 test/*.test.ts",
     "typecheck": "tsc",
-    "mcp": "node src/cli.ts mcp"
+    "mcp": "node src/cli.ts mcp",
+    "package": "npm run build && electron-builder"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
@@ -31,6 +33,7 @@
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "electron": "45.8.2",
+    "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
     "gsap": "3.15.1",
     "react": "19.3.1",
