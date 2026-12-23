@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><style>
+body{margin:0;background:#111;overflow:hidden}
+div{position:absolute;width:80px;height:80px;left:40px}
+#css{top:30px;background:#e44;animation:slide 1s ease-out .2s both}
+@keyframes slide{to{transform:translateX(600px)}}
+#waapi{top:180px;background:#4e4}
+#raf{top:330px;background:#48f}
+</style><div id="css"></div><div id="waapi"></div><div id="raf"></div>
+<script>
+document.getElementById('waapi').animate([{transform:'translateX(0)'},{transform:'translateX(600px)'}],{duration:800,delay:500,fill:'both'});
+const el=document.getElementById('raf');const t0=performance.now();
+(function f(){const p=Math.min((performance.now()-t0)/1500,1);el.style.transform=`translateX(${600*p}px)`;if(p<1)requestAnimationFrame(f)})();
+</script>

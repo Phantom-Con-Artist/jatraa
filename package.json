@@ -1,0 +1,28 @@
+{
+  "name": "jatraa",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lets AI agents that can't watch video understand and control animation.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "jatraa": "src/cli.ts"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc",
+    "mcp": "node src/cli.ts mcp"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "puppeteer": "26.3.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "gsap": "3.15.1",
+    "typescript": "7.1.2"
+  }
+}

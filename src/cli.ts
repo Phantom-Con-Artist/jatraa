@@ -1,0 +1,69 @@
+#!/usr/bin/env node
+import { mkdir, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { BrowserCapture } from './browser.ts';
+import { describe } from './describe.ts';
+import { contactSheet, keyTimes } from './sheet.ts';
+import { toUs } from './timeline.ts';
+
+const USAGE = `jatraa describe <page> [--from ms] [--to ms] [--json]
+jatraa sheet <page> [--from ms] [--to ms] [--at ms,ms,...] [--selector css] [--trail] [--out file.png]
+jatraa mcp
+
+<page> is a web address or an HTML file. Both commands also take:
+  --click <selector>@<ms>   click during the recording
+  --fps <n>  --width <px>  --height <px>`;
+
+process.on('uncaughtException', (error) => {
+  console.error(`jatraa: ${error.message}`);
+  process.exit(1);
+});
+
+const { values, positionals: [command, target] } = parseArgs({
+  allowPositionals: true,
+  options: {
+    from: { type: 'string', default: '0' }, to: { type: 'string', default: '3000' }, at: { type: 'string' },
+    json: { type: 'boolean' }, selector: { type: 'string' }, trail: { type: 'boolean' }, out: { type: 'string', default: 'out/sheet.png' },
+    click: { type: 'string', multiple: true }, fps: { type: 'string', default: '60' }, width: { type: 'string', default: '1280' }, height: { type: 'string', default: '720' },
+    help: { type: 'boolean' },
+  },
+});
+
+const number = (value: string, name: string) => {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${name} must be a number, not "${value}"`);
+  return n;
+};
+
+if (command === 'mcp') {
+  await (await import('./mcp.ts')).serve();
+} else if ((command === 'describe' || command === 'sheet') && target && !values.help) {
+  const url = existsSync(target) ? pathToFileURL(resolve(target)).href : target;
+  const capture = await BrowserCapture.open(url, { fps: number(values.fps, 'fps'), width: number(values.width, 'width'), height: number(values.height, 'height') });
+  try {
+    for (const click of values.click ?? []) {
+      const split = click.lastIndexOf('@');
+      if (split < 1) throw new Error('--click looks like "#button@500"');
+      await capture.act({ type: 'click', selector: click.slice(0, split) }, toUs(number(click.slice(split + 1), 'click time')));
+    }
+    const record = () => capture.record(toUs(number(values.from, 'from')), toUs(number(values.to, 'to')));
+    if (command === 'describe') {
+      const timeline = await record();
+      console.log(values.json ? JSON.stringify(timeline, null, 2) : describe(timeline));
+    } else {
+      const times = values.at ? values.at.split(',').map((t) => toUs(number(t, 'at'))).sort((a, b) => a - b) : keyTimes(await record());
+      const image = await contactSheet(capture, times, { selector: values.selector, trail: values.trail });
+      await mkdir(dirname(resolve(values.out)), { recursive: true });
+      await writeFile(values.out, image);
+      console.log(resolve(values.out));
+    }
+  } finally {
+    await capture.close();
+  }
+} else {
+  console.log(USAGE);
+  if (!values.help) process.exitCode = 1;
+}
