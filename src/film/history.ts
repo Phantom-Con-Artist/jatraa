@@ -1,0 +1,172 @@
+import type { Film, Layer } from './format.ts';
+
+/** One difference between two films. Together they can be put back, or shown to people. */
+export type Change =
+  | { kind: 'film'; name: string; from: unknown; to: unknown }
+  /** A layer without what is inside it. */
+  | { kind: 'add' | 'remove'; id: string; layer: Layer; parent: string | null }
+  | { kind: 'set'; id: string; name: string; from: unknown; to: unknown }
+  /** What a group, or the film itself, holds from back to front. */
+  | { kind: 'inside'; parent: string | null; from: string[]; to: string[] };
+
+export function equal(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false;
+  const [x, y] = [Object.keys(a).filter((k) => (a as Record<string, unknown>)[k] !== undefined), Object.keys(b).filter((k) => (b as Record<string, unknown>)[k] !== undefined)];
+  return x.length === y.length && x.every((k) => equal((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+
+/** The film taken apart: every layer by itself, and who holds whom. */
+interface Flat { layers: Map<string, Layer>; inside: Map<string | null, string[]>; parents: Map<string, string | null> }
+function flatten(film: Film): Flat {
+  const flat: Flat = { layers: new Map(), inside: new Map(), parents: new Map() };
+  const visit = (list: Layer[], parent: string | null) => {
+    flat.inside.set(parent, list.map((l) => l.id));
+    for (const layer of list) { flat.layers.set(layer.id, layer); flat.parents.set(layer.id, parent); if (layer.layers) visit(layer.layers, layer.id); }
+  };
+  visit(film.layers, null);
+  return flat;
+}
+const alone = ({ layers, ...layer }: Layer): Layer => (layers ? { ...layer, layers: [] } : layer) as Layer;
+
+export function differences(a: Film, b: Film): Change[] {
+  if (a === b) return [];
+  const changes: Change[] = [];
+  for (const name of new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof Film>) {
+    if (name === 'layers' || a[name] === b[name]) continue;
+    if (name === 'values') { for (const key of new Set([...Object.keys(a.values ?? {}), ...Object.keys(b.values ?? {})])) if (!equal(a.values?.[key], b.values?.[key])) changes.push({ kind: 'film', name: `$${key}`, from: a.values?.[key], to: b.values?.[key] }); continue; }
+    if (!equal(a[name], b[name])) changes.push({ kind: 'film', name, from: a[name], to: b[name] });
+  }
+  if (a.layers === b.layers) return changes;
+  const [old, now] = [flatten(a), flatten(b)];
+  for (const [id, layer] of old.layers) if (!now.layers.has(id)) changes.push({ kind: 'remove', id, layer: alone(layer), parent: old.parents.get(id)! });
+  for (const [id, layer] of now.layers) if (!old.layers.has(id)) changes.push({ kind: 'add', id, layer: alone(layer), parent: now.parents.get(id)! });
+  for (const parent of new Set([...old.inside.keys(), ...now.inside.keys()])) {
+    const [from, to] = [old.inside.get(parent) ?? [], now.inside.get(parent) ?? []];
+    if (!equal(from, to)) changes.push({ kind: 'inside', parent, from, to });
+  }
+  for (const [id, layer] of now.layers) {
+    const before = old.layers.get(id);
+    if (!before || before === layer) continue;
+    for (const name of new Set([...Object.keys(before), ...Object.keys(layer)])) if (name !== 'layers' && name !== 'id' && !equal(before[name], layer[name])) changes.push({ kind: 'set', id, name, from: before[name], to: layer[name] });
+  }
+  return changes;
+}
+
+type Turned = Exclude<Change, { kind: 'add' | 'remove' }>;
+export const reversed = (changes: Change[]): Change[] => changes.map((c): Change => {
+  if (c.kind === 'add' || c.kind === 'remove') return { ...c, kind: c.kind === 'add' ? 'remove' : 'add' };
+  const { from, to } = c as Turned;
+  return { ...c, from: to, to: from } as Change;
+}).reverse();
+
+/** Makes changes to a film that may have moved on since. Says which could not be made because someone changed the same thing. */
+export function applyChanges(film: Film, changes: Change[]): { film: Film; clashes: string[] } {
+  const clashes: string[] = [];
+  const next: Film = { ...film };
+  const flat = flatten(film);
+  const { inside, parents } = flat;
+  const layers = new Map([...flat.layers].map(([id, layer]) => [id, { layer, own: layer }]));
+  const gone = new Set<string>();
+
+  for (const change of changes) {
+    if (change.kind !== 'film') continue;
+    if (change.name.startsWith('$')) {
+      const key = change.name.slice(1);
+      if (!equal(next.values?.[key], change.from)) { clashes.push(change.name); continue; }
+      const values = { ...next.values };
+      if (change.to === undefined) delete values[key]; else values[key] = change.to as never;
+      if (Object.keys(values).length || film.values) next.values = values; else delete next.values;
+      continue;
+    }
+    const name = change.name as keyof Film;
+    if (!equal(next[name], change.from)) { clashes.push(`the film’s ${name}`); continue; }
+    if (change.to === undefined) delete next[name]; else (next as unknown as Record<string, unknown>)[name] = change.to;
+  }
+
+  for (const change of changes) {
+    if (change.kind === 'add') {
+      if (layers.has(change.id)) { clashes.push(`${change.id}, which exists again`); continue; }
+      layers.set(change.id, { layer: change.layer, own: change.layer });
+      if (change.layer.type === 'group') inside.set(change.id, []);
+    } else if (change.kind === 'remove') gone.add(change.id);
+  }
+  const lists = changes.filter((c) => c.kind === 'inside');
+  const leaving = new Set(lists.flatMap((c) => c.from.filter((id) => !c.to.includes(id))));
+  for (const { parent, from, to } of lists) {
+    if (parent !== null && !layers.has(parent)) continue;
+    const now = inside.get(parent) ?? [];
+    let result = to;
+    if (!equal(now, from)) {
+      // Others have added, moved or removed layers here since: keep theirs, and fit ours around them.
+      result = now.filter((id) => !from.includes(id) || to.includes(id));
+      for (const [i, id] of to.entries()) if (!from.includes(id) && !result.includes(id)) result.splice(i === 0 ? 0 : result.indexOf(to[i - 1]!) + 1, 0, id);
+    }
+    // A layer that someone has put elsewhere since stays there.
+    result = result.filter((id) => { if (!layers.has(id)) return false; const at = parents.get(id); if (at === undefined || at === parent || leaving.has(id)) return true; clashes.push(`the place of ${id}`); return false; });
+    inside.set(parent, result);
+  }
+  for (const id of gone) {
+    const later = (inside.get(id) ?? []).filter((kid) => !gone.has(kid));
+    if (!later.length) continue;
+    // Never throw away what was put into it later.
+    clashes.push(`${id}, because ${later.join(', ')} ${later.length === 1 ? 'was' : 'were'} put into it later`);
+    gone.delete(id);
+    const parent = parents.get(id) ?? null;
+    if (!inside.get(parent)?.includes(id)) inside.set(parent, [...(inside.get(parent) ?? []), id]);
+  }
+  for (const [parent, list] of inside) if (list.some((id) => gone.has(id))) inside.set(parent, list.filter((id) => !gone.has(id)));
+
+  for (const change of changes) {
+    if (change.kind !== 'set') continue;
+    const entry = layers.get(change.id);
+    if (!entry || gone.has(change.id) || !equal(entry.own[change.name], change.from)) { clashes.push(`${change.id}.${change.name}`); continue; }
+    entry.own = { ...entry.own, [change.name]: change.to };
+    if (change.to === undefined) delete entry.own[change.name];
+  }
+
+  // Put together again. Whatever did not change stays the very same object.
+  const build = (parent: string | null, before: Layer[] | undefined): Layer[] => {
+    const list = (inside.get(parent) ?? []).map((id) => {
+      const { layer, own } = layers.get(id)!;
+      if (own.type !== 'group') return own;
+      const kids = build(id, layer.layers);
+      return own === layer && kids === layer.layers ? layer : { ...own, layers: kids };
+    });
+    return before && before.length === list.length && before.every((l, i) => l === list[i]) ? before : list;
+  };
+  next.layers = build(null, film.layers);
+  return { film: next, clashes };
+}
+
+const value = (v: unknown): string => {
+  if (v === undefined) return 'default';
+  if (typeof v === 'object' && v !== null && Array.isArray((v as { keys?: unknown }).keys)) { const { keys } = v as { keys: Array<{ t: number; v: unknown }> }; return `${keys.length} ${keys.length === 1 ? 'key' : 'keys'}, ${value(keys[0]?.v)} to ${value(keys.at(-1)?.v)}`; }
+  if (typeof v === 'object' && v !== null && 'expr' in v) return `rule ${(v as { expr: string }).expr}`;
+  const text = typeof v === 'string' ? v : JSON.stringify(v);
+  return text.length > 40 ? `${text.slice(0, 38)}…` : text;
+};
+
+/** What changed, in one line each. */
+export function describe(changes: Change[], most = 12): string[] {
+  const lines: string[] = [];
+  const come = changes.filter((c): c is Change & { kind: 'add' | 'remove' } => c.kind === 'add' || c.kind === 'remove');
+  const [added, removed] = (['add', 'remove'] as const).map((kind) => new Set(come.filter((c) => c.kind === kind).map((c) => c.id))) as [Set<string>, Set<string>];
+  const within = (id: string, kind: string): number => come.filter((c) => c.kind === kind && c.parent === id).reduce((n, c) => n + 1 + within(c.id, kind), 0);
+  const sets = new Map<string, Array<Change & { kind: 'set' }>>();
+  for (const c of changes) {
+    if (c.kind === 'film') lines.push(`${c.name.startsWith('$') ? c.name : `film ${c.name}`}: ${value(c.to)}`);
+    else if (c.kind === 'set') sets.set(c.id, [...(sets.get(c.id) ?? []), c]);
+    else if (c.kind === 'inside') {
+      const moved = c.to.filter((id) => !c.from.includes(id) && !added.has(id));
+      if (moved.length) lines.push(`moved ${moved.join(', ')} into ${c.parent ?? 'the film'}`);
+      const stay = c.to.filter((id) => c.from.includes(id));
+      if (!equal(stay, c.from.filter((id) => c.to.includes(id)))) lines.push(`new order in ${c.parent ?? 'the film'}`);
+    } else if (!(c.kind === 'add' ? added : removed).has(c.parent ?? '')) {
+      const inner = within(c.id, c.kind);
+      lines.push(`${c.kind === 'add' ? 'added' : 'removed'} ${c.id}${inner ? ` with ${inner} ${inner === 1 ? 'layer' : 'layers'}` : c.kind === 'add' ? ` (${c.layer.type})` : ''}`);
+    }
+  }
+  for (const [id, list] of sets) lines.push(`${id}: ${list.slice(0, 5).map((c) => `${c.name} ${value(c.to)}`).join('; ')}${list.length > 5 ? `; and ${list.length - 5} more` : ''}`);
+  return lines.length > most ? [...lines.slice(0, most), `and ${lines.length - most} more changes`] : lines;
+}

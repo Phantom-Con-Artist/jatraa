@@ -1,0 +1,255 @@
+import { parseColor } from './color.ts';
+import { canonicalEase, CURVES, SPECIAL, type Ease } from './ease.ts';
+import { compile } from './expr.ts';
+import { COPIES, EFFECTS, isAnimated, specsOf, STRUCTURE, TYPES, type Film, type Key, type Layer, type LayerType, type Spec } from './format.ts';
+import { parsePath } from './path.ts';
+import { lookUp, parsePaint } from './track.ts';
+
+/** Something in an edit that cannot be done, said so that the one who wrote it can put it right. */
+export class EditError extends Error {}
+
+/** The word someone probably meant. */
+export function closest(word: string, words: Iterable<string>): string | null {
+  const cost = (a: string, b: string): number => {
+    const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      let corner = row[0]!;
+      row[0] = i;
+      for (let j = 1; j <= b.length; j++) { const above = row[j]!; row[j] = Math.min(above + 1, row[j - 1]! + 1, corner + Number(a[i - 1] !== b[j - 1])); corner = above; }
+    }
+    return row[b.length]!;
+  };
+  const w = word.toLowerCase();
+  let best: [string | null, number] = [null, Infinity];
+  for (const other of words) {
+    const o = other.toLowerCase();
+    const c = o.startsWith(w) || w.startsWith(o) ? 1 : cost(w, o);
+    if (c < best[1]) best = [other, c];
+  }
+  return best[1] <= Math.ceil(word.length / 3) ? best[0] : null;
+}
+const meant = (word: string, words: Iterable<string>) => { const near = closest(word, words); return near ? ` Did you mean "${near}"?` : ''; };
+
+const COMMON_NAMES: Record<string, string> = { color: 'fill', colour: 'fill', background: 'fill', fontSize: 'size', fontFamily: 'font', fontWeight: 'weight', letterSpacing: 'tracking', lineHeight: 'leading', textAlign: 'align', borderRadius: 'radius', cornerRadius: 'radius', alpha: 'opacity', rotate: 'rotation', rotateX: 'rotationX', rotateY: 'rotationY', translateX: 'x', translateY: 'y', start: 'at', duration: 'length', startTime: 'at', d: 'path', content: 'text', visible: 'hidden', parent: 'in', children: 'layers', volume: 'gain', mask: 'matte', strokeColor: 'stroke', lineWidth: 'strokeWidth', delay: 'at' };
+
+const short = (value: unknown) => { const text = JSON.stringify(value) ?? String(value); return text.length > 60 ? `${text.slice(0, 57)}…` : text; };
+
+/** A moment or a length: milliseconds, or text such as "1.5s", "36f", a marker's name, or "drop+200". */
+export function readTime(film: Film, value: unknown, what: string): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    const plain = /^(-?[\d.]+)\s*(ms|s|f)?$/.exec(text);
+    if (plain && Number.isFinite(Number(plain[1]))) return Number((Number(plain[1]) * (plain[2] === 's' ? 1000 : plain[2] === 'f' ? 1000 / film.fps : 1)).toFixed(3));
+    const named = /^(.+?)\s*(?:([+-])\s*([\d.]+)\s*(ms|s|f)?)?$/.exec(text);
+    const marker = film.markers?.find((m) => m.name === named?.[1]) ?? film.markers?.find((m) => m.name === text);
+    if (marker) return marker.at + (named?.[3] && marker.name !== text ? (named[2] === '-' ? -1 : 1) * readTime(film, `${named[3]}${named[4] ?? 'ms'}`, what) : 0);
+    const names = (film.markers ?? []).map((m) => m.name);
+    throw new EditError(`${what}: "${value}" is not a time. Write milliseconds, "1.5s", "36f"${names.length ? `, or a marker (${names.slice(0, 12).join(', ')})` : ''}.${meant(text, names)}`);
+  }
+  throw new EditError(`${what} must be a time in milliseconds, not ${short(value)}`);
+}
+
+export function readEase(value: unknown, what: string): Ease {
+  const ease = canonicalEase(value);
+  if (ease !== null) return ease;
+  throw new EditError(`${what}: there is no ease ${short(value)}.${typeof value === 'string' ? meant(value, [...Object.keys(CURVES), ...SPECIAL]) : ''} Use settle, travel, drive, fall, linear, hold, smooth, spring(0.6), a GSAP name such as power3.out, or a bezier [x1, y1, x2, y2] with x from 0 to 1`);
+}
+
+/** One plain value, checked against what the property can hold. */
+function readPlain(spec: Spec, value: unknown, film: Film, what: string): unknown {
+  if (typeof value === 'string' && /^\$[A-Za-z_]\w*$/.test(value) && spec.kind !== 'code') {
+    if (!(value.slice(1) in (film.values ?? {}))) throw new EditError(`${what}: the film has no value ${value}.${meant(value.slice(1), Object.keys(film.values ?? {}))} Define it first: {"film": {"values": {"${value.slice(1)}": …}}}`);
+    if (['number', 'color', 'paint'].includes(spec.kind)) { const found = lookUp(film.values, value); if (spec.kind === 'number' ? typeof found !== 'number' : !parsePaint(found)) throw new EditError(`${what} needs a ${spec.kind === 'number' ? 'number' : 'colour'}, but ${value} is ${short(found)}`); }
+    return value;
+  }
+  switch (spec.kind) {
+    case 'number': {
+      if (typeof value !== 'number' || !Number.isFinite(value)) throw new EditError(`${what} must be a number${spec.unit ? ` (${spec.unit})` : ''}, not ${short(value)}${typeof value === 'string' && /[a-z(]/i.test(value) ? `. For a rule write {"expr": ${short(value)}}` : ''}`);
+      if ((spec.min !== undefined && value < spec.min) || (spec.max !== undefined && value > spec.max)) throw new EditError(`${what} must be ${spec.min !== undefined && spec.max !== undefined ? `from ${spec.min} to ${spec.max}` : spec.min !== undefined ? `at least ${spec.min}` : `at most ${spec.max}`}, not ${value}`);
+      return value;
+    }
+    case 'color': if (parseColor(value) === null) throw new EditError(`${what}: ${short(value)} is not a colour. Write #rrggbb, #rrggbbaa, oklch(0.7 0.15 30) or a film value such as $accent`); return value;
+    case 'paint': if (parsePaint(value, film.values) === null) throw new EditError(`${what}: ${short(value)} is neither a colour nor a gradient. A gradient is {"gradient": "linear", "angle": 90, "stops": [[0, "#fff"], [1, "#888"]]}, with 2 to 8 stops`); return value;
+    case 'path': if (typeof value !== 'string' || parsePath(value) === null) throw new EditError(`${what}: ${short(value)} is not an SVG path. It is text such as "M0 0 C 50 0 100 50 100 100"`); return value;
+    case 'flag': if (typeof value !== 'boolean') throw new EditError(`${what} must be true or false, not ${short(value)}`); return value;
+    case 'choice': if (!spec.options!.includes(value as string)) throw new EditError(`${what} must be one of ${spec.options!.filter(Boolean).join(', ')}, not ${short(value)}.${meant(String(value), spec.options!)}`); return value;
+    case 'text': {
+      if (typeof value !== 'string' && typeof value !== 'number') throw new EditError(`${what} must be text, not ${short(value)}`);
+      if (!spec.still) for (const [, source] of String(value).matchAll(/\{([^{}]+)\}/g)) checkRule(source!, what);
+      return String(value);
+    }
+    case 'media': if (typeof value !== 'string' || (value && !film.media?.some((m) => m.id === value))) throw new EditError(`${what}: the film has no media "${String(value)}".${meant(String(value), (film.media ?? []).map((m) => m.id))} ${film.media?.length ? `It has ${film.media.map((m) => m.id).join(', ')}` : 'Add the file with the media tool first'}`); return value;
+    case 'code': if (typeof value !== 'string') throw new EditError(`${what} must be text`); return value;
+    default: return value;
+  }
+}
+
+function checkRule(source: string, what: string) {
+  try { compile(source); } catch (error) { throw new EditError(`${what}: ${(error as Error).message}`); }
+}
+
+const looksLikeKeys = (value: unknown): value is unknown[][] => Array.isArray(value) && value.length > 0 && value.every((k) => (Array.isArray(k) && k.length >= 2 && k.length <= 3 && (typeof k[0] === 'number' || typeof k[0] === 'string')) || (typeof k === 'object' && k !== null && 't' in k && 'v' in k));
+
+/** Keys in any accepted spelling, sorted, one for each moment. */
+export function readKeys(spec: Spec, list: unknown, film: Film, what: string): Key[] {
+  if (!looksLikeKeys(list)) throw new EditError(`${what}: keys are [[time, value, ease], …], for example [[0, 80], [500, 0, "settle"]], not ${short(list)}`);
+  if (spec.still) throw new EditError(`${what} cannot change over time`);
+  const keys = new Map<number, Key>();
+  for (const raw of list as unknown[]) {
+    const [t, v, ease] = Array.isArray(raw) ? raw : [(raw as Key).t, (raw as Key).v, (raw as Key).ease];
+    const at = Number(readTime(film, t, `${what}, a key’s time`).toFixed(3));
+    const key: Key = { t: at, v: readPlain(spec, v, film, `${what} at ${at} ms`) };
+    if (ease !== undefined && ease !== null) key.ease = readEase(ease, `${what} at ${at} ms`);
+    keys.set(at, key);
+  }
+  return [...keys.values()].sort((a, b) => a.t - b.t);
+}
+
+/** A property as it is stored, from any accepted spelling. */
+export function readValue(spec: Spec, value: unknown, film: Film, what: string): unknown {
+  if (spec.kind === 'object') return value;
+  if (looksLikeKeys(value)) return { keys: readKeys(spec, value, film, what) };
+  if (typeof value === 'object' && value !== null && !Array.isArray(value) && ('keys' in value || 'expr' in value)) {
+    const { keys, expr, value: base, ...rest } = value as { keys?: unknown; expr?: unknown; value?: unknown };
+    const odd = Object.keys(rest)[0];
+    if (odd) throw new EditError(`${what}: a moving value has keys, expr and value, not "${odd}"`);
+    if (spec.still) throw new EditError(`${what} cannot change over time`);
+    if (expr !== undefined && typeof expr !== 'string') throw new EditError(`${what}: expr must be text`);
+    if (expr) checkRule(expr as string, what);
+    return { ...(keys === undefined ? {} : { keys: readKeys(spec, keys, film, what) }), ...(expr ? { expr } : {}), ...(base === undefined ? {} : { value: readPlain(spec, base, film, what) }) };
+  }
+  return readPlain(spec, value, film, what);
+}
+
+const DELTA = ['x', 'y', 'z', 'rotation', 'rotationX', 'rotationY', 'scale', 'scaleX', 'scaleY', 'skew', 'opacity', 'blur', 'color'];
+const UNIT = ['by', 'order', 'seed', 'at', 'step', 'length', 'within', 'ease', 'from', 'to', 'add', 'range', 'only', 'clip'];
+
+export function readUnits(list: unknown, layer: { id: string; type: string }, film: Film): unknown[] {
+  if (!Array.isArray(list)) throw new EditError(`${layer.id}.units must be a list`);
+  return list.map((raw, i) => {
+    const what = `${layer.id}.units.${i}`;
+    if (typeof raw !== 'object' || raw === null) throw new EditError(`${what} must be an object such as {"by": "glyph", "step": 30, "from": {"y": 40, "opacity": 0}}`);
+    const unit = { ...(raw as Record<string, unknown>) };
+    for (const name of Object.keys(unit)) if (!UNIT.includes(name)) throw new EditError(`${what} has no "${name}".${meant(name, UNIT)} It has ${UNIT.join(', ')}`);
+    const allowed = layer.type === 'text' ? ['glyph', 'word', 'line', 'copy'] : layer.type === 'group' ? ['child', 'copy'] : ['copy'];
+    if (!allowed.includes(unit.by as string)) throw new EditError(`${what}.by must be ${allowed.join(', ')} on a ${layer.type} layer, not ${short(unit.by)}`);
+    if (unit.order !== undefined && !['forward', 'backward', 'center', 'edges', 'random'].includes(unit.order as string)) throw new EditError(`${what}.order must be forward, backward, center, edges or random`);
+    for (const name of ['at', 'step', 'length', 'within']) if (unit[name] !== undefined) unit[name] = readTime(film, unit[name], `${what}.${name}`);
+    if (unit.ease !== undefined) unit.ease = readEase(unit.ease, `${what}.ease`);
+    if (!unit.from && !unit.to && !unit.add) throw new EditError(`${what} needs from (parts arrive from there), to (parts leave towards it) or add (parts differ by it)`);
+    for (const side of ['from', 'to', 'add']) {
+      if (unit[side] === undefined) continue;
+      if (typeof unit[side] !== 'object' || unit[side] === null) throw new EditError(`${what}.${side} must be an object such as {"y": 40, "opacity": 0}`);
+      for (const [name, value] of Object.entries(unit[side])) {
+        if (!DELTA.includes(name)) throw new EditError(`${what}.${side} has no "${name}".${meant(name, DELTA)} It has ${DELTA.join(', ')}`);
+        if (name === 'color') { if (!parseColor(lookUp(film.values, value))) throw new EditError(`${what}.${side}.color: ${short(value)} is not a colour`); }
+        else if (typeof value === 'string') checkRule(value, `${what}.${side}.${name}`);
+        else if (typeof value !== 'number' || !Number.isFinite(value)) throw new EditError(`${what}.${side}.${name} must be a number or an expression, not ${short(value)}`);
+      }
+    }
+    if (unit.range !== undefined) {
+      const range = unit.range as Record<string, unknown>;
+      unit.range = Object.fromEntries(Object.entries(range).map(([name, value]) => { if (!['start', 'end', 'feather'].includes(name)) throw new EditError(`${what}.range has start, end and feather, not "${name}"`); return [name, readValue({ kind: 'number', rest: 0, about: '' }, value, film, `${what}.range.${name}`)]; }));
+    }
+    return unit;
+  });
+}
+
+export function readEffect(raw: unknown, film: Film, what: string): Record<string, unknown> {
+  if (typeof raw === 'string') raw = { type: raw };
+  if (typeof raw !== 'object' || raw === null) throw new EditError(`${what} must be an object such as {"type": "glow", "radius": 40}`);
+  const { type, id, off, ...params } = raw as Record<string, unknown>;
+  const effect = EFFECTS[type as string];
+  if (!effect) throw new EditError(`${what}: there is no effect ${short(type)}.${meant(String(type), Object.keys(EFFECTS))} There are ${Object.keys(EFFECTS).join(', ')}`);
+  return { type, ...(id === undefined ? {} : { id }), ...(off ? { off: true } : {}), ...readParams(effect.params, params, film, what, String(type)) };
+}
+
+export function readParams(specs: Record<string, Spec>, params: Record<string, unknown>, film: Film, what: string, owner: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(params)) {
+    const spec = specs[name];
+    if (!spec) throw new EditError(`${what}: ${owner} has no "${name}".${meant(name, Object.keys(specs))} It has ${Object.keys(specs).slice(0, 40).join(', ')}`);
+    if (value !== null && value !== undefined) out[name] = readValue(spec, value, film, `${what}.${name}`);
+  }
+  return out;
+}
+
+function readCels(value: unknown, what: string, film: Film): unknown {
+  if (!Array.isArray(value)) throw new EditError(`${what} must be a list such as [{"at": 0, "svg": "<svg …>"}, {"at": 200, "use": 0}]`);
+  const cels = value.map((raw, i) => {
+    const cel = raw as Record<string, unknown>;
+    const at = readTime(film, cel?.at, `${what}.${i}.at`);
+    if (typeof cel.svg === 'string' && /<svg\b/i.test(cel.svg)) return { at, svg: cel.svg };
+    if (typeof cel.use === 'number' && cel.use >= 0 && cel.use < value.length && typeof (value[cel.use] as Record<string, unknown>)?.svg === 'string') return { at, use: cel.use };
+    throw new EditError(`${what}.${i} needs svg with a whole <svg> picture, or use with the number of a cel that has one`);
+  });
+  return cels.sort((a, b) => a.at - b.at);
+}
+
+const ID = /^[A-Za-z][\w-]*$/;
+export function checkId(id: unknown, taken: { has(id: string): boolean }): string {
+  if (typeof id !== 'string' || !ID.test(id)) throw new EditError(`${short(id)} cannot be a layer’s id. Start with a letter, then letters, digits, _ or -`);
+  if (['self', 'parent', 'film'].includes(id)) throw new EditError(`"${id}" has a meaning of its own; choose another id`);
+  if (taken.has(id)) throw new EditError(`There is already a layer "${id}". Give the new one another id, or change the old one with set`);
+  return id;
+}
+
+/** Reads one named property of a layer, wherever it lives. */
+export function readProperty(layer: { id: string; type: LayerType }, name: string, value: unknown, film: Film): unknown {
+  const what = `${layer.id}.${name}`;
+  if (name === 'at') return readTime(film, value, what);
+  if (name === 'length') { const n = readTime(film, value, what); if (n <= 0) throw new EditError(`${what} must be more than 0`); return n; }
+  if (name === 'units') return readUnits(value, layer, film);
+  if (name === 'effects') { if (!Array.isArray(value)) throw new EditError(`${what} must be a list`); return value.map((e, i) => readEffect(e, film, `${what}.${i}`)); }
+  if (name === 'copies') { if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new EditError(`${what} must be an object such as {"count": 5, "x": 120}`); return readParams(COPIES, value as Record<string, unknown>, film, what, 'copies'); }
+  if (name === 'cels') return readCels(value, what, film);
+  const specs = specsOf(layer.type);
+  const spec = specs[name];
+  if (!spec) {
+    const near = COMMON_NAMES[name] && (COMMON_NAMES[name] in specs || STRUCTURE.includes(COMMON_NAMES[name])) ? ` Here it is called "${COMMON_NAMES[name]}".` : meant(name, [...Object.keys(specs), ...STRUCTURE]);
+    throw new EditError(`A ${layer.type} layer has no "${name}".${near} It has at, length, effects, ${Object.keys(specs).join(', ')}`);
+  }
+  if (name === 'values') {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new EditError(`${what} must be an object of numbers and colours`);
+    return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, looksLikeKeys(v) || (typeof v === 'object' && v !== null && ('keys' in v || 'expr' in v)) ? readValue({ kind: 'object', rest: 0, about: '' }, looseKeys(v, film, `${what}.${key}`), film, `${what}.${key}`) : v]));
+  }
+  if (name === 'matte' && value === layer.id) throw new EditError(`${what}: a layer cannot be its own matte`);
+  return readValue(spec, value, film, what);
+}
+
+/** Keys for values whose kind only shows from what they hold. */
+export function looseKeys(value: unknown, film: Film, what: string): unknown {
+  const list = looksLikeKeys(value) ? value : (value as { keys?: unknown }).keys;
+  if (list === undefined) { const { expr } = value as { expr?: string }; if (expr) checkRule(expr, what); return value; }
+  const sample = (list as unknown[][])[0]!;
+  const first = Array.isArray(sample) ? sample[1] : (sample as unknown as Key).v;
+  const kind = typeof first === 'number' ? 'number' : parseColor(first) ? 'color' : 'text';
+  return { ...(looksLikeKeys(value) ? {} : (value as object)), keys: readKeys({ kind, rest: 0, about: '' }, list, film, what) };
+}
+
+/** Checks a whole layer with everything inside it and writes it the way films store it. */
+export function readLayer(raw: unknown, film: Film, taken: Set<string>): Layer {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new EditError(`A layer is an object such as {"id": "title", "type": "text", "text": "Hello"}, not ${short(raw)}`);
+  const { id: given, type, layers, ...properties } = raw as Record<string, unknown>;
+  if (typeof type !== 'string' || !(type in TYPES)) throw new EditError(`${short(given ?? 'A layer')}: there is no layer type ${short(type)}.${meant(String(type), Object.keys(TYPES))} There are ${Object.keys(TYPES).join(', ')}`);
+  const id = checkId(given ?? nameFor(type, properties, taken), taken);
+  taken.add(id);
+  const layer: Layer = { id, type: type as LayerType };
+  for (const [name, value] of Object.entries(properties)) if (value !== null && value !== undefined) layer[name] = readProperty(layer, name, value, film);
+  if (layers !== undefined) {
+    if (type !== 'group') throw new EditError(`${id}: only a group can hold layers`);
+    if (!Array.isArray(layers)) throw new EditError(`${id}.layers must be a list`);
+    layer.layers = layers.map((child) => readLayer(child, film, taken));
+  } else if (type === 'group') layer.layers = [];
+  return layer;
+}
+
+/** A readable id for a layer that came without one. */
+export function nameFor(type: string, properties: Record<string, unknown>, taken: { has(id: string): boolean }): string {
+  const words = typeof properties.text === 'string' ? properties.text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^[_\d]+|_+$/g, '').slice(0, 20).replace(/_+$/, '') : '';
+  const base = words || (type === 'shape' && typeof properties.shape === 'string' ? properties.shape : type);
+  let id = base;
+  for (let n = 2; taken.has(id); n++) id = `${base}${n}`;
+  return id;
+}
