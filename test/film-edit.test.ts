@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { applyEdits, EditError } from '../src/film/edit.ts';
 import { newFilm, walk, type Film, type Key, type Layer } from '../src/film/format.ts';
 import { applyChanges, describe, differences, equal, reversed } from '../src/film/history.ts';
+import { readFilm } from '../src/film/project.ts';
 import { Scene } from '../src/film/scene.ts';
 
 const start = (): Film => applyEdits(newFilm('test'), [
@@ -10,6 +11,7 @@ const start = (): Film => applyEdits(newFilm('test'), [
   { add: { id: 'bg', type: 'shape', width: 1920, height: 1080, fill: '#101014' } },
   { add: { id: 'card', type: 'group', x: 100, at: 500, layers: [{ id: 'plate', type: 'shape', fill: '$red' }, { id: 'title', type: 'text', text: 'Hello', y: [[0, 80], [500, 0, 'settle']] }] } },
 ]).film;
+const fromFile = (film: Film) => readFilm(JSON.parse(JSON.stringify(film)));
 const layer = (film: Film, id: string): Layer => [...walk(film.layers)].find(({ layer }) => layer.id === id)!.layer;
 const fails = (edits: unknown, message: RegExp) => assert.throws(() => applyEdits(start(), edits), (error: Error) => { assert.ok(error instanceof EditError, String(error)); assert.match(error.message, message); return true; });
 
@@ -105,6 +107,13 @@ test('any step can be taken back later, unless the same thing has changed since'
   assert.match(describe(differences(a, b)).join('\n'), /removed bg\n.*added new|added new/);
 });
 
+test('what a film says about itself can stand in any order', () => {
+  const { film } = applyEdits(newFilm('order'), [{ film: { background: '$page', length: '90f', fps: 60, values: { page: '#fbf0dc' } } }, { mark: 'one', at: '30f' }]);
+  assert.equal(film.length, 1500);
+  assert.ok(equal(fromFile(film), film));
+  assert.throws(() => applyEdits(film, [{ film: { values: { page: null } } }]), /page/);
+});
+
 test('random edits can always be undone and redone exactly', () => {
   let seed = 7;
   const rand = (n: number) => { seed = (seed * 48271) % 2147483647; return seed % n; };
@@ -125,6 +134,7 @@ test('random edits can always be undone and redone exactly', () => {
     assert.deepEqual([undone.clashes, redone.clashes], [[], []]);
     assert.ok(equal(undone.film, film), `step ${i} could not be undone: ${describe(changes)}`);
     assert.ok(equal(redone.film, next), `step ${i} could not be done again: ${describe(changes)}`);
+    if (i % 10 === 0) assert.ok(equal(fromFile(next), next), `the film after step ${i} is another one when it is opened again`);
     film = next;
   }
 });

@@ -14,9 +14,17 @@ export function Talk() {
   const log = studio.use((s) => s.log);
   const parts = useMemo(() => gather(log), [log]);
   const stream = useRef<HTMLDivElement>(null);
+  const entries = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
+  const last = useRef(0);
   const focus = view.use((s) => s.focus);
-  useLayoutEffect(() => { if (stuck.current) stream.current!.scrollTop = stream.current!.scrollHeight; }, [parts]);
+  // The latest stays in view, also when a picture arrives after its entry, unless someone has scrolled back.
+  useLayoutEffect(() => {
+    const follow = new ResizeObserver(() => { if (stuck.current) stream.current!.scrollTop = stream.current!.scrollHeight; });
+    follow.observe(entries.current!);
+    follow.observe(stream.current!);
+    return () => follow.disconnect();
+  }, []);
   useEffect(() => {
     if (focus === null) return;
     const entry = stream.current!.querySelector<HTMLElement>(`[data-entry="${focus}"]`);
@@ -34,9 +42,11 @@ export function Talk() {
         </Menu>
         <Button icon="left" label="Hide this side" onClick={() => view.set({ hidden: { ...view.get().hidden, talk: true } })} />
       </div>
-      <div className="stream" ref={stream} onScroll={(event) => { const { scrollTop, scrollHeight, clientHeight } = event.currentTarget; stuck.current = scrollHeight - scrollTop - clientHeight < 40; }}>
-        {!parts.length && <Empty />}
-        {parts.map((part) => (Array.isArray(part) ? <Steps key={part[0]!.id} steps={part} /> : <One key={part.id} entry={part} log={log} />))}
+      <div className="stream" ref={stream} onScroll={(event) => { const { scrollTop, scrollHeight, clientHeight } = event.currentTarget; if (scrollHeight - scrollTop - clientHeight < 40) stuck.current = true; else if (scrollTop < last.current) stuck.current = false; last.current = scrollTop; }}>
+        <div ref={entries}>
+          {!parts.length && <Empty />}
+          {parts.map((part) => (Array.isArray(part) ? <Steps key={part[0]!.id} steps={part} /> : <One key={part.id} entry={part} log={log} />))}
+        </div>
       </div>
       <Composer />
     </section>

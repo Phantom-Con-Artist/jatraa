@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { basename, join } from 'node:path';
-import { applyEdits, EditError } from './edit.ts';
+import { brokenBy } from './check-value.ts';
+import { applyEdits, EditError, someOf } from './edit.ts';
 import { walk, type Film } from './format.ts';
 import { applyChanges, describe, differences, equal, reversed, type Change } from './history.ts';
 import { FILE, loadFilm, OWN, readFilm, saveFilm } from './project.ts';
@@ -57,6 +58,8 @@ export class Desk extends EventEmitter<Events> {
   log: Entry[] = [];
   readonly guests: Guest[] = [];
   focus: Focus = { T: 0, layers: [] };
+  /** What went wrong when the film was opened. */
+  trouble: string | null = null;
   #nextId = 1;
   #nextGuest = 1;
   /** Steps taken back, latest last, with who did that. */
@@ -81,7 +84,9 @@ export class Desk extends EventEmitter<Events> {
   }
 
   static open(folder: string): Desk {
-    const desk = new Desk(folder, loadFilm(folder));
+    const { film, faults, kept } = loadFilm(folder);
+    const desk = new Desk(folder, film);
+    if (faults.length) desk.trouble = `${faults.length > 1 ? `${faults.length} things` : 'One thing'} in this film could not be used and ${faults.length > 1 ? 'are' : 'is'} left out: ${someOf(faults.map((f) => f.where))}. ${faults[0]!.why}. The film as it was is kept in ${kept}`;
     desk.#written = readFileSync(join(folder, FILE), 'utf8');
     desk.#remember();
     desk.#watch();
@@ -229,6 +234,8 @@ export class Desk extends EventEmitter<Events> {
     const changes = differences(this.film, film);
     if (by) this.#allowed(changes);
     if (!changes.length && clashes.length) throw new EditError(`Step ${step.id} cannot be ${undone ? 'taken back' : 'done again'}: ${clashes.join(', ')} changed since`);
+    const broken = changes.some((c) => c.kind === 'film') ? brokenBy(this.film, film) : [];
+    if (broken.length) throw new EditError(`Step ${step.id} cannot be ${undone ? 'taken back' : 'done again'} by itself: ${someOf(broken.map((f) => f.where))} would be left without something ${broken.length > 1 ? 'they use' : 'it uses'}. Change that first`);
     this.#open = null;
     step.undone = undone || undefined;
     this.#undone = this.#undone.filter((u) => u.id !== step.id);

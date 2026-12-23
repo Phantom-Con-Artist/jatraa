@@ -260,7 +260,7 @@ Answers with what changed, where the layers are now, and what cannot be drawn.`,
     input: {
       edits: z.union([z.array(z.record(z.string(), z.unknown())), z.string()]).describe('The list of edits'),
       what: z.string().max(120).optional().describe('What this step does, in words for a person: "Title lands on the drop"'),
-      see: z.union([z.boolean(), time]).optional().describe('true: pictures of the changed part. A time: that moment before and after'),
+      see: z.union([z.boolean(), time, z.array(time).min(1).max(12)]).optional().describe('true: pictures of the changed part. A time: that moment before and after. A list of times: these moments'),
       for: z.number().int().optional().describe('Number of the request this belongs to'),
       dry: z.boolean().optional().describe('Only try it'),
     },
@@ -276,12 +276,13 @@ Answers with what changed, where the layers are now, and what cannot be drawn.`,
         const [places, faults] = [await whereNow(call, touched), await call.problems()];
         const out = text([`Step ${step.id}: ${step.what}`, ...lines.map((l) => `  ${l}`), ...said, ...(faults.length ? ['CANNOT BE DRAWN', ...faults.slice(0, 6).map((f) => `  ${f}`)] : []), ...places].join('\n'));
         if (see === undefined || see === false) return out;
-        if (see !== true) return [...out, ...(await call.compare(before, call.time(see, 'see', film), film))];
+        if (see !== true && (!Array.isArray(see) || see.length < 2)) return [...out, ...(await call.compare(before, call.time([see].flat()[0]!, 'see', film), film))];
         const all = lives(film);
         const own = touched.flatMap((id) => all.get(id) ?? []);
         const [from, to] = own.length ? [Math.min(...own.map((l) => l.start)), Math.max(...own.map((l) => l.end))] : [0, film.length];
-        const times = moments(film, from, Math.max(to, from + 1), 4);
-        return [...out, await call.picture(`Looked at ${times.length} moments after step ${step.id}`, { mode: 'frames', times }, film), ...text(times.map((T) => `${when(T, film.fps)}  ${around(film, T, 80)}`).join('\n'))];
+        const last = film.length - 1000 / film.fps;
+        const times = see === true ? moments(film, from, Math.max(to, from + 1), 4) : [...new Set(see.map((t) => Math.min(last, call.time(t, 'see', film))))].sort((a, b) => a - b);
+        return [...out, await call.during(`${step.what}`, { from: times[0]!, to: times.at(-1)! }, () => call.picture(`Looked at ${times.length} moments after step ${step.id}`, { mode: 'frames', times }, film)), ...text(times.map((T) => `${when(T, film.fps)}  ${around(film, T, 80)}`).join('\n'))];
       });
     },
   }),

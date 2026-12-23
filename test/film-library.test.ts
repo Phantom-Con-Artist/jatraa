@@ -8,7 +8,9 @@ import { LOOKS } from '../src/film/library/looks.ts';
 import { MOVES } from '../src/film/library/moves.ts';
 import { page, words } from '../src/film/library/reference.ts';
 import { combination, combinationsNear, contents, deal, guide, guides, lookUp, nameOf, search } from '../src/film/library/shelf.ts';
+import { equal } from '../src/film/history.ts';
 import { assignRoles } from '../src/film/palette.ts';
+import { readFilm } from '../src/film/project.ts';
 
 const OWN = ['start', 'procedure', 'storyboard', 'brand-kit', 'drawing', 'rigs', 'person', 'checking'];
 /** The examples of a guide, one edit on each line. */
@@ -26,6 +28,7 @@ test('every example in our own guides works, one after another', () => {
       try { ({ film } = applyEdits(film, [edit])); } catch (error) { faults.push(`${name}: ${line.slice(0, 90)}: ${(error as Error).message}`); }
     }
     if (['start', 'drawing', 'rigs'].includes(name)) assert.ok([...walk(film.layers)].length > 3, `${name} builds something`);
+    try { assert.ok(equal(readFilm(JSON.parse(JSON.stringify(film))), film), `${name}: another film after opening it again`); } catch (error) { faults.push(`${name}, opened again: ${(error as Error).message}`); }
   }
   assert.deepEqual(faults, []);
 });
@@ -92,5 +95,5 @@ test('a look is one adjust layer on top that can be changed, swapped and taken o
   ({ film } = applyEdits(film, [{ look: null }]));
   assert.deepEqual(film.layers.map((l) => l.id), ['a', 'b']);
   assert.throws(() => applyEdits(film, [{ look: 'warm prnt' }]), /Did you mean "warm print"/);
-  for (const name of Object.keys(LOOKS)) assert.doesNotThrow(() => applyEdits(film, [{ look: name }]), name);
+  for (const name of Object.keys(LOOKS)) { const worn = applyEdits(film, [{ look: name }]).film; assert.ok(equal(readFilm(JSON.parse(JSON.stringify(worn))), worn), name); }
 });

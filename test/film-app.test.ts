@@ -51,12 +51,15 @@ const track = (name: string) => `.track:has(> .tree > .name[title="${name}"])`;
 const perSecond = () => window.evaluate(() => Number(getComputedStyle(document.querySelector('.tracks')!).getPropertyValue('--px')) * 1000);
 const goTo = async (seconds: number) => { const { x, y } = await app.spot('.ruler', 0, 0.7); const from = await window.evaluate(() => Number(getComputedStyle(document.querySelector('.tracks')!).getPropertyValue('--from'))); await window.mouse.click(x + (seconds - from / 1000) * await perSecond(), y); };
 
+const menusClosed = () => window.evaluate(() => [...document.querySelectorAll('.menu')].every((m) => !m.checkVisibility()));
+
 test('a film is made on the start screen', async () => {
   await app.shows('New film');
   await window.type('.begin input', 'Coffee');
   await app.press('Create film');
   await app.until('the studio is there', () => document.querySelector('.studio.making .timeline'));
   await app.shows('No layers yet');
+  assert.ok(await menusClosed());
   assert.ok(existsSync(join(app.dir, 'films/Coffee/film.json')));
 });
 
@@ -180,6 +183,8 @@ test('the film goes on after the window was closed and opened', async () => {
 test('a film given on the command line opens in the window that is there', async () => {
   await app.press('All films');
   await app.shows('New film');
+  await app.until('the film with a picture of it', () => document.querySelector<HTMLImageElement>('.poster img')?.naturalWidth);
+  assert.ok(await menusClosed());
   const again = app.start(join(app.dir, 'films/Coffee/film.json'));
   assert.equal(await new Promise((done) => again.once('exit', done)), 0);
   await sameFilm();

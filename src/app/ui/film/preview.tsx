@@ -287,6 +287,9 @@ export function nudge(x: number, y: number) {
 const gridLines = (film: Film) => (view.get().guides.includes('grid') ? { x: columns(film.width), y: columns(film.height, film.height / film.width) } : { x: [], y: [] });
 const columns = (size: number, share = 1): number[] => { const n = Math.max(2, Math.round(12 * share)); return Array.from({ length: n + 1 }, (_, i) => (i / n - 0.5) * size); };
 
+/** More names than this would only hide the film. */
+const MOST_TAGS = 8;
+
 /** Everything drawn over the film: what is selected, what an agent has just changed, guides, and what requests point at. */
 function Marks({ film, scale, doing, guides }: { film: Film; scale: number; doing: Doing | null; guides: string[] }) {
   const { selected, tool, hover, about } = { selected: view.use((s) => s.selected), tool: view.use((s) => s.tool), hover: view.use((s) => s.hover), about: view.use((s) => s.about) };
@@ -302,7 +305,8 @@ function Marks({ film, scale, doing, guides }: { film: Film; scale: number; doin
   const outline = (s: Seen) => s.corners.map((c) => c.join()).join(' ');
   const chosen = all.filter((s) => selected.includes(s.id));
   const main = tool === 'select' && selected.length === 1 ? chosen.find((s) => s.copy === 0) : undefined;
-  const lit = all.filter((s) => fresh[s.id] && !selected.includes(s.id) && !s.loose);
+  // A group that is new stands for what is in it.
+  const lit = all.filter((s) => fresh[s.id] && !selected.includes(s.id) && !s.loose && !s.path.some((id) => fresh[id]));
   const pointed = hover !== null && !selected.includes(hover) ? all.filter((s) => s.id === hover) : [];
   const pins = log.filter((e) => e.kind === 'say' && (e.task === 'open' || e.task === 'doing') && e.about?.T !== undefined && T >= e.about.T - 250 && T <= (e.about.until ?? e.about.T) + 250);
   const top = main && gripAt(main, [0, -1]);
@@ -331,7 +335,7 @@ function Marks({ film, scale, doing, guides }: { film: Film; scale: number; doin
         {pins.map((e) => e.kind === 'say' && e.about?.region && <rect key={e.id} className="asked" x={e.about.region[0]} y={e.about.region[1]} width={e.about.region[2]} height={e.about.region[3]} />)}
         {pins.map((e) => e.kind === 'say' && e.about?.path && <path key={e.id} className="asked" d={e.about.path} />)}
       </svg>
-      {lit.map((s, i) => <span key={`${s.id}${i}`} className="name-tag" style={{ left: `${((s.box.left + width / 2) / width) * 100}%`, top: `${((s.box.bottom + height / 2) / height) * 100}%` }}>{s.id}</span>)}
+      {lit.length <= MOST_TAGS && lit.map((s, i) => <span key={`${s.id}${i}`} className="name-tag" style={{ left: `max(0px, ${((s.box.left + width / 2) / width) * 100}%)`, top: `clamp(0px, ${((s.box.bottom + height / 2) / height) * 100}%, 100% - 18px)` }}>{s.id}</span>)}
       {doing?.text && <span className="reading" style={{ left: (doing.at[0] + width / 2) * scale + 14, top: (doing.at[1] + height / 2) * scale + 16 }}>{doing.text}</span>}
       {pins.map((e, i) => { const spot = pinSpot(e as { about?: unknown }, all, width, height, i, px); return <button key={e.id} type="button" className="pin" data-state={e.kind === 'say' ? e.task : undefined} title={e.kind === 'say' ? e.text : ''} style={{ left: (spot[0] + width / 2) * scale, top: (spot[1] + height / 2) * scale }} onClick={() => view.set({ focus: e.id })}>{e.id}</button>; })}
       {tool === 'point' && !doing && <p className="advice"><Icon name="point" />Drag a box, hold Shift to draw a line, or click a layer</p>}

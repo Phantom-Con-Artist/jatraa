@@ -1,4 +1,4 @@
-import { checkId, closest, EditError, looseKeys, nameFor, readEffect, readKeys, readLayer, readParams, readProperty, readTime, readUnits, readValue } from './check-value.ts';
+import { brokenBy, checkId, closest, EditError, looseKeys, nameFor, readEffect, readKeys, readLayer, readParams, readProperty, readTime, readUnits, readValue } from './check-value.ts';
 import { bezierOf } from './ease.ts';
 import { arrivalOf } from './events.ts';
 import { rand } from './expr.ts';
@@ -650,7 +650,9 @@ const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void
     const changes = edit.film as Record<string, unknown>;
     if (typeof changes !== 'object' || changes === null) throw new EditError('film needs an object such as {"length": 8000, "background": "#101014"}');
     const names = ['name', 'width', 'height', 'fps', 'length', 'background', 'values', 'shutter', 'brand', 'plan'];
-    for (const [name, value] of Object.entries(changes)) {
+    // The rest may speak of frames and of values, whichever was written first.
+    const early = (name: string) => ['fps', 'values'].indexOf(name) >>> 0;
+    for (const [name, value] of Object.entries(changes).sort(([a], [b]) => early(a) - early(b))) {
       const { film } = draft;
       switch (name) {
         case 'name': film.name = String(value); break;
@@ -716,6 +718,7 @@ export function nextName(id: string, taken: { has(id: string): boolean }): strin
 
 /** After a layer changed parents, makes it look the way it did at a moment. Works in the plane. */
 function keepPose(draft: Draft, layer: Layer, before: Scene, after: Scene, T: number) {
+  if (!('x' in specsOf(layer.type))) return; // sounds and gradings are nowhere
   const matrixAt = (scene: Scene) => { const p = scene.places.get(layer.id)!; const chain = []; for (let up = p.parent; up; up = up.parent) chain.unshift(up); return chain.reduce((m, up) => { const read = (n: string) => scene.valueAt(up, n, T) as number; const [sx, sy] = [read('scale') * read('scaleX'), read('scale') * read('scaleY')]; return multiply(m, place(read('x'), read('y'), 0, { rotation: read('rotation'), rotationX: 0, rotationY: 0, skew: read('skew'), scaleX: sx, scaleY: sy })); }, place(0, 0, 0, { rotation: 0, rotationX: 0, rotationY: 0, skew: 0, scaleX: 1, scaleY: 1 })); };
   const [was, now] = [matrixAt(before), invert(matrixAt(after))];
   if (!now) return;
@@ -750,5 +753,14 @@ export function applyEdits(film: Film, edits: unknown): Outcome {
       throw error;
     }
   }
+  // What something uses can neither go nor become something else.
+  const broken = film.values && draft.film.values !== film.values ? brokenBy(film, draft.film) : [];
+  if (broken.length) {
+    const gone = Object.keys(film.values!).filter((name) => !(name in (draft.film.values ?? {}))).map((name) => `$${name}`);
+    throw new EditError(gone.length ? `${gone.join(' and ')} ${gone.length > 1 ? 'are' : 'is'} still used by ${someOf(broken.map((f) => f.where))}. Give ${broken.length > 1 ? 'these' : 'it'} something else first. Nothing was changed` : `${broken[0]!.why}. Nothing was changed`);
+  }
   return { film: draft.film, notes: draft.notes, touched: [...draft.touched].filter((id) => draft.ids.has(id)) };
 }
+
+/** A list in words that does not get out of hand. */
+export const someOf = (names: string[], most = 6) => (names.length > most ? `${names.slice(0, most).join(', ')} and ${names.length - most} more` : names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? 'nothing');

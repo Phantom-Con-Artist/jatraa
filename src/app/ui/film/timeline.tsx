@@ -8,7 +8,7 @@ import { Button, Icon, Item, kindIcon, Menu, timecode, type IconName } from './b
 import { Curves } from './curves.tsx';
 import { keepInView, panBy, spanNow, useSpan, zoomAll, zoomBy, zoomShare, zoomTo, type Span } from './lane.ts';
 import { player, useFrame, usePlayer, usePlaying } from './player.ts';
-import { clock, magnets, rowsOf, rulerSteps, snap, type Row } from './rows.ts';
+import { clock, isHeard, magnets, rowsOf, rulerSteps, snap, type Row } from './rows.ts';
 import { noLine, Strip } from './strip.tsx';
 import { attempt, draft, edit, select, studio, toggle, useFilm, view } from './store.ts';
 import { changeKeys, keyName, wordsFor } from './values.ts';
@@ -433,7 +433,7 @@ const RowView = memo(function RowView({ row, top, selected, hover, keys, fresh, 
     <div className="track" data-selected={selected || undefined} data-hover={hover || undefined} data-hidden={hidden || undefined} data-fresh={fresh !== null || undefined} style={{ top }} onPointerEnter={() => view.set({ hover: id })} onPointerLeave={() => view.set({ hover: null })}>
       <div className="tree" style={{ paddingLeft: 6 + depth * 18 }} onPointerDown={onTree} onDoubleClick={(event) => { if (!(event.target as HTMLElement).closest('button')) setRenaming(true); }}>
         {foldable ? <button type="button" className="fold" aria-expanded={open} aria-label={open ? `Fold ${id}` : `Unfold ${id}`} onClick={() => view.set({ open: toggle(view.get().open, id) })}><Icon name="right" /></button> : <span className="fold" />}
-        <Icon name={kindIcon(layer)} />
+        <Icon name={isHeard(layer) ? 'sound' : kindIcon(layer)} />
         {renaming ? <input className="name" autoFocus defaultValue={id} aria-label="Name" onFocus={(event) => event.target.select()} onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.currentTarget.value = id; event.currentTarget.blur(); } }}
           onBlur={(event) => { setRenaming(false); const to = event.target.value.trim().replace(/[^\w-]+/g, '_'); if (to && to !== id) void edit([{ rename: id, to }], `Named ${id} ${to}`).then((done) => { if (done) select([to]); }); }} />
           : <span className="name" title={typeof layer.note === 'string' && layer.note ? layer.note : id}>{id}</span>}

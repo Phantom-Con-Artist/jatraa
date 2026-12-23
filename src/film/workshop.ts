@@ -141,7 +141,7 @@ export class Workshop extends EventEmitter<Events> {
     if (!place) {
       place = (async () => { const desk = Desk.open(path); return new Place(desk, await Rig.open(desk)); })();
       this.#places.set(path, place);
-      place.then(() => this.#remember(path), () => this.#places.delete(path));
+      place.then(({ desk }) => { this.#remember(path); if (desk.trouble) this.emit('notice', desk.trouble); }, () => this.#places.delete(path));
     }
     return place;
   }
@@ -201,6 +201,8 @@ export class Workshop extends EventEmitter<Events> {
   /** Puts a film in the window. Agents stay where they are, and are told. */
   show(place: Place | null) {
     if (this.shown === place) return;
+    // The start screen shows the film that is left as it is now.
+    void this.shown?.drawPoster().then(() => this.emit('films'), () => {});
     this.shown = place;
     if (place) for (const member of this.members) if (member.place && member.place !== place) member.place.desk.tell(member.guest!, `The person now has another film open, “${place.desk.name}”. You are still in “${member.place.desk.name}”. To join them: film {"open": ${JSON.stringify(place.folder)}}`);
     this.emit('shown');
@@ -251,6 +253,7 @@ export class Workshop extends EventEmitter<Events> {
       if (!place || place === this.shown || place.busy || this.members.some((m) => m.place === place)) continue;
       this.#places.delete(path);
       await place.close();
+      this.emit('films');
     }
   }
 

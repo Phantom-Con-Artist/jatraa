@@ -6,10 +6,12 @@ import { arrivalOf, happenings } from '../src/film/events.ts';
 import { newFilm, walk, type Film, type Layer } from '../src/film/format.ts';
 import { Camera } from '../src/film/host/camera.ts';
 import { LocalServer } from '../src/film/host/server.ts';
+import { equal } from '../src/film/history.ts';
 import { MOVES } from '../src/film/library/moves.ts';
 import { describeTrack } from '../src/film/motion.ts';
 import { moments, outline, summary, writeLayer } from '../src/film/outline.ts';
 import { assignRoles, buildPalette, difference, HARMONIES, mainColors, readable, seenWithout, type Harmony } from '../src/film/palette.ts';
+import { readFilm } from '../src/film/project.ts';
 import type { Outcome } from '../src/film/draw/expect.ts';
 
 let server: LocalServer;
@@ -39,6 +41,7 @@ test('every way in ends on the resting picture, and every way out leaves nothing
     const layer = thingFor(move.on);
     const rest = await shot(film(layer), 5000);
     const come = applyEdits(film(layer), [{ move: name, on: 'a', at: 100, ...needs[name] }]).film;
+    if (!equal(readFilm(JSON.parse(JSON.stringify(come))), come)) faults.push(`${name} is another film after opening it again`);
     if (differs(await shot(come, 5000), rest) > 0.005) faults.push(`${name} does not come to rest`);
     if (differs(await shot(come, 0), rest) < 0.004) faults.push(`${name} is there before it comes`);
     const go = applyEdits(film(layer), [{ move: name, on: 'a', at: 500, out: true }]).film;

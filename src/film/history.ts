@@ -60,12 +60,73 @@ export const reversed = (changes: Change[]): Change[] => changes.map((c): Change
   return { ...c, from: to, to: from } as Change;
 }).reverse();
 
+/**
+ * Works out who holds whom after changes, in a film whose layers may have been moved since.
+ * A layer goes only if it is still where the change found it, and nothing that came later gets lost.
+ */
+function rearrange({ inside, parents }: Flat, layers: Map<string, unknown>, gone: Set<string>, changes: Change[], clashes: string[]) {
+  const lists = new Map(changes.filter((c) => c.kind === 'inside').map((c) => [c.parent, c]));
+  const [leaves, arrives] = [new Map<string, string | null>(), new Map<string, string | null>()];
+  for (const { parent, from, to } of lists.values()) {
+    for (const id of from) if (!to.includes(id)) leaves.set(id, parent);
+    for (const id of to) if (!from.includes(id)) arrives.set(id, parent);
+  }
+  const place = new Map(parents);
+  const isAround = (id: string, group: string | null) => { for (let up: string | null | undefined = group; typeof up === 'string'; up = place.get(up)) if (up === id) return true; return false; };
+  // One after another, as soon as the group a layer goes to is in place itself.
+  for (let left = -1; arrives.size !== left;) {
+    left = arrives.size;
+    for (const [id, to] of arrives) {
+      const at = place.get(id);
+      if (at !== to && (!layers.has(id) || at !== leaves.get(id) || (to !== null && !place.has(to)) || isAround(id, to))) continue;
+      place.set(id, to);
+      arrives.delete(id);
+    }
+  }
+  for (const [id, to] of arrives) {
+    if (place.has(id)) clashes.push(`the place of ${id}`);
+    else if (layers.has(id)) { layers.delete(id); clashes.push(`${id}, because ${to} is gone`); } else clashes.push(`${id}, which is gone`);
+  }
+
+  // Never throw away what was put into a group later.
+  for (let sure = false; !sure;) {
+    sure = true;
+    for (const id of gone) {
+      const later = [...place].filter(([kid, parent]) => parent === id && !gone.has(kid)).map(([kid]) => kid);
+      if (!later.length) continue;
+      clashes.push(`${id}, because ${later.join(', ')} ${later.length === 1 ? 'was' : 'were'} put into it later`);
+      gone.delete(id);
+      sure = false;
+    }
+  }
+
+  for (const [parent, now] of inside) {
+    const stays = (id: string) => place.get(id) === parent && !gone.has(id);
+    const change = lists.get(parent);
+    if (!change) { if (!now.every(stays)) inside.set(parent, now.filter(stays)); continue; }
+    const { from, to } = change;
+    const both = (id: string) => from.includes(id) && to.includes(id);
+    let list = now.filter(stays);
+    // What others have put in between keeps its place. Only if they have changed the order too, theirs stands.
+    if (equal(now.filter((id) => from.includes(id)), from.filter((id) => now.includes(id)))) {
+      const ordered = to.filter((id) => both(id) && list.includes(id));
+      list = list.map((id) => (both(id) ? ordered.shift()! : id));
+    } else if (!equal(from.filter(both), to.filter(both))) clashes.push(`the order in ${parent ?? 'the film'}`);
+    for (const [i, id] of to.entries()) {
+      if (!stays(id) || list.includes(id)) continue;
+      const [below, above] = [to.slice(0, i).findLast((other) => list.includes(other)), to.slice(i + 1).find((other) => list.includes(other))];
+      list.splice(below !== undefined ? list.indexOf(below) + 1 : above !== undefined ? list.indexOf(above) : list.length, 0, id);
+    }
+    inside.set(parent, list);
+  }
+}
+
 /** Makes changes to a film that may have moved on since. Says which could not be made because someone changed the same thing. */
 export function applyChanges(film: Film, changes: Change[]): { film: Film; clashes: string[] } {
   const clashes: string[] = [];
   const next: Film = { ...film };
   const flat = flatten(film);
-  const { inside, parents } = flat;
+  const { inside } = flat;
   const layers = new Map([...flat.layers].map(([id, layer]) => [id, { layer, own: layer }]));
   const gone = new Set<string>();
 
@@ -91,31 +152,7 @@ export function applyChanges(film: Film, changes: Change[]): { film: Film; clash
       if (change.layer.type === 'group') inside.set(change.id, []);
     } else if (change.kind === 'remove') gone.add(change.id);
   }
-  const lists = changes.filter((c) => c.kind === 'inside');
-  const leaving = new Set(lists.flatMap((c) => c.from.filter((id) => !c.to.includes(id))));
-  for (const { parent, from, to } of lists) {
-    if (parent !== null && !layers.has(parent)) continue;
-    const now = inside.get(parent) ?? [];
-    let result = to;
-    if (!equal(now, from)) {
-      // Others have added, moved or removed layers here since: keep theirs, and fit ours around them.
-      result = now.filter((id) => !from.includes(id) || to.includes(id));
-      for (const [i, id] of to.entries()) if (!from.includes(id) && !result.includes(id)) result.splice(i === 0 ? 0 : result.indexOf(to[i - 1]!) + 1, 0, id);
-    }
-    // A layer that someone has put elsewhere since stays there.
-    result = result.filter((id) => { if (!layers.has(id)) return false; const at = parents.get(id); if (at === undefined || at === parent || leaving.has(id)) return true; clashes.push(`the place of ${id}`); return false; });
-    inside.set(parent, result);
-  }
-  for (const id of gone) {
-    const later = (inside.get(id) ?? []).filter((kid) => !gone.has(kid));
-    if (!later.length) continue;
-    // Never throw away what was put into it later.
-    clashes.push(`${id}, because ${later.join(', ')} ${later.length === 1 ? 'was' : 'were'} put into it later`);
-    gone.delete(id);
-    const parent = parents.get(id) ?? null;
-    if (!inside.get(parent)?.includes(id)) inside.set(parent, [...(inside.get(parent) ?? []), id]);
-  }
-  for (const [parent, list] of inside) if (list.some((id) => gone.has(id))) inside.set(parent, list.filter((id) => !gone.has(id)));
+  rearrange(flat, layers, gone, changes, clashes);
 
   for (const change of changes) {
     if (change.kind !== 'set') continue;

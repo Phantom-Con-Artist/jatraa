@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -82,6 +82,44 @@ test('everything is still there after closing, and versions can be brought back'
   desk.restore(null, 'first idea');
   assert.equal(desk.film.layers[0]!.text, 'Hello');
   desk.close();
+});
+
+test('what something uses cannot be taken away, by whoever and in whatever order', () => {
+  const desk = Desk.create(folder(), newFilm('Test'));
+  const { step } = desk.edit(null, [{ film: { values: { red: '#e2472b', size: 40 } } }]);
+  desk.edit(null, [{ film: { background: '$red' } }, title, { set: 'title', size: '$size' }]);
+  assert.throws(() => desk.edit(null, [{ film: { values: { red: null } } }]), /^Error: \$red is still used by the background\. Give it something else first/);
+  assert.throws(() => desk.edit(null, [{ film: { values: { size: '#ffffff' } } }]), /title\.size needs a number, but \$size is "#ffffff"/);
+  assert.throws(() => desk.undo(null, step!.id), /Step 1 cannot be taken back by itself: the background and title\.size would be left without something they use/);
+  assert.equal(desk.film.values!.red, '#e2472b');
+  desk.edit(null, [{ film: { values: { red: null }, background: '#101014' } }]); // both at once is fine
+  desk.undo(null);
+  desk.undo(null);
+  desk.undo(null);
+  assert.deepEqual([desk.film.values, desk.film.layers], [{}, []]);
+  desk.close();
+});
+
+test('a film with something faulty in it opens without that, and the file is kept as it was', () => {
+  const dir = folder();
+  const desk = Desk.create(dir, newFilm('Test', { values: { red: '#e2472b' } }));
+  desk.edit(null, [title, { set: 'title', fill: '$red' }, { add: { id: 'box', type: 'group', layers: [{ id: 'plate', type: 'shape', width: 300 }] } }, { mark: 'one', at: 500 }]);
+  desk.close();
+  const file = join(dir, 'film.json');
+  const film = JSON.parse(readFileSync(file, 'utf8')) as Film;
+  const spoilt = JSON.stringify({ ...film, values: {}, layers: [{ ...film.layers[0]!, sparkle: 3 }, { id: 'odd', type: 'texxt' }, { ...film.layers[1]!, layers: [{ ...film.layers[1]!.layers![0]!, width: 'wide' }] }], markers: [...film.markers!, { name: 'two' }], background: 'nonsense' });
+  writeFileSync(file, spoilt);
+  const again = Desk.open(dir);
+  assert.match(again.trouble!, /^6 things in this film could not be used and are left out: the film’s background, the marker two, title\.fill, title\.sparkle, odd and plate\.width\./);
+  assert.deepEqual(again.film.layers.map((l) => l.id), ['title', 'box']);
+  assert.deepEqual([again.film.layers[0]!.text, again.film.layers[1]!.layers![0]!.id, again.film.markers!.length], ['Hello', 'plate', 1]);
+  const kept = readdirSync(join(dir, '.jatraa')).find((f) => f.startsWith('film as it was'))!;
+  assert.equal(readFileSync(join(dir, '.jatraa', kept), 'utf8'), spoilt);
+  again.edit(null, [{ set: 'title', x: 5 }]);
+  again.close();
+  const last = Desk.open(dir);
+  assert.equal(last.trouble, null);
+  last.close();
 });
 
 test('agents hear what others did, once, and what was said before they came', async () => {

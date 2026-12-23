@@ -51,6 +51,7 @@ test('an agent makes a film, reads where things are, and proves what it says', a
   assert.match(await refused('edit', { edits: [{ set: 'titel', x: 5 }] }), /Did you mean “?"?title/);
   assert.match(await refused('look', { colour: 'red' }), /colour/);
   assert.match(await call('edit', { dry: true, edits: '[{"set": "title", "x": 5}]' }), /It would work and change:\n {2}title: x 5/);
+  assert.match(await call('edit', { edits: [{ set: 'title', tracking: 0.01 }], see: ['drop', 500, 'drop'] }), /\[picture\][\s\S]*0\.500 s \(f15\)[\s\S]*2\.000 s \(f60\)/, 'shows the moments it was asked for');
   assert.match(await call('edit', { edits: [{ add: { id: 'broken', type: 'shader', code: 'vec4 paint(vec2 p, vec2 uv, float t) { return vec4(nope, 1.0); }' } }] }), /CANNOT BE DRAWN[\s\S]*nope/);
   assert.match(await call('history', { do: 'undo' }), /Took back step \d+: Added broken/);
 

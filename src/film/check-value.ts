@@ -1,7 +1,7 @@
 import { parseColor } from './color.ts';
 import { canonicalEase, CURVES, SPECIAL, type Ease } from './ease.ts';
 import { compile } from './expr.ts';
-import { COPIES, EFFECTS, isAnimated, specsOf, STRUCTURE, TYPES, type Film, type Key, type Layer, type LayerType, type Spec } from './format.ts';
+import { COPIES, EFFECTS, isAnimated, specsOf, STRUCTURE, TYPES, walk, type Film, type Key, type Layer, type LayerType, type Spec } from './format.ts';
 import { parsePath } from './path.ts';
 import { lookUp, parsePaint } from './track.ts';
 
@@ -213,7 +213,7 @@ export function readProperty(layer: { id: string; type: LayerType }, name: strin
   const spec = specs[name];
   if (!spec) {
     const near = COMMON_NAMES[name] && (COMMON_NAMES[name] in specs || STRUCTURE.includes(COMMON_NAMES[name])) ? ` Here it is called "${COMMON_NAMES[name]}".` : meant(name, [...Object.keys(specs), ...STRUCTURE]);
-    throw new EditError(`A ${layer.type} layer has no "${name}".${near} It has at, length, effects, ${Object.keys(specs).join(', ')}`);
+    throw new EditError(`${/^[aeiou]/.test(layer.type) ? 'An' : 'A'} ${layer.type} layer has no "${name}".${near} It has at, length, effects, ${Object.keys(specs).join(', ')}`);
   }
   if (name === 'values') {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new EditError(`${what} must be an object of numbers and colours`);
@@ -233,19 +233,47 @@ export function looseKeys(value: unknown, film: Film, what: string): unknown {
   return { ...(looksLikeKeys(value) ? {} : (value as object)), keys: readKeys({ kind, rest: 0, about: '' }, list, film, what) };
 }
 
-/** Checks a whole layer with everything inside it and writes it the way films store it. */
-export function readLayer(raw: unknown, film: Film, taken: Set<string>): Layer {
+/** Something in a film that cannot be used, and why. */
+export interface Fault { where: string; why: string }
+/** Does something. With a list for faults, it notes down why something could not be done and goes on. */
+export function attempt<T>(where: string, faults: Fault[] | undefined, work: () => T): T | undefined {
+  try { return work(); } catch (error) {
+    if (!faults || !(error instanceof EditError)) throw error;
+    faults.push({ where, why: error.message });
+    return undefined;
+  }
+}
+
+/** What in a film cannot be used, such as a colour by a name that is gone. */
+export function faultsIn(film: Film): Fault[] {
+  const faults: Fault[] = [];
+  attempt('the background', faults, () => readValue({ kind: 'color', rest: '#000000', about: '' }, film.background, film, 'film.background'));
+  for (const [name, value] of Object.entries(film.values ?? {})) if (isAnimated(value)) attempt(`$${name}`, faults, () => looseKeys(value, film, `$${name}`));
+  for (const { layer } of walk(film.layers)) for (const [name, value] of Object.entries(layer)) if (!['id', 'type', 'layers'].includes(name)) attempt(`${layer.id}.${name}`, faults, () => readProperty(layer, name, value, film));
+  return faults;
+}
+
+/** What a change would leave behind that cannot be used any more. */
+export function brokenBy(before: Film, after: Film): Fault[] {
+  const faults = faultsIn(after);
+  if (!faults.length) return faults;
+  const known = new Set(faultsIn(before).map((f) => f.where));
+  return faults.filter((f) => !known.has(f.where));
+}
+
+/** Checks a whole layer with everything inside it and writes it the way films store it. With a list for faults, what cannot be used is left out. */
+export function readLayer(raw: unknown, film: Film, taken: Set<string>, faults?: Fault[]): Layer {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new EditError(`A layer is an object such as {"id": "title", "type": "text", "text": "Hello"}, not ${short(raw)}`);
   const { id: given, type, layers, ...properties } = raw as Record<string, unknown>;
   if (typeof type !== 'string' || !(type in TYPES)) throw new EditError(`${short(given ?? 'A layer')}: there is no layer type ${short(type)}.${meant(String(type), Object.keys(TYPES))} There are ${Object.keys(TYPES).join(', ')}`);
   const id = checkId(given ?? nameFor(type, properties, taken), taken);
   taken.add(id);
   const layer: Layer = { id, type: type as LayerType };
-  for (const [name, value] of Object.entries(properties)) if (value !== null && value !== undefined) layer[name] = readProperty(layer, name, value, film);
+  for (const [name, value] of Object.entries(properties)) if (value !== null && value !== undefined) attempt(`${id}.${name}`, faults, () => { layer[name] = readProperty(layer, name, value, film); });
   if (layers !== undefined) {
     if (type !== 'group') throw new EditError(`${id}: only a group can hold layers`);
     if (!Array.isArray(layers)) throw new EditError(`${id}.layers must be a list`);
-    layer.layers = layers.map((child) => readLayer(child, film, taken));
+    layer.layers = layers.flatMap((child) => attempt(String((child as Layer | null)?.id ?? `a layer in ${id}`), faults, () => readLayer(child, film, taken, faults)) ?? []);
   } else if (type === 'group') layer.layers = [];
   return layer;
 }

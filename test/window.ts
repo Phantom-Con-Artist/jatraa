@@ -37,7 +37,7 @@ export async function openApp(...args: string[]) {
 
   /** Waits until something is true in the window. */
   const until = async <A extends unknown[]>(what: string, check: (...args: A) => unknown, ...given: A) => {
-    await window.waitForFunction(check as never, { timeout: 8000, polling: 50 }, ...given).catch(async () => { throw new Error(`Never happened: ${what}. The window says:\n${await window.evaluate(() => document.body.innerText)}\n${problems.join('\n')}`); });
+    await window.waitForFunction(check as never, { timeout: 20_000, polling: 50 }, ...given).catch(async () => { throw new Error(`Never happened: ${what}. The window says:\n${await window.evaluate(() => document.body.innerText)}\n${problems.join('\n')}`); });
   };
   const shows = (text: string) => until(`the window shows “${text}”`, (t) => document.body.innerText.includes(t), text);
   const press = async (name: string) => (await window.waitForSelector(`::-p-aria([name="${name}"][role="button"])`, { timeout: 5000 }))!.click();

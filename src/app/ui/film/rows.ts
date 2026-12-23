@@ -38,14 +38,17 @@ export function movingOf(layer: Layer): Moving[] {
 
 const rampsOf = (layer: Layer, length: number): Ramp[] => (layer.units ?? []).map((unit) => { const { at, end } = unitTiming(unit, partCount(layer, unit), length); return { from: at, to: end, kind: unit.from ? 'in' : unit.to ? 'out' : 'effect', by: unit.by }; });
 
+/** A sound, or a group with nothing but sounds in it. */
+export const isHeard = (layer: Layer): boolean => layer.type === 'sound' || (layer.type === 'group' && !!layer.layers?.length && layer.layers.every(isHeard));
+
 /** The rows of the timeline from top to bottom: what lies in front comes first, sounds come last. */
 export function rowsOf(film: Film, open: ReadonlySet<string>): Row[] {
   const sounds = new Map(placeSounds(film).map((s) => [s.id, s]));
   const rows: Row[] = [];
-  const keysInside = (layers: Layer[], start: number): number[] => layers.flatMap((l) => { const at = start + (l.at ?? 0); return [...movingOf(l).flatMap((m) => m.keys.map((k) => at + k.t)), ...keysInside(l.layers ?? [], at)]; });
+  const keysInside = (layers: Layer[], start: number): number[] => layers.flatMap((l) => { const at = sounds.get(l.id)?.from ?? start + (l.at ?? 0); return [...(l.type === 'sound' ? [at] : []), ...movingOf(l).flatMap((m) => m.keys.map((k) => at + k.t)), ...keysInside(l.layers ?? [], at)]; });
   const visit = (layers: Layer[], parent: Layer | null, outer: { start: number; end: number }, depth: number) => {
     const seen = [...layers].reverse();
-    for (const layer of [...seen.filter((l) => l.type !== 'sound'), ...seen.filter((l) => l.type === 'sound')]) {
+    for (const layer of [...seen.filter((l) => !isHeard(l)), ...seen.filter(isHeard)]) {
       const sound = sounds.get(layer.id);
       const start = sound ? sound.from : outer.start + (layer.at ?? 0);
       const end = sound ? sound.to : Math.min(outer.end, layer.length === undefined ? outer.end : start + layer.length);

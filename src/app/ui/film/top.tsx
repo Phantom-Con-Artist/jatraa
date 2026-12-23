@@ -32,6 +32,7 @@ export function useShelf(): Shelf[] | null {
 export function FilmBar() {
   const film = studio.use((s) => s.film!);
   const folder = studio.use((s) => s.folder);
+  const offer = studio.use((s) => s.offer);
   const { undo: back, redo: again } = { undo: studio.use((s) => s.undo), redo: studio.use((s) => s.redo) };
   const [others, setOthers] = useState<Shelf[]>([]);
   const settings = () => view.set({ tab: 'film', hidden: { ...view.get().hidden, inspector: false } });
@@ -49,6 +50,7 @@ export function FilmBar() {
       <i className="rule" />
       <Button icon="undo" label={back ? `Undo: ${back}` : 'Nothing to undo'} hint={back ? 'Ctrl Z' : undefined} disabled={!back} onClick={undo} />
       <Button icon="redo" label={again ? `Redo: ${again}` : 'Nothing to redo'} hint={again ? 'Ctrl Shift Z' : undefined} disabled={!again} onClick={redo} />
+      {offer && <><i className="rule" /><Button className="offered" icon="agent" title="Open that film" onClick={() => void attempt('open', { target: offer.folder })}>{offer.text}. <b>Show</b></Button></>}
       <span className="grow" />
       <People />
       <ExportButton />
