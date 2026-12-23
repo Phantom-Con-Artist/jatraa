@@ -48,8 +48,10 @@ export function outline(film: Film, { from = 0, to = Infinity, depth = Infinity 
   const visit = (layers: Layer[], start: number, end: number, level: number) => {
     for (const layer of layers) {
       const at = start + (layer.at ?? 0);
-      const until = Math.min(end, layer.length === undefined ? end : at + layer.length);
+      const clip = layer.type === 'sound' && layer.src ? media.get(String(layer.src))?.length : undefined;
+      const until = Math.min(end, layer.length !== undefined ? at + layer.length : clip !== undefined ? at + clip - Number(layer.skip ?? 0) : end);
       if (until < from || at > to) continue;
+      const lands = layer.type === 'sound' && layer.make && typeof layer.lands === 'number' && layer.lands >= 0 ? start + layer.lands : null;
       const place = (['x', 'y', 'z', 'scale', 'rotation'] as const).filter((n) => still(layer[n]) !== null).map((n) => `${n} ${still(layer[n])}`);
       const colour = still(layer.fill);
       const moving = Object.entries(layer).filter(([name, v]) => !STRUCTURE.includes(name) && isAnimated(v)).map(([name, v]) => { const { keys, expr } = v as { keys?: Key[]; expr?: string }; return keys?.length ? `${name} (${keys.length} keys, ${num(at + keys[0]!.t)} to ${num(at + keys.at(-1)!.t)}${expr ? ', with a rule' : ''})` : `${name} (rule)`; });
@@ -61,7 +63,7 @@ export function outline(film: Film, { from = 0, to = Infinity, depth = Infinity 
         layer.effects?.length ? `effects: ${layer.effects.map((e) => `${e.id && e.id !== e.type ? `${e.id} (${e.type})` : e.type}${e.off ? ' off' : ''}`).join(', ')}` : '',
         layer.matte ? `shown through ${String(layer.matte)}` : '', layer.hidden ? 'hidden' : '', layer.locked ? 'locked by the person' : '', layer.note ? `(${cut(String(layer.note), 60)})` : '',
       ].filter(Boolean);
-      lines.push(`${'  '.repeat(level)}${layer.id}  ${whatItIs(layer, media)}  ${num(at)}–${num(until)}${more.length ? `  ${more.join(' · ')}` : ''}`);
+      lines.push(`${'  '.repeat(level)}${layer.id}  ${whatItIs(layer, media)}  ${lands === null ? `${num(at)}–${num(until)}` : `lands at ${num(lands)}`}${more.length ? `  ${more.join(' · ')}` : ''}`);
       if (layer.layers?.length) { if (level + 1 < depth) visit(layer.layers, at, until, level + 1); else lines.push(`${'  '.repeat(level + 1)}… ${[...walk(layer.layers)].length} layers inside`); }
     }
   };

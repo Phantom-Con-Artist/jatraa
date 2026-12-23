@@ -207,7 +207,8 @@ export function compile(source: string): Expression {
     if (name.startsWith('$')) { refs.add(name); const value = name.slice(1); return (env) => env.ref(null, value); }
     const dot = name.indexOf('.');
     if (dot > 0) { refs.add(name); const [id, property] = [name.slice(0, dot), name.slice(dot + 1)]; return (env) => env.ref(id, property); }
-    throw new Error(`"${name}" is not known. Use t, T, value, i, n, a layer’s property such as title.x, or a film value such as $accent`);
+    refs.add(`$${name}`); // a film value by its plain name
+    return (env) => env.ref(null, name);
   };
 
   const root = ternary();

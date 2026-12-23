@@ -16,6 +16,8 @@ export interface LookParams {
   /** Follow a layer: the region is around it at each moment. */
   around?: string;
   boxes?: boolean; safe?: boolean; grid?: boolean; bare?: boolean;
+  /** Something a person pointed at: an area, or a line they drew. */
+  mark?: { region?: Region; path?: string };
   /** For slice: a line in film pixels. */
   line?: [x1: number, y1: number, x2: number, y2: number];
   /** Not worked out: motion blur makes stills harder to judge. */
@@ -50,6 +52,7 @@ function overFilm(ctx: Ctx, projector: Projector, scale: number, draw: (px: numb
   ctx.restore();
 }
 
+/** The frame around a layer. A group has its name below, where it does not cover that of its first layer. */
 function outline(ctx: Ctx, seen: Seen, color: string, px: number, label = true) {
   ctx.strokeStyle = color;
   ctx.lineWidth = 1.5 * px;
@@ -60,7 +63,7 @@ function outline(ctx: Ctx, seen: Seen, color: string, px: number, label = true) 
   if (!label) return;
   const text = seen.copy ? `${seen.id} #${seen.copy}` : seen.id;
   ctx.font = `${12 * px}px ${FONT}`;
-  const [x, y] = [Math.min(...seen.corners.map((c) => c[0])), Math.min(...seen.corners.map((c) => c[1]))];
+  const [x, y] = [Math.min(...seen.corners.map((c) => c[0])), seen.type === 'group' ? Math.max(...seen.corners.map((c) => c[1])) + 15 * px : Math.min(...seen.corners.map((c) => c[1]))];
   const w = ctx.measureText(text).width + 6 * px;
   ctx.fillStyle = color;
   ctx.fillRect(x, y - 15 * px, w, 15 * px);
@@ -68,7 +71,7 @@ function outline(ctx: Ctx, seen: Seen, color: string, px: number, label = true) 
   ctx.fillText(text, x + 3 * px, y - 4 * px);
 }
 
-function marks(ctx: Ctx, projector: Projector, T: number, scale: number, { boxes, safe, grid }: LookParams) {
+function marks(ctx: Ctx, projector: Projector, T: number, scale: number, { boxes, safe, grid, mark }: LookParams) {
   const { film } = projector.scene!;
   overFilm(ctx, projector, scale, (px) => {
     const [w, h] = [film.width, film.height];
@@ -81,6 +84,13 @@ function marks(ctx: Ctx, projector: Projector, T: number, scale: number, { boxes
     if (safe) {
       ctx.lineWidth = px;
       for (const [edge, color] of [[0.035, '#ffd24f'], [0.05, '#4fc3ff']] as const) { ctx.strokeStyle = color; ctx.strokeRect(-w / 2 + w * edge, -h / 2 + h * edge, w * (1 - 2 * edge), h * (1 - 2 * edge)); }
+    }
+    if (mark) {
+      for (const [color, width] of [['#000000a0', 7], ['#ff3d8b', 3.5]] as const) {
+        ctx.strokeStyle = color; ctx.lineWidth = width * px; ctx.lineJoin = ctx.lineCap = 'round';
+        if (mark.region) ctx.strokeRect(...mark.region);
+        if (mark.path) ctx.stroke(new Path2D(mark.path));
+      }
     }
     if (boxes) for (const [i, seen] of seenAt(projector, T).entries()) if (seen.opacity > 0.01 && seen.box.right - seen.box.left < w * 1.5 && seen.type !== 'adjust' && seen.box.right > seen.box.left) outline(ctx, seen, COLORS[i % COLORS.length]!, px, seen.copy === 0);
   });

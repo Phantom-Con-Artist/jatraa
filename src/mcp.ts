@@ -1,56 +1,79 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { callTool, INSTRUCTIONS, TOOLS, type ToolResult } from './agent.ts';
-import { Link } from './link.ts';
-import { Session, type Agent } from './session.ts';
+import { z } from 'zod';
+import { isOpen, Link, type Hello, type Seat, type ToolResult } from './link.ts';
 
-const NAMES: Record<string, string> = { 'claude-code': 'Claude Code', 'claude-ai': 'Claude' };
+const NAMES: Record<string, string> = { 'claude-code': 'Claude Code', 'claude-ai': 'Claude', 'codex-mcp-client': 'Codex' };
 
-/** Serves agents. They share the page in the Jatraa app while it is open, and otherwise get one of their own. */
-export async function serve(): Promise<void> {
-  const server = new McpServer({ name: 'jatraa', version: '0.2.0' }, { instructions: INSTRUCTIONS });
+interface Kit { instructions: string; tools: Record<string, { description: string; input: z.ZodRawShape }>; /** Work without the app. */ alone(hello: Hello): Promise<Seat> }
+
+async function kit(kind: Hello['kind']): Promise<Kit> {
+  if (kind === 'pages') {
+    const [{ INSTRUCTIONS, pagesRoom, TOOLS }, { Session }] = await Promise.all([import('./agent.ts'), import('./session.ts')]);
+    return { instructions: INSTRUCTIONS, tools: TOOLS, alone: async (hello) => { const session = new Session(); const seat = await pagesRoom(session).enter({ ...hello, name: 'alone' }); return { call: seat.call, leave: () => session.close() }; } };
+  }
+  const [{ filmRoom, INSTRUCTIONS, TOOLS }, { Workshop }] = await Promise.all([import('./film/agent.ts'), import('./film/workshop.ts')]);
+  return { instructions: INSTRUCTIONS, tools: TOOLS, alone: async (hello) => { const workshop = new Workshop(); const seat = await filmRoom(workshop).enter(hello); return { call: seat.call, leave: () => workshop.close(), get folder() { return seat.folder; } }; } };
+}
+
+/** Serves agents. While the Jatraa app is open they work in it, next to the person; otherwise by themselves. */
+export async function serve(kind: Hello['kind']): Promise<void> {
+  const { instructions, tools, alone: workAlone } = await kit(kind);
+  const server = new McpServer({ name: 'jatraa', version: '0.3.0' }, { instructions });
   let link: Link | null = null;
-  let alone: { session: Session; agent: Agent } | null = null;
+  let alone: Seat | null = null;
+  /** The film goes along when the agent moves into the app or out of it. */
+  let folder: string | null = null;
 
+  const hello = (): Hello => { const name = server.server.getClientVersion()?.name; return { name: (name && NAMES[name]) ?? name ?? 'An agent', kind, cwd: process.cwd(), folder }; };
   let joining: Promise<void> | null = null;
+  let running = 0;
+  let moved = false;
   const join = () => joining ??= (async () => {
     if (link?.open) return;
-    const name = server.server.getClientVersion()?.name;
-    link = await Link.connect((name && NAMES[name]) ?? name ?? 'An agent');
+    if (link) { folder = link.folder; link = null; }
+    if (alone) {
+      // Only one side may write to the film, so this one lets go before the app takes over.
+      if (running > 1 || !(await isOpen())) return;
+      folder = alone.folder ?? null;
+      await alone.leave();
+      alone = null;
+      moved = true;
+    }
+    link = await Link.connect(hello());
   })().finally(() => { joining = null; });
 
   const run = async (tool: string, input: unknown, signal: AbortSignal): Promise<ToolResult> => {
-    const wasShared = link !== null;
-    await join();
-    if (link) {
-      const moved = alone !== null;
-      await alone?.session.close();
-      alone = null;
-      const result = await link.call(tool, input, signal);
-      if (moved) result.content.unshift({ type: 'text', text: 'The Jatraa app is open now, so you share its page with a person. What you did alone is gone.' });
+    running++;
+    try {
+      const wasShared = link !== null;
+      await join();
+      if (link) {
+        const result = await link.call(tool, input, signal);
+        if (moved) result.content.unshift({ type: 'text', text: kind === 'film' ? 'The Jatraa app is open now, so you work in it, next to a person.' : 'The Jatraa app is open now, so you share its page with a person. What you did alone is gone.' });
+        moved = false;
+        return result;
+      }
+      alone ??= await workAlone(hello());
+      const result = await alone.call(tool, input, signal);
+      if (wasShared) result.content.unshift({ type: 'text', text: 'The Jatraa app was closed, so you are working alone now.' });
       return result;
-    }
-    if (!alone) {
-      const session = new Session();
-      alone = { session, agent: session.join('alone') };
-    }
-    const result = await callTool(alone.session, alone.agent, tool, input, signal);
-    if (wasShared) result.content.unshift({ type: 'text', text: 'The Jatraa app was closed, so you are working alone now.' });
-    return result;
+    } finally { running--; }
   };
 
-  for (const [name, { description, input }] of Object.entries(TOOLS)) {
-    server.registerTool(name, { description, inputSchema: input }, (args: unknown, { signal }: { signal: AbortSignal }) => run(name, args, signal) as any);
+  for (const [name, { description, input }] of Object.entries(tools)) {
+    server.registerTool(name, { description, inputSchema: z.strictObject(input) }, (args: unknown, { signal }: { signal: AbortSignal }) => run(name, args, signal) as any);
   }
 
-  const stop = async () => { link?.close(); await alone?.session.close(); process.exit(0); };
+  let stopping = false;
+  const stop = async () => { if (stopping) return; stopping = true; link?.close(); await alone?.leave(); process.exit(0); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
   server.server.onclose = stop;
   process.stdin.on('end', stop);
   // Joining early shows the person that their agent is connected before it does anything.
   server.server.oninitialized = () => {
-    const attempt = () => void join().catch(() => {}); // a version mismatch is reported by the next call
+    const attempt = () => { if (!alone) void join().catch(() => {}); }; // a version mismatch is reported by the next call
     attempt();
     setInterval(attempt, 5000).unref();
   };

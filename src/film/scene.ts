@@ -1,7 +1,7 @@
 import { parseColor, type Rgba } from './color.ts';
 import { canonicalEase, easeAt, isSpring, type Ease } from './ease.ts';
 import { compile, rand, wiggle, type Env, type Expression } from './expr.ts';
-import { COPIES, EFFECTS, isAnimated, specsOf, type Delta, type Effect, type Film, type Kind, type Layer, type Spec, type Unit } from './format.ts';
+import { COMMON, COPIES, EFFECTS, isAnimated, specsOf, type Delta, type Effect, type Film, type Kind, type Layer, type Spec, type Unit } from './format.ts';
 import { IDENTITY, invert, multiply, place as placed, project, type Mat4 } from './matrix.ts';
 import { pathBounds, pointAt, type Path } from './path.ts';
 import { keyedValue, lookUp, readProperty, readTrack, type Track } from './track.ts';
@@ -179,6 +179,9 @@ export function unitTiming(unit: Unit, n: number, layerLength: number): { at: nu
   return { at, step, length, end: at + whole };
 }
 
+/** The frame, which rules and claims can read like a layer: film.right, film.width. */
+export const frameOf = ({ width, height }: Film): Record<string, number> => ({ left: -width / 2, right: width / 2, top: -height / 2, bottom: height / 2, width, height });
+
 /** A film at any moment. Asking never changes it, and the same moment always gives the same answer. */
 export class Scene {
   readonly film: Film;
@@ -265,10 +268,10 @@ export class Scene {
     } finally { this.#depth--; }
   }
 
-  #all(place: Place, plan: Reader, prefix: string, t: number, T: number, i: number, n: number): Props {
+  #all(place: Place, plan: Reader, prefix: string, t: number, T: number, i: number, n: number, without: Record<string, unknown> = {}): Props {
     if (!plan.moving.length) return plan.still;
     const props: Props = { ...plan.still };
-    for (const [name, track] of plan.moving) props[name] = this.#read(place, prefix + name, track, t, T, i, n, props.value);
+    for (const [name, track] of plan.moving) if (!(name in without)) props[name] = this.#read(place, prefix + name, track, t, T, i, n, props.value);
     return props;
   }
 
@@ -285,6 +288,7 @@ export class Scene {
   }
 
   #ref(from: Place | null, id: string, name: string, T: number): unknown {
+    if (id === 'film') { const value = frameOf(this.film)[name]; if (value === undefined) throw new Error(`film has no ${name}, only ${Object.keys(frameOf(this.film)).join(', ')}`); return value; }
     const place = id === 'self' ? from : id === 'parent' ? from?.parent : this.places.get(id);
     if (!place) throw new Error(`there is no layer "${id}"`);
     return this.valueAt(place, name, T);
@@ -309,7 +313,8 @@ export class Scene {
   }
 
   #edge(place: Place, name: string, t: number, T: number): number {
-    const props = this.#all(place, place.plan, '', t, T, 0, 1);
+    // How large a layer is does not depend on where it is, so its place may depend on its size.
+    const props = this.#all(place, place.plan, '', t, T, 0, 1, name === 'w' || name === 'h' ? COMMON : {});
     const geometry = this.#measure(place.layer, props, this.film);
     const { box } = geometry;
     if (name === 'w') return box.right - box.left;

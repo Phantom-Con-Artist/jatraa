@@ -1,9 +1,59 @@
-import { isSpring } from './ease.ts';
-import { isAnimated, walk, type Film, type Layer } from './format.ts';
+import { easeAt, isSpring, type Ease } from './ease.ts';
+import { isAnimated, walk, type Film, type Layer, type Unit } from './format.ts';
 import { unitTiming } from './scene.ts';
 
 /** Something that begins or arrives, in film time. */
 export interface Happening { T: number; layer: string; kind: 'enters' | 'leaves' | 'departs' | 'lands' | 'parts begin' | 'parts done'; what: string }
+
+/** About how many parts a layer has, without measuring it. */
+function partCount(layer: Layer, { by }: Unit): number {
+  const words = String(layer.text ?? '');
+  const count = by === 'child' ? layer.layers?.length ?? 1 : by === 'copy' ? Number((layer.copies as { count?: unknown } | undefined)?.count) || 5 : by === 'line' ? words.split('\n').length : by === 'word' ? words.trim().split(/\s+/).length : [...words.replace(/\s/g, '')].length;
+  return Math.max(1, count);
+}
+
+/** The share of its time after which a movement looks done. A long soft landing is over for the eye well before its last key. */
+function lookedDone(ease: Ease | undefined, seconds: number): number {
+  if (ease === 'hold' || ease === 'smooth') return 1;
+  for (let i = 1; i <= 200; i++) if (easeAt(ease, i / 200, seconds) >= 0.96) return i / 200;
+  return 1;
+}
+const RANKS = [/^(x|y|z|progress)$/, /^(scale|rotation|skew)/, /^(trim|width|height|radius|path)|\.progress$/];
+
+/** When the eye sees a layer arrive, in film time: its first movement across the frame, else its growing or turning, else its appearing. */
+export function arrivalOf(film: Film, id: string): number | null {
+  const starts = new Map<string, { at: number; end: number }>();
+  let own: Layer | null = null;
+  const found: Array<{ mine: boolean; rank: number; from: number; T: number }> = [];
+  for (const { layer, parent } of walk(film.layers)) {
+    const outer = parent ? starts.get(parent.id)! : { at: 0, end: film.length };
+    const at = outer.at + (layer.at ?? 0);
+    const end = Math.min(outer.end, layer.length === undefined ? outer.end : at + layer.length);
+    starts.set(layer.id, { at, end });
+    if (layer.id === id) own = layer;
+    if (!own || (layer !== own && ![...walk(own.layers ?? [])].some(({ layer: l }) => l === layer))) continue;
+    const rankOf = (name: string) => { const i = RANKS.findIndex((r) => r.test(name)); return i < 0 ? RANKS.length : i; };
+    const properties: Array<[string, unknown]> = [...Object.entries(layer), ...(layer.effects ?? []).flatMap((e) => Object.entries(e).map(([k, v]): [string, unknown] => [`${e.id ?? e.type}.${k}`, v]))];
+    for (const [name, value] of properties) {
+      const keys = isAnimated(value) ? value.keys ?? [] : [];
+      const i = keys.findIndex((k, n) => n > 0 && JSON.stringify(k.v) !== JSON.stringify(keys[n - 1]!.v));
+      if (i < 1) continue;
+      const [a, b] = [keys[i - 1]!, keys[i]!];
+      found.push({ mine: layer === own, rank: rankOf(name), from: at + a.t, T: at + a.t + (b.t - a.t) * lookedDone(b.ease, (b.t - a.t) / 1000) });
+    }
+    for (const unit of layer.units ?? []) {
+      if (!unit.from) continue;
+      const timing = unitTiming(unit, partCount(layer, unit), end - at);
+      found.push({ mine: layer === own, rank: Math.min(...Object.keys(unit.from).map(rankOf)), from: at + timing.at, T: at + timing.end - timing.length * (1 - lookedDone(unit.ease ?? 'settle', timing.length / 1000)) });
+    }
+  }
+  const mine = found.some((f) => f.mine) ? found.filter((f) => f.mine) : found;
+  if (!mine.length) return null;
+  const rank = Math.min(...mine.map((f) => f.rank));
+  const first = mine.filter((f) => f.rank === rank).sort((a, b) => a.from - b.from);
+  // What sets off together arrives together.
+  return Number(Math.max(...first.filter((f) => f.from <= first[0]!.from + 120).map((f) => f.T)).toFixed(1));
+}
 
 /** Everything that happens in a film, in order. Bent time inside groups is ignored. */
 export function happenings(film: Film): Happening[] {
@@ -32,8 +82,7 @@ export function happenings(film: Film): Happening[] {
       }
     }
     for (const unit of layer.units ?? []) {
-      const n = unit.by === 'child' ? layer.layers?.length ?? 1 : unit.by === 'copy' ? 5 : unit.by === 'line' ? String(layer.text ?? '').split('\n').length : unit.by === 'word' ? String(layer.text ?? '').split(/\s+/).length : [...String(layer.text ?? '').replace(/\s/g, '')].length;
-      const timing = unitTiming(unit, Math.max(1, n), end - at);
+      const timing = unitTiming(unit, partCount(layer, unit), end - at);
       add(at + timing.at, 'parts begin', unit.by);
       add(at + timing.end, 'parts done', unit.by);
     }

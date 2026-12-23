@@ -1,0 +1,7 @@
+[
+ {"id":"smooth-settle","name":"Smooth settle","how":"Critically damped arrivals (spring damping about 200, or power3 out); no bounce; anticipation only on the hero; blur 180 degrees on fast moves.","fits":"default for almost everything"},
+ {"id":"weighty-metal","name":"Weighty metal","how":"Slow start, quiet settle, one small overshoot under 3 percent on the heaviest part only; a contact shadow tightens on landing; overlap parts by 3 to 5 frames.","fits":"hinged or heavy products"},
+ {"id":"light-snap","name":"Light snap","how":"Fast ease-out arrivals (8 to 12 frames) with a tiny follow-through of 2 frames; no overshoot; crisp blur.","fits":"software, small parts"},
+ {"id":"soft-drift","name":"Soft drift","how":"Long decelerations (30 to 45 frames), generous overlap, parts lag by 4 to 6 frames; nothing snaps.","fits":"fabric, paper, calm brands"},
+ {"id":"playful-overshoot","name":"Playful overshoot","how":"Spring damping about 8 to 12 with 8 to 12 percent overshoot, squash and stretch allowed, only where the brand is playful and the owner's mascot or voice supports it.","fits":"consumer, kids, mascot brands"}
+]

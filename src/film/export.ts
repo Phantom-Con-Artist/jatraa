@@ -167,15 +167,15 @@ async function drawAll(rig: Rig, film: Film, { count, time, scale, pixels, bare,
     let asked = 0;
     const next = () => { const n = asked++; const frame = cameras[n % cameras.length]!.ask('frame', { T: time(n), scale, most, pixels, bare }, signal).then(({ body }) => body); frame.catch(() => {}); coming.push(frame); };
     while (asked < Math.min(count, ahead)) next();
+    const faultless = async () => { const { problems } = await cameras[0]!.json<{ problems: Record<string, string> }>('problems'); const first = Object.entries(problems)[0]; if (first) throw new EditError(`${first[0]}: ${first[1]}`); };
     for (let n = 0; n < count; n++) {
       if (signal?.aborted) throw new Error('Stopped');
       const bytes = await coming.shift()!;
+      if (n % 60 === 0) await faultless(); // a long export must not end with a fault from its first second
       if (asked < count) next();
       await write(bytes);
       progress(n + 1, count, 'Drawing');
     }
-    const { problems } = await cameras[0]!.json<{ problems: Record<string, string> }>('problems');
-    const first = Object.entries(problems)[0];
-    if (first) throw new EditError(`${first[0]}: ${first[1]}`);
+    await faultless();
   } finally { await Promise.all(cameras.map((camera) => camera.close().catch(() => {}))); }
 }

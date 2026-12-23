@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { callTool, INSTRUCTIONS, TOOLS, type ToolName } from '../src/film/agent.ts';
+import { vet } from '../src/film/host/toolbox.ts';
+import { Workshop } from '../src/film/workshop.ts';
+import { folder } from './helpers.ts';
+
+/** A workshop with one agent in it. */
+function studio(shared = false) {
+  const own = folder();
+  const workshop = new Workshop({ shared, data: join(own, 'data'), home: join(own, 'films') });
+  after(() => workshop.close());
+  const agent = (name: string) => {
+    const member = workshop.join(name, own);
+    const raw = (tool: ToolName, input: object = {}) => callTool(workshop, member, tool, input, new AbortController().signal);
+    const call = async (tool: ToolName, input: object = {}) => {
+      const { content, isError } = await raw(tool, input);
+      const words = content.map((c) => (c.type === 'text' ? c.text : '[picture]')).join('\n');
+      assert.ok(!isError, words);
+      return words;
+    };
+    const refused = async (tool: ToolName, input: object = {}) => { const { content, isError } = await raw(tool, input); assert.ok(isError, 'should have been refused'); return content.map((c) => (c.type === 'text' ? c.text : '')).join('\n'); };
+    return { member, call, refused };
+  };
+  return { own, workshop, agent };
+}
+
+test('what agents are told at the start is not cut off by their clients', () => {
+  assert.ok(INSTRUCTIONS.length < 2000, `${INSTRUCTIONS.length}`);
+  for (const [name, { description }] of Object.entries(TOOLS)) assert.ok(description.length < 2000, `${name} ${description.length}`);
+});
+
+test('an agent makes a film, reads where things are, and proves what it says', async () => {
+  const { own, agent } = studio();
+  const { member, call, refused } = agent('Claude Code');
+  assert.match(await refused('edit', { edits: [] }), /No film is open\. Start one with/);
+  assert.match(await call('film', { create: { name: 'Tea', width: 960, height: 540, length: '4s' } }), /Tea[\s\S]*There are no layers yet/);
+  const made = await call('edit', { what: 'Title and card', see: true, edits: [
+    { film: { values: { accent: '#ff7a45' } } }, { mark: 'drop', at: 2000 },
+    { add: { id: 'title', type: 'text', text: 'Good morning', y: -120 } }, { fit: 'title', width: 700 },
+    { add: { id: 'card', type: 'shape', width: 400, height: 120, y: 120, fill: '$accent' } }, { move: 'lift', on: 'card' }, { land: 'card', on: 'drop' },
+  ] });
+  assert.match(made, /Step 1: Title and card[\s\S]*title\.size went from 120 to [\d.]+ so that it fits/);
+  assert.match(made, /At 2\.\d+ s[\s\S]*card/, 'says where the card is once it has landed');
+  assert.match(made, /\[picture\]/);
+  const box = /title .*?(\d+)×\d+/.exec(await call('measure', { what: 'layers', at: 3000 }));
+  assert.ok(Math.abs(Number(box?.[1]) - 700) <= 6, `the title is ${box?.[1]} wide`);
+
+  assert.match(await refused('edit', { edits: [{ set: 'titel', x: 5 }] }), /Did you mean “?"?title/);
+  assert.match(await refused('look', { colour: 'red' }), /colour/);
+  assert.match(await call('edit', { dry: true, edits: '[{"set": "title", "x": 5}]' }), /It would work and change:\n {2}title: x 5/);
+  assert.match(await call('edit', { edits: [{ add: { id: 'broken', type: 'shader', code: 'vec4 paint(vec2 p, vec2 uv, float t) { return vec4(nope, 1.0); }' } }] }), /CANNOT BE DRAWN[\s\S]*nope/);
+  assert.match(await call('history', { do: 'undo' }), /Took back step \d+: Added broken/);
+
+  const checked = await call('check', { keep: true, expect: ['card.left > film.left', { that: 'title.bottom < card.top', from: 'drop' }, { that: 'card.y < 0', at: 3000 }] });
+  assert.match(checked, /2 of 3 expectations hold[\s\S]*FAILS {2}card\.y < 0/);
+  assert.match(await call('film'), /"that": "title\.bottom < card\.top"/, 'they stay with the film');
+  assert.match(await call('measure', { what: 'motion', layers: ['card'] }), /card[\s\S]*y/);
+  assert.match(await call('library', { about: 'rise' }), /rise/);
+  assert.match(await refused('talk', { say: 'Hello' }), /Nobody is there/);
+
+  const exported = await call('export', { quality: 'draft', width: 480 });
+  const file = /ready: (.*)/.exec(exported)?.[1] ?? '';
+  assert.ok(existsSync(file) && file.startsWith(member.place!.folder), exported);
+  assert.ok(file.startsWith(own));
+});
+
+test('a person points at a place in the film, and the agent does what they want there', async () => {
+  const { workshop, agent } = studio(true);
+  const { member, call, refused } = agent('Claude Code');
+  await call('film', { create: { name: 'Pointing', width: 640, height: 360, length: 3000 } });
+  assert.equal(workshop.shown, member.place, 'what the agent makes comes into the empty window');
+  await call('edit', { edits: [{ add: { id: 'sky', type: 'shape', width: 640, height: 360, fill: '#224466' } }, { add: { id: 'sun', type: 'shape', shape: 'ellipse', width: 80, height: 80, x: 200, y: -80, fill: '#ffcc00' } }] });
+  const { desk } = member.place!;
+
+  const asked = desk.request('Bigger, and redder', { T: 1000, region: [150, -130, 100, 100] });
+  const heard = await callTool(workshop, member, 'film', {}, new AbortController().signal);
+  const words = heard.content.map((c) => (c.type === 'text' ? c.text : '[picture]')).join('\n');
+  assert.match(words, new RegExp(`Open requests of the person\\n {2}${asked.id} about at 1\\.00 s`));
+  assert.match(words, new RegExp(`SINCE YOUR LAST CALL[\\s\\S]*REQUEST ${asked.id} of the person[\\s\\S]*Bigger, and redder[\\s\\S]*In the marked area, the topmost first:\\n {2}sun[\\s\\S]*sky[\\s\\S]*\\[picture\\]`));
+
+  await call('talk', { take: asked.id });
+  const other = agent('Codex');
+  assert.match(await other.refused('talk', { take: asked.id }), /Claude Code is already doing request/);
+  await call('edit', { for: asked.id, what: 'A bigger, redder sun', edits: [{ set: 'sun', width: 140, height: 140, fill: '#ff5522' }] });
+  assert.match(await refused('talk', { done: asked.id }), /Tell them with "say"/);
+  const notices: string[] = [];
+  desk.on('notice', (text) => notices.push(text));
+  await call('talk', { done: asked.id, say: 'The sun is 140 px wide now and orange red.' });
+  assert.deepEqual([asked.task, asked.taken, asked.steps!.length, desk.requests.length], ['done', 'Claude Code', 1, 0]);
+  assert.match(notices[0]!, /orange red/);
+  assert.match(await call('look', { as: 'before', step: asked.steps![0] }), /\[picture\][\s\S]*% of the picture differs/);
+
+  desk.reopen(asked.id, 'Too red now');
+  const again = await call('film');
+  assert.match(again, /not content with it yet: Too red now/);
+  assert.match(again, /\[picture\]/, 'with the place once more');
+
+  // Questions wait for the person, and what they do in between comes along.
+  const answer = call('talk', { ask: 'Which red?', options: ['Brick', 'Tomato'] });
+  await new Promise<void>((resolve) => { const look = () => { const ask = desk.log.find((e) => e.kind === 'ask'); if (!ask) { setTimeout(look, 10); return; } desk.answer(ask.id, 'Tomato'); resolve(); }; look(); });
+  assert.match(await answer, /They answered: Tomato/);
+  desk.edit(null, [{ set: 'sun', locked: true }]);
+  assert.match(await refused('edit', { edits: [{ set: 'sun', x: 0 }] }), /sun is locked, and only the person can unlock it/);
+});
+
+test('programs keep to the files of the film', async () => {
+  for (const args of [['/etc/hostname', 'a.png'], ['../other/a.png', 'a.png'], ['~/a.png', 'a.png'], ['label:@note.txt', 'a.png'], ['https://example.com/a.png', 'a.png'], ['-script', 'a.msl'], ['screenshot:', 'a.png'], ['media/a.png', 'film.json'], ['media/a.png', '.jatraa/a.png'], ['media/a.png', '-write', '/tmp/x.png', 'b.png']]) assert.throws(() => vet('magick', args), /may not run/, args.join(' '));
+  for (const args of [['-i', 'http://example.com/a.mp4', 'a.mp4'], ['-f', 'x11grab', '-i', ':0', 'a.mp4'], ['-i', 'a.mp4', '-vf', 'movie=/etc/passwd', 'b.mp4'], ['-i', 'concat:a.ts|b.ts', 'c.mp4'], ['-i', 'a.mp4', 'tcp://example.com:80'], ['-safe', '0', '-f', 'concat', '-i', 'list.txt', 'c.mp4']]) assert.throws(() => vet('ffmpeg', args), /may not run/, args.join(' '));
+  assert.throws(() => vet('magick', ['media/a.png', '-negate', 'media/a.png'], ['media/a.png']), /is used by the film\. Write to a new file/);
+  for (const args of [['media/a.png', '-resize', '50%', '-modulate', '100,0', 'media/b.png'], ['media/a.png', '(', '+clone', '-blur', '0x8', ')', '-compose', 'over', '-composite', 'b.webp']]) vet('magick', args);
+  vet('ffmpeg', ['-i', 'media/a.mp4', '-filter_complex', '[0:v]scale=640:-2,split[a][b];[b]palettegen[p];[a][p]paletteuse', '-ss', '00:00:01.5', 'b.gif']);
+
+  const { own, agent } = studio();
+  const { member, call, refused } = agent('Codex');
+  await call('film', { create: { name: 'Files', length: 1000 } });
+  writeFileSync(join(own, 'red.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#f00"/></svg>');
+  assert.match(await call('media', { add: 'red.svg', note: 'made here' }), /Added: red \(image, 40×20/, 'from where the agent was started');
+  assert.match(await call('media', { run: { program: 'magick', args: ['-size', '64x32', 'gradient:#ff0000-#0000ff', 'media/blend.png'] }, add: 'media/blend.png' }), /Made media\/blend\.png[\s\S]*Added: blend \(image, 64×32/);
+  assert.match(await refused('media', { run: { program: 'magick', args: ['media/blend.png', '-negate', 'media/blend.png'] } }), /is used by the film/);
+  assert.match(await call('library', { palette: { from: 'blend' } }), /accent/);
+  assert.equal(JSON.parse(readFileSync(join(member.place!.folder, 'film.json'), 'utf8')).name, 'Files');
+});
+
+test('films are found by name, and everyone knows where the others are', async () => {
+  const { workshop, agent } = studio(true);
+  const one = agent('Claude Code');
+  await one.call('film', { create: { name: 'Rain' } });
+  const first = one.member.place!;
+  await one.call('film', { create: { name: 'Rain' } });
+  assert.notEqual(one.member.place!.folder, first.folder, 'a second film of the same name gets its own folder');
+  assert.equal(workshop.shown, first, 'the window keeps what the person has open');
+
+  const two = agent('Claude Code');
+  assert.equal(two.member.place, first, 'who comes in joins the film in the window');
+  await two.call('film', { open: one.member.place!.folder });
+  assert.equal(two.member.guest!.name, 'Claude Code 2');
+  assert.match(await one.call('film'), /Also in this film: Claude Code 2/);
+
+  workshop.show(null);
+  workshop.show(first);
+  assert.match(await one.call('film'), /The person now has another film open, “Rain”/);
+  assert.match(await one.call('film', { list: true }), /“Rain” {2}1920×1080/);
+  assert.match(await one.refused('film', { open: 'Snow' }), /There is no film “Snow”\. There are “Rain”/);
+  workshop.leave(two.member);
+  assert.deepEqual(one.member.place!.desk.guests.map((g) => g.name), ['Claude Code']);
+  workshop.forget(first.folder);
+  assert.ok(workshop.films().some((f) => f.folder === first.folder), 'films in the films folder are always known');
+});

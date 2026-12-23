@@ -1,0 +1,8 @@
+[
+ {"id":"felted-low","name":"Felted and low","how":"Low, muted sounds only: a soft thump on impacts, one low riser, no bright whooshes. 3 to 5 accents; humanised repeats.","fits":"premium, product, craft"},
+ {"id":"impact-after-silence","name":"Impact after silence","how":"Near silence with room tone; one riser ending exactly on the key frame and one low impact. Everything else is quiet.","fits":"luxury, reveal, single hero moment"},
+ {"id":"mechanical-click-system","name":"Mechanical click system","how":"One consistent family of clicks, latches and settles taken from the product's mechanism; the same object always makes the same sound.","fits":"hardware, tools, interfaces"},
+ {"id":"rhythm-grid","name":"Rhythm grid","how":"Music carries it; hits and cuts land on chosen cues (phrase and section boundaries big, beats small); no decorative whooshes.","fits":"music, events, social energy"},
+ {"id":"voice-led-duck","name":"Voice-led, music ducked","how":"The voice is the clock; music sits under it (about 12 dB down, carved around speech); sound effects only at joins that need one.","fits":"explainers, product films with narration"},
+ {"id":"airy-bed","name":"Airy bed","how":"A soft pad or room tone, no effects; motion reads from picture alone.","fits":"calm, editorial, wellness"}
+]

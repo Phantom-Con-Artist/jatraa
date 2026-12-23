@@ -147,6 +147,20 @@ const value = (v: unknown): string => {
   return text.length > 40 ? `${text.slice(0, 38)}…` : text;
 };
 
+/** Lists are told by what is new in them. */
+function ofFilm({ name, from, to }: Change & { kind: 'film' }): string[] {
+  if (name.startsWith('$')) return [`${name}: ${value(to)}`];
+  if (name === 'plan' || name === 'brand') {
+    const [a, b] = [from ?? {}, to ?? {}] as [Record<string, unknown>, Record<string, unknown>];
+    return [`${name}: ${[...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => !equal(a[k], b[k])).join(', ')}`];
+  }
+  if (name !== 'markers' && name !== 'media') return [`film ${name}: ${value(to)}`];
+  const key = name === 'markers' ? 'name' : 'id';
+  const [a, b] = [from, to].map((list) => new Map(((list ?? []) as Array<Record<string, unknown>>).map((m) => [String(m[key]), m]))) as [Map<string, Record<string, unknown>>, Map<string, Record<string, unknown>>];
+  const word = name === 'markers' ? 'marker' : 'file';
+  return [...[...b].filter(([id, m]) => !equal(a.get(id), m)).map(([id, m]) => (word === 'marker' ? `marker ${id} at ${String(m.at)}` : `${a.has(id) ? 'changed' : 'added'} the ${String(m.kind)} ${id}`)), ...[...a.keys()].filter((id) => !b.has(id)).map((id) => `removed the ${word} ${id}`)];
+}
+
 /** What changed, in one line each. */
 export function describe(changes: Change[], most = 12): string[] {
   const lines: string[] = [];
@@ -155,7 +169,7 @@ export function describe(changes: Change[], most = 12): string[] {
   const within = (id: string, kind: string): number => come.filter((c) => c.kind === kind && c.parent === id).reduce((n, c) => n + 1 + within(c.id, kind), 0);
   const sets = new Map<string, Array<Change & { kind: 'set' }>>();
   for (const c of changes) {
-    if (c.kind === 'film') lines.push(`${c.name.startsWith('$') ? c.name : `film ${c.name}`}: ${value(c.to)}`);
+    if (c.kind === 'film') lines.push(...ofFilm(c));
     else if (c.kind === 'set') sets.set(c.id, [...(sets.get(c.id) ?? []), c]);
     else if (c.kind === 'inside') {
       const moved = c.to.filter((id) => !c.from.includes(id) && !added.has(id));

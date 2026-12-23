@@ -120,8 +120,8 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
   }
   if (blank.includes(times[0]!) && from === 0) { const [first] = stretches(blank, frame * every); if (first![1] < end - frame * 2) findings.push({ level: first![1] > 500 ? 'warning' : 'note', rule: 'empty start', at: 0, until: first![1], say: `The first ${s(first![1] + frame)} are one flat colour. Players often show the first frame as the still picture`, fix: 'Begin with something already in the frame' }); }
   if (blank.length > times.length * 0.98) findings.push({ level: 'error', rule: 'empty film', say: 'Every frame is one flat colour' });
-  const lastMoves = change.slice(-Math.max(2, Math.round(200 / frame / every)));
-  if (to === undefined && lastMoves.length > 1 && Math.min(...lastMoves) > 0.02) findings.push({ level: 'note', rule: 'abrupt end', at: end, say: 'The film stops while much of the picture is still moving', fix: 'Let the last movement settle and hold for about a second' });
+  const cutShort = to === undefined ? unfinished(film) : [];
+  if (cutShort.length) findings.push({ level: 'note', rule: 'abrupt end', at: end, layers: [...new Set(cutShort.map((n) => n.split('.')[0]!))], say: `The film ends while ${cutShort.slice(0, 5).join(', ')} ${cutShort.length === 1 ? 'is' : 'are'} still on the way`, fix: 'Let the last movement settle, and hold for about a second' });
 
   // 2. Where everything is.
   const step = Math.max(frame, (end - from) / 600);
@@ -246,6 +246,24 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
 
   const order = { error: 0, warning: 1, note: 2 };
   return { findings: findings.sort((a, b) => order[a.level] - order[b.level] || (a.at ?? 0) - (b.at ?? 0)), looked: { frames: times.length, from, to: end } };
+}
+
+/** Movements with a key on either side of the film's last moment. */
+function unfinished(film: Film): string[] {
+  const found: string[] = [];
+  const ends = new Map<string, { at: number; end: number }>();
+  for (const { layer, parent } of walk(film.layers)) {
+    const outer = parent ? ends.get(parent.id)! : { at: 0, end: Infinity };
+    const at = outer.at + (layer.at ?? 0);
+    const end = Math.min(outer.end, layer.length === undefined ? Infinity : at + layer.length);
+    ends.set(layer.id, { at, end });
+    if (layer.type === 'sound' || layer.hidden || end < film.length) continue;
+    for (const [name, value] of Object.entries(layer)) {
+      const keys = isAnimated(value) ? value.keys ?? [] : [];
+      if (keys.some((k, i) => i > 0 && at + keys[i - 1]!.t < film.length - 1 && at + k.t > film.length + 1 && JSON.stringify(k.v) !== JSON.stringify(keys[i - 1]!.v))) found.push(`${layer.id}.${name}`);
+    }
+  }
+  return found;
 }
 
 /** Whether a linear movement is seen to start or stop, rather than running through its whole life. */

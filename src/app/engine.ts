@@ -1,4 +1,7 @@
 import type { MessagePortMain } from 'electron';
+import { pagesRoom } from '../agent.ts';
+import { filmRoom } from '../film/agent.ts';
+import { Workshop } from '../film/workshop.ts';
 import { humanMethods, type HumanMethods } from '../human.ts';
 import { listen } from '../link.ts';
 import { Session, type SessionState } from '../session.ts';
@@ -22,6 +25,7 @@ export type FromEngine =
 
 const store = new Store(process.argv[2]!);
 const session = new Session({ shared: true, store });
+const workshop = new Workshop({ shared: true });
 const methods = humanMethods(session, store) as Record<string, (params: any) => unknown>;
 let window: MessagePortMain | null = null;
 /** Takes the current window has heard of. */
@@ -88,7 +92,7 @@ process.parentPort.on('message', async ({ data, ports }) => {
     const [page] = store.recent(1);
     if (page) await session.open('human', page).catch(() => {}); // the start screen is there instead
   }
-  if (data.quit) { await session.close(); process.exit(0); }
+  if (data.quit) { await Promise.all([session.close(), workshop.close()]); process.exit(0); }
 });
 
-listen(session).catch((error: Error) => { problem = `Agents cannot join: ${error.message}`; post({ problem }); });
+listen({ film: filmRoom(workshop), pages: pagesRoom(session) }).catch((error: Error) => { problem = `Agents cannot join: ${error.message}`; post({ problem }); });

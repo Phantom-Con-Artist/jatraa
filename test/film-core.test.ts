@@ -60,10 +60,18 @@ test('expressions read other layers, film values and earlier moments', () => {
   near(where(node('tail', 9000))[0], 1000, 0.01);
 });
 
+test('rules can speak of the frame like of a layer', () => {
+  const scene = film([{ id: 'a', type: 'shape', width: 100, height: 40, x: { expr: 'film.right - self.w / 2' }, y: { expr: 'film.middle' } }]);
+  assert.equal(where(at(scene, 0)[0]!)[0], scene.film.width / 2 - 50);
+  assert.match([...scene.problems.values()][0]!, /film has no middle, only left, right/);
+});
+
 test('mistakes in expressions are explained, and loops are found', () => {
   assert.throws(() => compile('sin('), /ends too early/);
   assert.throws(() => compile('jump(2)'), /no function jump/);
-  assert.throws(() => compile('window'), /not known/);
+  const lost = film([{ id: 'a', type: 'shape', x: { expr: 'window' } }]);
+  at(lost, 0);
+  assert.match([...lost.problems.values()][0]!, /window/);
   const scene = film([{ id: 'a', type: 'shape', x: { expr: 'b.x' } }, { id: 'b', type: 'shape', x: { expr: 'a.x' } }]);
   at(scene, 0);
   assert.match([...scene.problems.values()][0]!, /leads back to itself/);

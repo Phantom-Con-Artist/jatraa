@@ -6,12 +6,18 @@ import { walk, type Film } from './format.ts';
 import { applyChanges, describe, differences, equal, reversed, type Change } from './history.ts';
 import { FILE, loadFilm, OWN, readFilm, saveFilm } from './project.ts';
 
-/** What a remark is about. Region is in film pixels from the centre: x, y, width, height. */
-export interface About { T?: number; layers?: string[]; region?: [number, number, number, number] }
+/** What a remark is about: a moment or a stretch of time, layers, a place in the picture. Film pixels from the centre. */
+export interface About { T?: number; until?: number; layers?: string[]; /** x, y, width, height */ region?: [number, number, number, number]; /** A line someone drew, as an SVG path. */ path?: string }
 interface Base { id: number; time: number; who: string; agent: boolean }
 /** One change to the film that can be taken back by itself. */
 export interface Step extends Base { kind: 'step'; what: string; lines: string[]; layers: string[]; changes: Change[]; undone?: boolean }
-export interface Say extends Base { kind: 'say'; text: string; about?: About }
+export interface Say extends Base {
+  kind: 'say'; text: string; about?: About;
+  /** Something the person wants done, who took it on, and the steps that did it. */
+  task?: 'open' | 'doing' | 'done'; taken?: string; steps?: number[];
+  /** The remark this one answers. */
+  to?: number;
+}
 export interface Ask extends Base { kind: 'ask'; text: string; options: string[]; answer?: string }
 /** Something an agent looked at. The picture is kept only while the film is open. */
 export interface Look extends Base { kind: 'look'; text: string; picture?: string }
@@ -37,7 +43,7 @@ export class Guest {
 
 export interface FilmEvent { changes: Change[]; revision: number; by: Guest | null; who: string; touched: string[]; step: number }
 interface Events { film: [FilmEvent]; entry: [Entry]; guests: []; news: []; notice: [string] }
-export interface EditOptions { /** One line that says what the step does. */ what?: string; /** Steps with the same key in quick succession count as one. */ key?: string; dry?: boolean }
+export interface EditOptions { /** One line that says what the step does. */ what?: string; /** The request of the person this is part of. */ task?: number; /** Steps with the same key in quick succession count as one. */ key?: string; dry?: boolean }
 export interface Edited { step: Step | null; notes: string[]; touched: string[]; film: Film; lines: string[] }
 
 const MERGE_MS = 1500;
@@ -56,7 +62,7 @@ export class Desk extends EventEmitter<Events> {
   /** Steps taken back, latest last, with who did that. */
   #undone: Array<{ id: number; by: Guest | null }> = [];
   #open: { key: string; by: Guest | null; id: number; before: Film; until: number } | null = null;
-  #news: Array<{ seq: number; text: string; by: Guest | null; id: number; kind: Entry['kind'] | 'undo' }> = [];
+  #news: Array<{ seq: number; text: string; by: Guest | null; id: number; kind: Entry['kind'] | 'undo' | 'notice'; to?: Guest }> = [];
   #seq = 0;
   /** What at least one agent has been told, so that nothing the person says gets lost. */
   #told = 0;
@@ -121,7 +127,8 @@ export class Desk extends EventEmitter<Events> {
 
   // Changing the film
 
-  edit(by: Guest | null, edits: unknown, { what, key, dry }: EditOptions = {}): Edited {
+  edit(by: Guest | null, edits: unknown, { what, key, dry, task }: EditOptions = {}): Edited {
+    if (task !== undefined) this.#task(task);
     const outcome = applyEdits(this.film, edits);
     const changes = differences(this.film, outcome.film);
     if (by) this.#allowed(changes);
@@ -143,6 +150,7 @@ export class Desk extends EventEmitter<Events> {
     const before = this.film;
     const step = this.#commit(by, what ?? title(lines), changes, outcome.touched, undefined, outcome.film);
     this.#open = key ? { key, by, id: step.id, before, until: Date.now() + MERGE_MS } : null;
+    if (task !== undefined && by) this.take(by, task, step.id);
     return { step, notes: outcome.notes, touched: outcome.touched, film: this.film, lines };
   }
 
@@ -281,10 +289,75 @@ export class Desk extends EventEmitter<Events> {
 
   say(by: Guest | null, text: string, about?: About): Say {
     const entry: Say = { ...this.#entry(by), kind: 'say', text, ...(about && Object.keys(about).length ? { about } : {}) };
-    const place = about ? [about.layers?.length ? about.layers.join(', ') : '', about.T === undefined ? '' : `at ${(about.T / 1000).toFixed(2)} s`, about.region ? `in the area ${about.region.map(Math.round).join(', ')} (x, y, width, height)` : ''].filter(Boolean).join(' ') : '';
+    const place = this.whereabouts(about);
     this.#add(entry, `${by?.name ?? EVERYONE_ELSE.person} wrote${place ? ` about ${place}` : ''}: ${text}`, by);
     return entry;
   }
+
+  /** Where a remark points to, in words. */
+  whereabouts(about: About | undefined): string {
+    if (!about) return '';
+    const s = (T: number) => `${(T / 1000).toFixed(2)} s (frame ${Math.round((T * this.film.fps) / 1000)})`;
+    return [
+      about.layers?.join(', ') ?? '',
+      about.T === undefined ? '' : about.until === undefined ? `at ${s(about.T)}` : `from ${s(about.T)} to ${s(about.until)}`,
+      about.region ? `in the area ${about.region.map(Math.round).join(', ')} (x, y, width, height)` : '',
+      about.path ? `along the line they drew: ${about.path}` : '',
+    ].filter(Boolean).join(' ');
+  }
+
+  /** The person points at something and says what they want there. It stays open until an agent has done it. */
+  request(text: string, about?: About): Say {
+    const entry: Say = { ...this.#entry(null), kind: 'say', text, ...(about && Object.keys(about).length ? { about } : {}), task: 'open' };
+    this.#add(entry, this.#asked(entry), null);
+    return entry;
+  }
+  #asked(entry: Say): string { const place = this.whereabouts(entry.about); return `REQUEST ${entry.id} of the person${place ? `, about ${place}` : ''}: ${entry.text}`; }
+  #task(id: number): Say {
+    const entry = this.log.find((e) => e.id === id);
+    if (entry?.kind !== 'say' || !entry.task) throw new EditError(`There is no request ${id}.${this.requests.length ? ` Open are ${this.requests.map((r) => r.id).join(', ')}` : ' None is open'}`);
+    return entry;
+  }
+  /** What the person still wants. */
+  get requests(): Say[] { return this.log.filter((e): e is Say => e.kind === 'say' && !!e.task && e.task !== 'done'); }
+
+  /** An agent takes on a request, or adds a step to it. */
+  take(by: Guest, id: number, step?: number) {
+    const entry = this.#task(id);
+    if (entry.task === 'doing' && entry.taken !== by.name && this.guests.some((g) => g.name === entry.taken) && step === undefined) throw new EditError(`${entry.taken} is already doing request ${id}`);
+    entry.task = 'doing';
+    entry.taken = by.name;
+    if (step !== undefined) entry.steps = [...(entry.steps ?? []), step];
+    this.#keep(entry);
+  }
+  /** A request is dealt with, or, when the person is not content, open again. */
+  finish(by: Guest | null, id: number, text?: string): Say | null {
+    const entry = this.#task(id);
+    entry.task = 'done';
+    if (by) entry.taken = by.name;
+    this.#keep(entry);
+    if (!text) return null;
+    const reply: Say = { ...this.#entry(by), kind: 'say', text, to: id };
+    this.#add(reply, by ? `${by.name} finished request ${id}: ${text}` : null, by);
+    if (by) this.emit('notice', `${by.name}: ${text}`);
+    return reply;
+  }
+  reopen(id: number, text?: string) {
+    const entry = this.#task(id);
+    entry.task = 'open';
+    this.#keep(entry);
+    if (text) this.#add({ ...this.#entry(null), kind: 'say', text, to: id }, null, null);
+    this.#tell(`${this.#asked(entry)}\n    The person is not content with it yet${text ? `: ${text}` : ''}`, null, id, 'say');
+  }
+  /** The person no longer wants it. */
+  withdraw(id: number) {
+    const entry = this.#task(id);
+    entry.task = 'done';
+    this.#keep(entry);
+    this.#tell(`The person took back request ${id}`, null, id, 'notice');
+  }
+  /** Something only one agent has to know. */
+  tell(guest: Guest, text: string) { this.#news.push({ seq: ++this.#seq, text, by: null, id: 0, kind: 'notice', to: guest }); this.emit('news'); }
 
   ask(by: Guest, text: string, options: string[]): Ask {
     const entry: Ask = { ...this.#entry(by), kind: 'ask', text, options };
@@ -328,19 +401,22 @@ export class Desk extends EventEmitter<Events> {
     const who = step.agent || step.who !== 'You' ? step.who : EVERYONE_ELSE.person;
     return `${who}, step ${step.id}: ${step.lines.slice(0, 6).join('; ')}`;
   }
-  #tell(text: string, by: Guest | null, id: number, kind: Entry['kind'] | 'undo') {
+  #tell(text: string, by: Guest | null, id: number, kind: Entry['kind'] | 'undo' | 'notice') {
     this.#news.push({ seq: ++this.#seq, text, by, id, kind });
     if (this.#news.length > 400) this.#news.splice(0, 100);
     this.emit('news');
   }
 
   /** What others did since this agent last heard. */
-  news(guest: Guest, { peek = false } = {}): string[] {
-    const fresh = this.#news.filter((n) => n.seq > guest.heard && n.by !== guest);
+  news(guest: Guest, { peek = false } = {}): string[] { return this.fresh(guest, { peek }).texts; }
+  /** The same, with the requests among it. */
+  fresh(guest: Guest, { peek = false } = {}): { texts: string[]; requests: Say[] } {
+    const fresh = this.#news.filter((n) => n.seq > guest.heard && n.by !== guest && (!n.to || n.to === guest));
     if (!peek) { guest.heard = this.#seq; this.#told = Math.max(this.#told, this.#seq); }
     const steps = fresh.filter((n) => n.kind === 'step');
     const skip = new Set(steps.slice(0, Math.max(0, steps.length - 8)));
-    return [...(skip.size ? [`${skip.size} earlier steps by others; see history`] : []), ...fresh.filter((n) => !skip.has(n)).map((n) => n.text)];
+    const requests = fresh.filter((n) => n.kind === 'say' && n.by === null).flatMap((n) => this.log.find((e): e is Say => e.id === n.id && e.kind === 'say' && !!e.task && e.task !== 'done') ?? []);
+    return { texts: [...(skip.size ? [`${skip.size} earlier steps by others; see history`] : []), ...fresh.filter((n) => !skip.has(n)).map((n) => n.text)], requests: [...new Set(requests)] };
   }
 
   /** Whether the person said something no agent has been told yet. */

@@ -98,7 +98,7 @@ test('an agent hears what the person asks for, and its proposal waits for them',
 
   const client = new Client({ name: 'claude-code', version: '1' });
   t.after(() => client.close());
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(root, 'src/cli.ts'), 'mcp'], env }));
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(root, 'src/cli.ts'), 'mcp', 'pages'], env }));
   const call = async (name: string, args = {}) => ((await client.callTool({ name, arguments: args })).content as Array<{ text?: string }>).map((c) => c.text ?? '[image]').join('\n');
   await shows('Claude Code');
   assert.match(await call('status'), /OPEN NOTES\n {2}#\d+ request from the human .*on #raf: x should start at [\d.]+ms instead of 0ms/);

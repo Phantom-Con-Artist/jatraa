@@ -47,7 +47,7 @@ const declarations = (text: string | undefined): Style => Object.fromEntries((te
 
 const NAMED: Record<string, string> = { red: '#ff0000', green: '#008000', blue: '#0000ff', yellow: '#ffff00', orange: '#ffa500', gray: '#808080', grey: '#808080', purple: '#800080', pink: '#ffc0cb', brown: '#a52a2a', navy: '#000080', teal: '#008080', gold: '#ffd700', silver: '#c0c0c0', maroon: '#800000', olive: '#808000', lime: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', tan: '#d2b48c', beige: '#f5f5dc', ivory: '#fffff0', coral: '#ff7f50', salmon: '#fa8072', crimson: '#dc143c', indigo: '#4b0082' };
 
-export function layersFromSvg(source: string, given: Record<string, unknown>, name: (type: string, properties: Record<string, unknown>) => string): Record<string, unknown> {
+export function layersFromSvg(source: string, given: Record<string, unknown>, name: (type: string, properties: Record<string, unknown>) => string, taken: { has(id: string): boolean } = new Set()): Record<string, unknown> {
   const svg = parseXml(source).children.find((e) => e.tag === 'svg');
   if (!svg) throw new EditError('This is not an SVG picture');
   const classes: Record<string, Style> = {};
@@ -65,7 +65,9 @@ export function layersFromSvg(source: string, given: Record<string, unknown>, na
   const by = typeof width === 'number' ? width / vw : typeof height === 'number' ? height / vh : number(svg, 'width', vw) / vw;
   const id = typeof wanted === 'string' ? wanted : name('art', {});
   const used = new Set<string>([id]);
-  const nameOf = (e: Element, kind: string) => { const own = (e.attributes.id ?? '').replace(/[^\w-]+/g, '_').replace(/^[^A-Za-z]+/, ''); const base = `${id}_${own || kind}`; let next = base; for (let n = 2; used.has(next); n++) next = `${base}${n}`; used.add(next); return next; };
+  const free = (name: string) => !used.has(name) && !taken.has(name);
+  /** Parts keep the names they have in the SVG, unless another layer has one already. */
+  const nameOf = (e: Element, kind: string) => { const own = (e.attributes.id ?? '').replace(/[^\w-]+/g, '_').replace(/^[^A-Za-z]+/, ''); const base = own && free(own) ? own : `${id}_${own || kind}`; let next = base; for (let n = 2; !free(next); n++) next = `${base}${n}`; used.add(next); return next; };
   let skipped = 0;
 
   const paint = (value: string | undefined, share: number, style: Style): unknown => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { parseColor, contrast } from '../src/film/color.ts';
 import { applyEdits } from '../src/film/edit.ts';
-import { happenings } from '../src/film/events.ts';
+import { arrivalOf, happenings } from '../src/film/events.ts';
 import { newFilm, walk, type Film, type Layer } from '../src/film/format.ts';
 import { Camera } from '../src/film/host/camera.ts';
 import { LocalServer } from '../src/film/host/server.ts';
@@ -82,7 +82,9 @@ test('a stagger spreads starts, and landing puts the arrival on the mark', () =>
   let { film: f } = applyEdits(film(...three), [{ stagger: ['p', 'q', 'r'], by: 80, T: 1000 }]);
   assert.deepEqual(f.layers.map((l) => l.at), [1000, 1080, 1160]);
   ({ film: f } = applyEdits(f, [{ mark: 'drop', at: 2500 }, { land: 'q', on: 'drop' }]));
-  assert.equal(happenings(f).find((h) => h.layer === 'q' && h.kind === 'lands')?.T, 2500);
+  assert.equal(arrivalOf(f, 'q'), 2500, 'what the eye takes for the arrival is on the marker');
+  const key = happenings(f).find((h) => h.layer === 'q' && h.kind === 'lands')!.T;
+  assert.ok(key > 2500 && key < 2600, `the last key comes a little later, when nothing is seen to move: ${key}`);
 });
 
 test('the outline tells what is there, and its layers can be sent back', () => {

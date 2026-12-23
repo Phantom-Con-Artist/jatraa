@@ -97,7 +97,7 @@ test('agents hear what others did, once, and what was said before they came', as
   const waiting = desk.wait(agent, 5000);
   desk.say(null, 'Bigger', { layers: ['title'], T: 500 });
   await waiting;
-  assert.deepEqual(desk.news(agent), ['The person wrote about title at 0.50 s: Bigger']);
+  assert.deepEqual(desk.news(agent), ['The person wrote about title at 0.50 s (frame 15): Bigger']);
   const asked = desk.ask(agent, 'Which one?', ['A', 'B']);
   desk.answer(asked.id, 'B');
   assert.deepEqual(desk.news(agent), ['The person answered “Which one?”: B']);

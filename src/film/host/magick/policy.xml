@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Added to ImageMagick's own rules when Jatraa runs it for an agent: only files, no other programs, addresses, scripts or screens. -->
+<policymap>
+  <policy domain="delegate" rights="none" pattern="*"/>
+  <policy domain="path" rights="none" pattern="@*"/>
+  <policy domain="coder" rights="none" pattern="{MSL,URL,HTTP,HTTPS,FTP,FILE,EPHEMERAL,SHOW,WIN,X,XC11,PRINT,SCREENSHOT,CLIPBOARD,FD}"/>
+</policymap>

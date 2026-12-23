@@ -1,6 +1,7 @@
 import { compile, type Env } from '../expr.ts';
 import { seenAt, type Seen } from './measure.ts';
 import type { Projector } from './projector.ts';
+import { frameOf } from '../scene.ts';
 
 /** Something that has to be true, such as "title.bottom < line.top - 20", at a moment or all through a stretch. */
 export interface Claimed { that: string; at?: number; from?: number; to?: number; /** How far off still counts. */ within?: number }
@@ -61,9 +62,9 @@ export async function expect(projector: Projector, list: Claimed[]): Promise<Out
     t: T / 1000, T: T / 1000, value: 0, i: 0, n: 1, w: 1,
     ref: (id, name) => {
       if (id === null) return scene.filmValue(name, T);
-      if (id === 'film') { const v = { left: -film.width / 2, right: film.width / 2, top: -film.height / 2, bottom: film.height / 2, w: film.width, h: film.height, width: film.width, height: film.height }[name]; if (v !== undefined) return v; }
+      if (id === 'film') { const value = frameOf(film)[name]; if (value !== undefined) return value; }
       const place = scene.places.get(id);
-      if (!place) throw new Error(`There is no layer "${id}"`);
+      if (!place) throw new Error(`There is no layer "${id}"${['frame', 'screen', 'canvas'].includes(id) ? '. The frame is called film: film.width, film.right' : ''}`);
       const now = seen(T).get(id);
       if (name === 'speed') { const [a, b] = [seen(T - frame).get(id), now]; return a && b ? (Math.hypot(b.x - a.x, b.y - a.y) / frame) * 1000 : 0; }
       if (name === 'there') return now && now.opacity > 0.01 ? 1 : 0;
@@ -88,6 +89,7 @@ export async function expect(projector: Projector, list: Claimed[]): Promise<Out
       let first: number | null = null;
       let last = 0;
       let count = 0;
+      const absent = new Map<number, string>();
       let worst: { T: number; by: number; say: string } | null = null;
       for (const T of times) for (const c of claims) {
         let [a, b, by] = [0, 0, 0];
@@ -95,16 +97,19 @@ export async function expect(projector: Projector, list: Claimed[]): Promise<Out
           a = Number(c.a(env(T)));
           b = Number(c.b(env(T)));
           by = c.sign === '==' ? Math.abs(a - b) - within : c.sign === '!=' ? (Math.abs(a - b) <= within ? 1 : -1) : c.sign.startsWith('<') ? a - b : b - a;
-        } catch (error) { if (!(error instanceof NotThere)) throw error; by = Infinity; }
+        } catch (error) { if (!(error instanceof NotThere)) throw error; absent.set(T, error.message); break; }
         const broken = c.sign === '<' || c.sign === '>' ? by >= 0 : by > (c.sign === '==' || c.sign === '!=' ? 0 : 1e-6);
         if (!broken) continue;
         first ??= T;
         last = T;
         count++;
-        if (!worst || by > worst.by) worst = { T, by, say: by === Infinity ? `a layer in it is not in the picture` : `${c.left} is ${show(a)} and ${c.right}${/^-?[\d.]+$/.test(c.right) ? '' : ` is ${show(b)}`}` };
+        if (!worst || by > worst.by) worst = { T, by, say: `${c.left} is ${show(a)} and ${c.right}${/^-?[\d.]+$/.test(c.right) ? '' : ` is ${show(b)}`}` };
       }
-      if (first === null) return { that, ok: true, say: times.length === 1 ? `true at ${Math.round(from)} ms` : `true from ${Math.round(times[0]!)} to ${Math.round(times.at(-1)!)} ms, on ${times.length} frames` };
-      return { that, ok: false, at: first, say: `${times.length === 1 ? `false at ${Math.round(first)} ms` : `false on ${count} of ${times.length} frames, first at ${Math.round(first)} ms, last at ${Math.round(last)} ms`}. ${times.length > 1 ? `Worst at ${Math.round(worst!.T)} ms: ` : ''}${worst!.say}` };
+      const [missing] = absent.values();
+      if (absent.size === times.length) return { that, ok: false, at: from, say: `${missing} is not in the picture ${times.length === 1 ? `at ${Math.round(from)} ms` : 'on any of these frames'}` };
+      const left = absent.size ? `. ${absent.size} frames without ${missing} do not count` : '';
+      if (first === null) return { that, ok: true, say: `${times.length === 1 ? `true at ${Math.round(from)} ms` : `true from ${Math.round(times[0]!)} to ${Math.round(times.at(-1)!)} ms, on ${times.length - absent.size} frames`}${left}` };
+      return { that, ok: false, at: first, say: `${times.length === 1 ? `false at ${Math.round(first)} ms` : `false on ${count} of ${times.length} frames, first at ${Math.round(first)} ms, last at ${Math.round(last)} ms`}${left}. ${times.length > 1 ? `Worst at ${Math.round(worst!.T)} ms: ` : ''}${worst!.say}` };
     } catch (error) { return { that, ok: false, say: `cannot be tried: ${(error as Error).message}` }; }
   });
 }

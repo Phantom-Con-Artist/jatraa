@@ -77,7 +77,7 @@ function readPlain(spec: Spec, value: unknown, film: Film, what: string): unknow
     case 'choice': if (!spec.options!.includes(value as string)) throw new EditError(`${what} must be one of ${spec.options!.filter(Boolean).join(', ')}, not ${short(value)}.${meant(String(value), spec.options!)}`); return value;
     case 'text': {
       if (typeof value !== 'string' && typeof value !== 'number') throw new EditError(`${what} must be text, not ${short(value)}`);
-      if (!spec.still) for (const [, source] of String(value).matchAll(/\{([^{}]+)\}/g)) checkRule(source!, what);
+      if (!spec.still) for (const [, source] of String(value).matchAll(/\{([^{}]+)\}/g)) checkRule(source!, what, film);
       return String(value);
     }
     case 'media': if (typeof value !== 'string' || (value && !film.media?.some((m) => m.id === value))) throw new EditError(`${what}: the film has no media "${String(value)}".${meant(String(value), (film.media ?? []).map((m) => m.id))} ${film.media?.length ? `It has ${film.media.map((m) => m.id).join(', ')}` : 'Add the file with the media tool first'}`); return value;
@@ -86,8 +86,12 @@ function readPlain(spec: Spec, value: unknown, film: Film, what: string): unknow
   }
 }
 
-function checkRule(source: string, what: string) {
-  try { compile(source); } catch (error) { throw new EditError(`${what}: ${(error as Error).message}`); }
+function checkRule(source: string, what: string, film: Film) {
+  let refs: string[];
+  try { ({ refs } = compile(source)); } catch (error) { throw new EditError(`${what}: ${(error as Error).message}`); }
+  const names = Object.keys(film.values ?? {});
+  const unknown = refs.find((r) => r.startsWith('$') && !names.includes(r.slice(1)))?.slice(1);
+  if (unknown) throw new EditError(`${what}: "${unknown}" is not known.${meant(unknown, [...names, 't', 'T', 'value', 'i', 'n'])} A rule can use t, T, value, i, n, a layer’s property such as title.x, and ${names.length ? `the film values ${names.join(', ')}` : 'film values, but the film has none yet'}`);
 }
 
 const looksLikeKeys = (value: unknown): value is unknown[][] => Array.isArray(value) && value.length > 0 && value.every((k) => (Array.isArray(k) && k.length >= 2 && k.length <= 3 && (typeof k[0] === 'number' || typeof k[0] === 'string')) || (typeof k === 'object' && k !== null && 't' in k && 'v' in k));
@@ -117,7 +121,7 @@ export function readValue(spec: Spec, value: unknown, film: Film, what: string):
     if (odd) throw new EditError(`${what}: a moving value has keys, expr and value, not "${odd}"`);
     if (spec.still) throw new EditError(`${what} cannot change over time`);
     if (expr !== undefined && typeof expr !== 'string') throw new EditError(`${what}: expr must be text`);
-    if (expr) checkRule(expr as string, what);
+    if (expr) checkRule(expr as string, what, film);
     return { ...(keys === undefined ? {} : { keys: readKeys(spec, keys, film, what) }), ...(expr ? { expr } : {}), ...(base === undefined ? {} : { value: readPlain(spec, base, film, what) }) };
   }
   return readPlain(spec, value, film, what);
@@ -145,7 +149,7 @@ export function readUnits(list: unknown, layer: { id: string; type: string }, fi
       for (const [name, value] of Object.entries(unit[side])) {
         if (!DELTA.includes(name)) throw new EditError(`${what}.${side} has no "${name}".${meant(name, DELTA)} It has ${DELTA.join(', ')}`);
         if (name === 'color') { if (!parseColor(lookUp(film.values, value))) throw new EditError(`${what}.${side}.color: ${short(value)} is not a colour`); }
-        else if (typeof value === 'string') checkRule(value, `${what}.${side}.${name}`);
+        else if (typeof value === 'string') checkRule(value, `${what}.${side}.${name}`, film);
         else if (typeof value !== 'number' || !Number.isFinite(value)) throw new EditError(`${what}.${side}.${name} must be a number or an expression, not ${short(value)}`);
       }
     }
@@ -222,7 +226,7 @@ export function readProperty(layer: { id: string; type: LayerType }, name: strin
 /** Keys for values whose kind only shows from what they hold. */
 export function looseKeys(value: unknown, film: Film, what: string): unknown {
   const list = looksLikeKeys(value) ? value : (value as { keys?: unknown }).keys;
-  if (list === undefined) { const { expr } = value as { expr?: string }; if (expr) checkRule(expr, what); return value; }
+  if (list === undefined) { const { expr } = value as { expr?: string }; if (expr) checkRule(expr, what, film); return value; }
   const sample = (list as unknown[][])[0]!;
   const first = Array.isArray(sample) ? sample[1] : (sample as unknown as Key).v;
   const kind = typeof first === 'number' ? 'number' : parseColor(first) ? 'color' : 'text';

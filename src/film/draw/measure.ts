@@ -20,6 +20,8 @@ export interface Seen {
   text?: string;
   /** For text: the share of glyphs that have arrived, and the drawn size of its letters. */
   shown?: number; size?: number;
+  /** For groups without a size: the box is that of what is inside. */
+  loose?: boolean;
   /** Corners of each part that is on its way. */
   parts?: Array<{ box: Box; opacity: number }>;
 }
@@ -47,8 +49,17 @@ export function seenAt(projector: Projector, T: number, { parts = false } = {}):
           if (parts) seen.parts = node.parts.map((p) => ({ box: cover(p.matrix ? multiply(matrix, p.matrix) : matrix, node.geometry[`${p.kind}s`]![p.index]!.box, EVERYWHERE), opacity: p.opacity }));
         }
       }
-      list.push(seen);
-      if (node.children) visit(node.children, node.picture ? matrix : outer, all, [...path, node.id]);
+      const at = list.push(seen);
+      if (!node.children) continue;
+      visit(node.children, node.picture ? matrix : outer, all, [...path, node.id]);
+      if (box.right > box.left) continue;
+      seen.loose = true;
+      const kids = list.slice(at).filter((s) => s.opacity > 0.01 && s.box.right > s.box.left);
+      if (!kids.length) continue;
+      const around = (name: 'box' | 'ink'): Box => ({ left: Math.min(...kids.map((s) => s[name].left)), top: Math.min(...kids.map((s) => s[name].top)), right: Math.max(...kids.map((s) => s[name].right)), bottom: Math.max(...kids.map((s) => s[name].bottom)) });
+      [seen.box, seen.ink] = [around('box'), around('ink')];
+      const b = seen.box;
+      seen.corners = [[b.left, b.top], [b.right, b.top], [b.right, b.bottom], [b.left, b.bottom]];
     }
   };
   visit(projector.scene!.frame({ T, F: T }), IDENTITY, 1, []);
@@ -74,7 +85,7 @@ export function trackOf(projector: Projector, ids: string[], times: number[]): T
     let track = tracks.get(key);
     if (!track) tracks.set(key, (track = { id: s.id, copy: s.copy, at: [], x: [], y: [], scale: [], rotation: [], opacity: [], width: [], height: [] }));
     track.at.push(T); track.x.push(s.x); track.y.push(s.y); track.scale.push(s.scale); track.rotation.push(s.rotation); track.opacity.push(s.opacity);
-    track.width.push(s.box.right - s.box.left); track.height.push(s.box.bottom - s.box.top);
+    track.width.push(s.loose ? 0 : s.box.right - s.box.left); track.height.push(s.loose ? 0 : s.box.bottom - s.box.top);
   }
   return [...tracks.values()];
 }

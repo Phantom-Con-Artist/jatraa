@@ -11,9 +11,10 @@ import { toUs } from './timeline.ts';
 const USAGE = `jatraa app [page]
 jatraa describe <page> [--from ms] [--to ms] [--json]
 jatraa sheet <page> [--from ms] [--to ms] [--at ms,ms,...] [--selector css] [--trail] [--out file.png]
-jatraa mcp
+jatraa mcp [pages]
 
-app opens the window that you share with your agents, and mcp is what agents connect to.
+app opens the window that you share with your agents, and mcp is what agents connect to:
+to make films, or with "pages" to inspect the animation of web pages.
 <page> is a web address or an HTML file. describe and sheet also take:
   --click <selector>@<ms>   click during the recording
   --fps <n>  --width <px>  --height <px>`;
@@ -50,7 +51,7 @@ const downloading = (fraction: number) => {
 };
 
 if (command === 'mcp') {
-  await (await import('./mcp.ts')).serve();
+  await (await import('./mcp.ts')).serve(target === 'pages' ? 'pages' : 'film');
 } else if (command === 'app' && !values.help) {
   await (await import('./app/launch.ts')).launch(target && pageAddress(target));
 } else if ((command === 'describe' || command === 'sheet') && target && !values.help) {

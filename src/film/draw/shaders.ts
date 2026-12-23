@@ -304,6 +304,10 @@ ${Object.entries(values).map(([name, type]) => `uniform ${type} ${name};`).join(
 mat2 turn(float a) { float c = cos(a), s = sin(a); return mat2(c, s, -s, c); }
 vec3 mixColor(vec3 a, vec3 b, float t) { return max(fromLab(mix(toLab(a), toLab(b), t)), 0.0); }
 float edge(float d) { return clamp(0.5 - d * uScale, 0.0, 1.0); }
+float rand(vec2 p) { return rand(vec3(p, 0.0)); }
+float noise(vec2 p) { return noise(vec3(p, 0.0)); }
+float fbm(vec2 p) { return fbm(vec3(p, 0.0), 4); }
+float fbm(vec3 p) { return fbm(p, 4); }
 #line 1
 ${code}
 void main() {

@@ -2,12 +2,15 @@ import { z } from 'zod';
 import { pageAddress } from './address.ts';
 import { describeAction, type Action } from './capture.ts';
 import { describe } from './describe.ts';
+import type { Content, Room, ToolResult } from './link.ts';
 import type { Agent, Looking, Session } from './session.ts';
 import { MAX_FRAMES } from './sheet.ts';
 import { formatMs, toUs } from './timeline.ts';
 
-export type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
-export interface ToolResult { content: Content[]; isError?: boolean }
+/** Lets agents work on the page of a session. */
+export const pagesRoom = (session: Session): Room => ({
+  enter({ name }) { const agent = session.join(name); return { call: (tool, input, signal) => callTool(session, agent, tool, input, signal), leave: () => session.leave(agent) }; },
+});
 
 export const INSTRUCTIONS = `Jatraa shows you animation as text and still images, on a clock you control.
 Time only moves when you ask, and is in milliseconds; fractions down to 0.001 (one microsecond) work.

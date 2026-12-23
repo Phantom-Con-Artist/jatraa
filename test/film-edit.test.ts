@@ -85,8 +85,10 @@ test('layers keep their place when they go into a group', () => {
 test('an SVG arrives as named parts that can move', () => {
   const svg = '<svg viewBox="0 0 200 100"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs><g id="face" transform="translate(100 50)"><circle r="40" fill="url(#g)"/><ellipse id="left-eye" cx="-15" cy="-5" rx="6" ry="9"/><path id="mouth" d="M-15 15q15 12 30 0" fill="none" stroke="#000" stroke-width="3"/></g></svg>';
   const { film } = applyEdits(newFilm('t'), [{ add: { id: 'man', type: 'image', svg, split: true, width: 400 } }]);
-  const face = layer(film, 'man_face');
-  assert.deepEqual(face.layers!.map((l) => l.id), ['man_circle', 'man_left-eye', 'man_mouth']);
+  const face = layer(film, 'face');
+  assert.deepEqual(face.layers!.map((l) => l.id), ['man_circle', 'left-eye', 'mouth']);
+  const twice = applyEdits(film, [{ add: { id: 'other', type: 'image', svg, split: true, width: 400 } }]).film;
+  assert.deepEqual(layer(twice, 'other_face').layers!.map((l) => l.id), ['other_circle', 'other_left-eye', 'other_mouth']);
   assert.deepEqual([face.layers![1]!.x, face.layers![1]!.y, face.layers![2]!.strokeWidth], [-30, -10, 6]);
   assert.equal((face.layers![0]!.fill as { gradient: string }).gradient, 'linear');
 });

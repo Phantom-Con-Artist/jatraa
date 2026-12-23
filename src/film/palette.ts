@@ -115,8 +115,10 @@ export function assignRoles(colors: string[], ground: 'dark' | 'light' = 'dark')
   const bg = ground === 'dark' ? (deep.v[0] < 0.32 ? deep.c : formatColor(fromLch(0.17, Math.min(deep.v[1], 0.04), deep.v[2]))) : deep.v[0] > 0.88 ? deep.c : formatColor(fromLch(0.95, Math.min(deep.v[1], 0.03), deep.v[2]));
   const rest = known.filter((k) => k !== deep).sort((a, b) => b.v[1] - a.v[1]);
   const accents = rest.filter((k) => k !== far || rest.length < 3);
-  const next = (i: number) => (accents[i] ?? accents[0] ?? far).c;
-  const text = readable(Math.abs(far.v[0] - lch(bg)[0]) > 0.5 ? far.c : ground === 'dark' ? '#f4f2ee' : '#17161a', bg, 7);
+  // Fewer colours than roles: the same hue, lighter or darker.
+  const next = (i: number) => { if (accents[i]) return accents[i]!.c; const [L, C, h] = (accents[0] ?? far).v; return formatColor(fromLch(ground === 'dark' ? (L > 0.72 ? L - 0.16 * i : L + 0.12 * i) : L < 0.5 ? L + 0.12 * i : L - 0.12 * i, C * 0.7, h)); };
+  // Words are read best in a calm colour, so a strong one only lends them its hue.
+  const text = readable(formatColor(far.v[1] < 0.05 && Math.abs(far.v[0] - lch(bg)[0]) > 0.5 ? parseColor(far.c)! : fromLch(ground === 'dark' ? 0.955 : 0.21, Math.min(far.v[1], 0.018), far.v[2])), bg, 7);
   const roles: Record<string, string> = { bg, surface: formatColor(fromLch(lch(bg)[0] + (ground === 'dark' ? 0.07 : -0.05), lch(bg)[1] * 1.2, lch(bg)[2])), text, soft: readable(formatColor(fromLch(ground === 'dark' ? 0.72 : 0.5, 0.02, lch(bg)[2])), bg, 4.5), accent: readable(next(0), bg, 3), second: readable(next(1), bg, 3), third: readable(next(2), bg, 3) };
   roles.onAccent = readable(ground === 'dark' ? bg : text, roles.accent!, 4.5);
   return { roles, notes: judge(roles) };

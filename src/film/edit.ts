@@ -1,8 +1,9 @@
 import { checkId, closest, EditError, looseKeys, nameFor, readEffect, readKeys, readLayer, readParams, readProperty, readTime, readUnits, readValue } from './check-value.ts';
 import { bezierOf } from './ease.ts';
-import { happenings } from './events.ts';
+import { arrivalOf } from './events.ts';
 import { rand } from './expr.ts';
 import { COPIES, EFFECTS, isAnimated, specsOf, walk, type Animated, type Effect, type Film, type Key, type Layer, type Marker, type Spec } from './format.ts';
+import { LOOKS } from './library/looks.ts';
 import { MOVES, type Making } from './library/moves.ts';
 import { invert, multiply, place, project } from './matrix.ts';
 import { Scene } from './scene.ts';
@@ -13,7 +14,7 @@ export { EditError } from './check-value.ts';
 export type Edit = Record<string, unknown>;
 export interface Outcome { film: Film; /** What to know besides that it worked. */ notes: string[]; /** Layers touched, for whoever is watching. */ touched: string[] }
 
-const VERBS = ['add', 'set', 'key', 'unkey', 'move', 'remove', 'order', 'shift', 'stagger', 'land', 'retime', 'copy', 'rename', 'group', 'ungroup', 'split', 'draw', 'undraw', 'film', 'mark', 'unmark'] as const;
+const VERBS = ['add', 'set', 'key', 'unkey', 'move', 'remove', 'order', 'shift', 'stagger', 'land', 'retime', 'copy', 'rename', 'group', 'ungroup', 'split', 'draw', 'undraw', 'film', 'mark', 'unmark', 'look'] as const;
 
 /** A copy of the film in which only what is touched is new, so that everything else stays recognisably the same. */
 class Draft {
@@ -176,7 +177,9 @@ function setProperties(draft: Draft, id: string, properties: Record<string, unkn
       continue;
     }
     const before = layer[name];
-    const next = value === null ? undefined : readProperty(layer, name, value, draft.film);
+    let next = value === null ? undefined : readProperty(layer, name, value, draft.film);
+    // A rule that speaks of "value" stands on top of what was there.
+    if (before !== undefined && isAnimated(next) && next.expr && !next.keys && next.value === undefined && /\bvalue\b/.test(next.expr)) next = { ...(isAnimated(before) ? { ...(before.keys ? { keys: before.keys } : {}), ...(before.value === undefined ? {} : { value: before.value }) } : { value: before }), expr: next.expr };
     if (isAnimated(before) && before.keys && before.keys.length > 1 && !(isAnimated(next) && next.keys)) draft.notes.push(`${id}.${name} had ${before.keys.length} keys and now ${isAnimated(next) ? 'follows a rule' : 'stays the same all the time'}`);
     const l = draft.layer(id);
     if (next === undefined) delete l[name]; else l[name] = next;
@@ -193,7 +196,9 @@ function insert(draft: Draft, layers: Layer[], edit: Edit) {
   } else {
     const parent = edit.in === undefined || edit.in === null || edit.in === 'film' ? null : draft.find(edit.in, 'group');
     const siblings = draft.list(parent);
-    const at = typeof edit.index === 'number' ? Math.max(0, Math.min(siblings.length, edit.index)) : siblings.length;
+    let at = typeof edit.index === 'number' ? Math.max(0, Math.min(siblings.length, edit.index)) : siblings.length;
+    // What finishes the whole picture stays on top of whatever comes later.
+    if (edit.index === undefined && layers.some((l) => l.type !== 'adjust')) while (at > 0 && siblings[at - 1]!.type === 'adjust' && !siblings[at - 1]!.at && siblings[at - 1]!.length === undefined) at--;
     siblings.splice(at, 0, ...layers);
   }
   draft.index();
@@ -277,7 +282,7 @@ const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void
     const raw = Array.isArray(edit.add) ? edit.add : [edit.add];
     const layers = raw.flatMap((one) => {
       const { split, ...rest } = (one ?? {}) as Record<string, unknown>;
-      if (rest.type === 'image' && split && typeof rest.svg === 'string') return [readLayer(layersFromSvg(rest.svg, rest, (type, p) => nameFor(type, p, draft.ids)), draft.film, draft.ids)];
+      if (rest.type === 'image' && split && typeof rest.svg === 'string') return [readLayer(layersFromSvg(rest.svg, rest, (type, p) => nameFor(type, p, draft.ids), draft.ids), draft.film, draft.ids)];
       return [readLayer(rest, draft.film, draft.ids)];
     });
     insert(draft, layers, edit);
@@ -392,9 +397,8 @@ const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void
     const T = readTime(draft.film, edit.on, 'on') - (edit.early === undefined ? 0 : readTime(draft.film, edit.early, 'early'));
     for (const id of list(edit.land, 'land').map((name) => draft.find(name))) {
       const layer = draft.peek(id);
-      const own = new Set([...walk([layer])].map(({ layer: l }) => l.id));
-      const arrives = layer.type === 'sound' ? (typeof layer.lands === 'number' && layer.lands >= 0 ? layer.lands : draft.startOf(id)) : happenings(draft.film).find((h) => own.has(h.layer) && (h.kind === 'lands' || h.kind === 'parts done'))?.T;
-      if (arrives === undefined) throw new EditError(`Nothing in ${id} arrives anywhere, so it cannot land. Give it keys first, or use shift`);
+      const arrives = layer.type === 'sound' ? (typeof layer.lands === 'number' && layer.lands >= 0 ? layer.lands : draft.startOf(id)) : arrivalOf(draft.film, id);
+      if (arrives === null) throw new EditError(`Nothing in ${id} arrives anywhere, so it cannot land. Give it keys first, or use shift`);
       if (layer.type === 'sound' && typeof layer.lands === 'number' && layer.lands >= 0) { const parent = draft.parentOf(id); draft.layer(id).lands = tidy(T - (parent ? draft.startOf(parent) : 0)); continue; }
       const at = tidy((layer.at ?? 0) + T - arrives);
       if (at) draft.layer(id).at = at; else delete (draft.layer(id) as Partial<Layer>).at;
@@ -634,6 +638,21 @@ const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void
     if (edit.kind !== undefined) { if (!['scene', 'beat', 'cue', 'hold'].includes(edit.kind as string)) throw new EditError('A marker’s kind is scene, beat, cue or hold'); marker.kind = edit.kind as Marker['kind']; }
     if (edit.length !== undefined) marker.length = readTime(draft.film, edit.length, 'length');
     draft.film.markers = [...(draft.film.markers ?? []).filter((m) => m.name !== marker.name), marker].sort((a, b) => a.at - b.at);
+  },
+
+  /** A colour grading from the library, on an adjust layer over everything. */
+  look(draft, edit) {
+    only(edit, 'look', ['amount', 'as', 'in']);
+    const id = String(edit.as ?? 'look');
+    if (edit.look === null) { ACTIONS.remove(draft, { remove: id }); return; }
+    const look = LOOKS[edit.look as string];
+    if (!look) { const near = closest(String(edit.look), Object.keys(LOOKS)); throw new EditError(`There is no look "${String(edit.look)}".${near ? ` Did you mean "${near}"?` : ''} There are ${Object.keys(LOOKS).join(', ')}`); }
+    if (edit.amount !== undefined && !(Number(edit.amount) >= 0 && Number(edit.amount) <= 1)) throw new EditError('amount is from 0 to 1');
+    if (draft.ids.has(id) && draft.peek(id).type !== 'adjust') throw new EditError(`${id} is a ${draft.peek(id).type} layer. Give the look another name with "as"`);
+    if (!draft.ids.has(id)) insert(draft, [readLayer({ id, type: 'adjust' }, draft.film, draft.ids)], { in: edit.in });
+    const amount = Number(edit.amount ?? look.amount ?? 1);
+    setProperties(draft, id, { effects: structuredClone(look.effects), opacity: amount === 1 ? null : amount, note: String(edit.look) });
+    draft.notes.push(`${id} is an adjust layer over everything with ${look.effects.map((e) => e.type).join(', ')}. Its opacity, ${amount}, is how much of the look shows`);
   },
 
   unmark(draft, edit) {
