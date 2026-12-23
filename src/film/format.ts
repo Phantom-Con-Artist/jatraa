@@ -63,11 +63,13 @@ export interface Layer {
 
 export interface Media {
   id: string;
-  kind: 'image' | 'video' | 'sound' | 'font';
+  kind: 'image' | 'video' | 'sound' | 'font' | 'lut';
   /** Within the film's folder. */
   file: string;
   name?: string;
   width?: number; height?: number; length?: number; fps?: number;
+  /** For videos: whether they have sound, and whether parts are see-through. */
+  sound?: boolean; alpha?: boolean;
   /** For fonts: the family name to use. */
   family?: string;
   weight?: string;

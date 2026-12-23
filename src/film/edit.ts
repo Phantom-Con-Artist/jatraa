@@ -10,7 +10,7 @@ export { EditError } from './check-value.ts';
 export type Edit = Record<string, unknown>;
 export interface Outcome { film: Film; /** What to know besides that it worked. */ notes: string[]; /** Layers touched, for whoever is watching. */ touched: string[] }
 
-const VERBS = ['add', 'set', 'key', 'unkey', 'remove', 'order', 'shift', 'retime', 'copy', 'rename', 'group', 'ungroup', 'split', 'film', 'mark', 'unmark'] as const;
+const VERBS = ['add', 'set', 'key', 'unkey', 'remove', 'order', 'shift', 'retime', 'copy', 'rename', 'group', 'ungroup', 'split', 'draw', 'undraw', 'film', 'mark', 'unmark'] as const;
 
 /** A copy of the film in which only what is touched is new, so that everything else stays recognisably the same. */
 class Draft {
@@ -262,6 +262,12 @@ function splitEase([x1, y1, x2, y2]: [number, number, number, number], p: number
   return [make([0, 0], a, d, m), make(m, e, c, [1, 1])];
 }
 
+interface Cel { at: number; svg?: string; use?: number }
+/** Drawings that each hold their own picture, instead of pointing at an earlier one. */
+const openCels = (cels: unknown): Array<{ at: number; svg: string }> => ((cels ?? []) as Cel[]).map((c, _, all) => ({ at: c.at, svg: (c.svg ?? all[c.use!]?.svg)! }));
+/** The same picture is kept once. */
+const closeCels = (cels: Cel[]): Cel[] => { const first = new Map<string, number>(); return cels.map(({ at, svg }, i) => { const known = first.get(svg!); if (known !== undefined) return { at, use: known }; first.set(svg!, i); return { at, svg }; }); };
+
 const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void> = {
   add(draft, edit) {
     only(edit, 'add', ['in', 'before', 'after', 'index']);
@@ -462,6 +468,7 @@ const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void
       if (layer.type !== 'group') throw new EditError(`${id} moves its parts by units; group it first, then split the group`);
       if (layer.clock !== undefined) throw new EditError(`${id} bends time with its clock, so it cannot be split`);
       second.clock = { keys: [{ t: 0, v: at }, { t: tidy(whole - at), v: whole, ease: 'linear' }] };
+      draft.ids.add(name);
       const rename = (l: Layer): Layer => { const n = nextName(l.id, draft.ids); draft.ids.add(n); return { ...l, id: n, ...(l.layers ? { layers: l.layers.map(rename) } : {}) }; };
       second.layers = second.layers!.map(rename);
       insert(draft, [second], { after: id });
@@ -482,6 +489,38 @@ const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void
     for (const [k, v] of Object.entries(halves[0]!)) first[k] = v;
     first.length = tidy(at);
     draft.touched.add(name);
+  },
+
+  draw(draft, edit) {
+    only(edit, 'draw', ['at', 'T', 'svg', 'use']);
+    const name = edit.draw;
+    if (typeof name === 'string' && !draft.ids.has(name) && typeof edit.svg === 'string') {
+      insert(draft, [readLayer({ id: name, type: 'cels', cels: [] }, draft.film, draft.ids)], {});
+      draft.notes.push(`${name} is a new cels layer, 1000 by 1000 px in the middle of the frame. Set its width, height, x and y as you like`);
+    }
+    const id = draft.find(name);
+    const layer = draft.layer(id);
+    if (layer.type !== 'cels') throw new EditError(`${id} is a ${layer.type} layer; only a cels layer holds drawings`);
+    const at = tidy(edit.T !== undefined ? readTime(draft.film, edit.T, 'T') - draft.startOf(id) : readTime(draft.film, edit.at ?? 0, 'at'));
+    const cels = openCels(layer.cels);
+    let svg = edit.svg;
+    if (edit.use !== undefined) {
+      const from = readTime(draft.film, edit.use, 'use');
+      const same = cels.find((c) => Math.abs(c.at - from) < 0.5);
+      if (!same) throw new EditError(`${id} has no drawing at ${from} ms to show again${cels.length ? `. It has drawings at ${cels.map((c) => c.at).join(', ')}` : ''}`);
+      svg = same.svg;
+    }
+    layer.cels = closeCels(readProperty(layer, 'cels', [...cels.filter((c) => Math.abs(c.at - at) >= 0.5), { at, svg }], draft.film) as Cel[]);
+  },
+
+  undraw(draft, edit) {
+    only(edit, 'undraw', ['at', 'from', 'to']);
+    const layer = draft.layer(draft.find(edit.undraw));
+    const cels = openCels(layer.cels);
+    const [from, to] = edit.at !== undefined ? [readTime(draft.film, edit.at, 'at'), readTime(draft.film, edit.at, 'at')] : [edit.from === undefined ? -Infinity : readTime(draft.film, edit.from, 'from'), edit.to === undefined ? Infinity : readTime(draft.film, edit.to, 'to')];
+    const left = cels.filter((c) => c.at < from - 0.5 || c.at > to + 0.5);
+    if (left.length === cels.length) throw new EditError(`${layer.id} has no drawing there. It has drawings at ${cels.map((c) => c.at).join(', ') || 'no time at all'}`);
+    layer.cels = closeCels(left);
   },
 
   film(draft, edit) {

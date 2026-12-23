@@ -1,5 +1,18 @@
+import { check } from '../draw/check.ts';
+import { compared, drawn, look, type LookParams } from '../draw/look.ts';
+import { seenAt, trackOf } from '../draw/measure.ts';
 import { Projector } from '../draw/projector.ts';
+import { valuesAt } from '../values.ts';
 import type { Film } from '../format.ts';
+
+async function dataUrl(canvas: OffscreenCanvas): Promise<string> {
+  const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/webp', quality: 0.9 })).arrayBuffer());
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return btoa(text);
+}
+/** Sizes are right once fonts and pictures are here. */
+async function ready(T: number) { projector.gl.release(await projector.exact({ T, scale: 0.05, samples: 1 })); }
 
 /** The hidden page that films for agents and for files. It asks its host for work, one piece at a time. */
 export interface Work { id: number; what: string; params: any }
@@ -9,20 +22,24 @@ const base = location.href.replace(/camera\.html.*$/, '');
 const projector = new Projector(new OffscreenCanvas(16, 16));
 projector.assets.base = base;
 
-/** A drawn moment as a canvas, for labels and for image files. */
-async function shot({ T, width, samples, most, only, bare }: { T: number; width: number; samples?: number; most?: number; only?: string[]; bare?: boolean }): Promise<OffscreenCanvas> {
-  const { film } = projector.scene!;
-  const picture = await projector.exact({ T, scale: width / film.width, samples, most, only: only ? new Set(only) : null, bare });
-  const bytes = projector.read(picture, { alpha: !!bare });
-  const canvas = new OffscreenCanvas(picture.width, picture.height);
-  canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(bytes.buffer as ArrayBuffer), picture.width, picture.height), 0, 0);
-  projector.gl.release(picture);
-  return canvas;
-}
-
 const works: Record<string, (params: any) => Promise<Answer>> = {
   async load({ film }: { film: Film }) { projector.load(film); return { ok: true }; },
-  async image(params) { return (await shot(params)).convertToBlob({ type: params.type ?? 'image/png', quality: params.quality ?? 0.92 }); },
+  async image({ T, width, type = 'image/png', quality = 0.92, ...rest }) { return (await drawn(projector, T, width, rest)).convertToBlob({ type, quality }); },
+  async look(params: LookParams) { return (await look(projector, params)).convertToBlob({ type: params.type ?? 'image/webp', quality: 0.9 }); },
+  /** The same moment before and after an edit. */
+  async compare({ before, T, width = 516 }: { before: Film; T: number; width?: number }) {
+    const { film } = projector.scene!;
+    const now = await drawn(projector, T, width, { samples: 1 });
+    projector.load(before);
+    const old = await drawn(projector, T, width, { samples: 1 });
+    projector.load(film);
+    const { canvas, share } = compared(old, now, ['before', `after, ${(T / 1000).toFixed(3)} s`]);
+    return { share, picture: await dataUrl(canvas) };
+  },
+  async seen({ T, parts }: { T: number; parts?: boolean }) { await ready(T); return seenAt(projector, T, { parts }); },
+  async tracks({ layers, times }: { layers: string[]; times: number[] }) { await ready(times[0] ?? 0); return trackOf(projector, layers, times); },
+  async check(params) { return check(projector, params); },
+  async values({ T, layers }: { T: number; layers: string[] }) { return valuesAt(projector.scene!, T, layers); },
   /** One frame as raw bytes for the encoder. */
   async frame({ T, scale, samples, most, pixels, bare = pixels.startsWith('rgba') }: { T: number; scale: number; samples?: number; most?: number; pixels: 'yuv420p' | 'yuv420p10le' | 'rgba' | 'rgba64le'; bare?: boolean }) {
     const alpha = pixels.startsWith('rgba');
