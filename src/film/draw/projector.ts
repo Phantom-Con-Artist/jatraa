@@ -1,0 +1,707 @@
+import { toOklab, type Rgba } from '../color.ts';
+import { EFFECTS, type Film, type Layer } from '../format.ts';
+import { readGrade, MAX_CURVE } from '../grade.ts';
+import { IDENTITY, invertPlane, multiply, plane, project, scaleAt, type Mat4 } from '../matrix.ts';
+import { ellipsePath, pathBounds, polygonPath, rectPath, trimPath, wobblePath, type Path } from '../path.ts';
+import { boxOf, Scene, shapeGeometry, type Box, type Drawn, type DrawnEffect, type Geometry, type Measure, type Moment, type Props, type Sounds } from '../scene.ts';
+import type { Gradient, Paint } from '../track.ts';
+import { Assets, svgSize, type Loaded } from './assets.ts';
+import { Gl, type Surface, type Uniform } from './gl.ts';
+import { fontOf, measureText, pathMask, textKey, textMask, type Drawing, type Mask, type Parts, type TextGeometry } from './raster.ts';
+import { ADD, BELL, BOX, COMPOSITE, EFFECT_CODE, GROW, HALF, INSTANCE, LAYOUT, LEAF, LEAF_VERTEX, MAX_STOPS, OUTPUT, shaderLayer, VIDEO } from './shaders.ts';
+
+/** A picture being drawn, and where its corner lies in the frame. */
+interface Target { surface: Surface; x: number; y: number }
+type Area = [x: number, y: number, width: number, height: number];
+export interface RenderOptions {
+  /** The moment in milliseconds. */
+  T: number;
+  /** Picture pixels for each film pixel. */
+  scale: number;
+  /** Moments looked at while the shutter is open. Left out, it depends on how fast things move. */
+  samples?: number;
+  /** The most moments when it depends on speed. */
+  most?: number;
+  /** Only these layers, with everything inside them. */
+  only?: ReadonlySet<string> | null;
+  /** Leaves the film's background out. */
+  bare?: boolean;
+}
+
+const MODES = ['normal', 'add', 'screen', 'multiply', 'overlay', 'soft-light', 'hard-light', 'lighten', 'darken', 'difference', 'color', 'luminosity'];
+const MATTES = ['', 'alpha', 'luma', 'alpha-inverted', 'luma-inverted'];
+const REDRAWS = new Set(['text', 'weight', 'stretch', 'tracking', 'leading', 'width', 'height', 'radius', 'points', 'inner', 'path', 'strokeWidth', 'dash', 'gap', 'dashOffset', 'trimStart', 'trimEnd', 'trimOffset', 'wobble', 'value']);
+const step = (x: number) => 2 ** (Math.ceil(Math.log2(Math.max(1e-3, x)) * 2 - 1e-6) / 2);
+
+/** Text needs its fonts, so sizes come from here rather than from the scene. */
+export class Projector {
+  readonly gl: Gl;
+  readonly assets: Assets;
+  /** What went wrong while drawing, by layer. */
+  readonly problems = new Map<string, string>();
+  scene: Scene | null = null;
+  #vertices: WebGLVertexArrayObject;
+  #buffer: WebGLBuffer;
+  #fonts = new Map<string, Promise<unknown> | true>();
+  #waitingFonts = new Set<Promise<unknown>>();
+  #out: Surface | null = null;
+  #moment: Moment = { T: 0, F: 0 };
+  /** Which earlier frame of a clip to show while the right one is on its way. */
+  #lastFrame = new Map<string, Loaded>();
+
+  constructor(canvas: HTMLCanvasElement | OffscreenCanvas) {
+    this.gl = new Gl(canvas);
+    this.assets = new Assets(this.gl);
+    const { gl } = this.gl;
+    this.#vertices = gl.createVertexArray()!;
+    this.#buffer = gl.createBuffer()!;
+    gl.bindVertexArray(this.#vertices);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#buffer);
+    let offset = 0;
+    for (const [location, size] of LAYOUT) {
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location, size, gl.FLOAT, false, INSTANCE * 4, offset * 4);
+      gl.vertexAttribDivisor(location, 1);
+      offset += size;
+    }
+    gl.bindVertexArray(null);
+  }
+
+  load(film: Film, sounds?: Sounds): Scene {
+    this.assets.forgive();
+    this.problems.clear();
+    this.scene = new Scene(film, this.measure, sounds);
+    return this.scene;
+  }
+
+  /** Waits until everything the last drawing was missing has arrived. */
+  async settle() { while (this.assets.pending || this.#waitingFonts.size) { await Promise.all(this.#waitingFonts); await this.assets.settle(); } }
+  get pending(): boolean { return this.assets.pending || this.#waitingFonts.size > 0; }
+
+  #fontReady(props: Props): boolean {
+    const text = String(props.text);
+    const key = `${props.italic ? 'i' : ''}${Math.round(props.weight / 100)}|${props.font}|${[...new Set(text)].sort().join('')}`;
+    const known = this.#fonts.get(key);
+    if (known === true) return true;
+    if (!known) {
+      const loading = document.fonts.load(fontOf(props, 100), text || 'H').catch(() => {}).then(() => { this.#fonts.set(key, true); this.#waitingFonts.delete(loading); this.assets.onArrive(); });
+      this.#fonts.set(key, loading);
+      this.#waitingFonts.add(loading);
+    }
+    return false;
+  }
+
+  readonly measure: Measure = (layer: Layer, props: Props, film: Film): Geometry => {
+    switch (layer.type) {
+      case 'text': return measureText(props, this.#fontReady(props));
+      case 'shape': return shapeGeometry(layer, props);
+      case 'image': case 'video': {
+        const media = film.media?.find((m) => m.id === props.src);
+        const [w, h] = props.svg ? svgSize(props.svg) : [media?.width ?? 0, media?.height ?? 0];
+        const [width, height] = [props.width || (props.height && h ? (props.height * w) / h : w) || 400, props.height || (props.width && w ? (props.width * h) / w : h) || 400];
+        return { box: boxOf(width, height) };
+      }
+      case 'shader': case 'web': return { box: boxOf(props.width || film.width, props.height || film.height) };
+      case 'adjust': return { box: boxOf(film.width, film.height) };
+      default: return { box: boxOf(props.width || 0, props.height || 0) };
+    }
+  };
+
+  /** The length of a frame, and when its shutter opens and closes, in milliseconds. */
+  #shutter(F: number): [number, number] {
+    const { fps, shutter } = this.scene!.film;
+    const frame = 1000 / fps;
+    const angle = shutter?.angle ?? 180;
+    const open = F + (frame * (shutter?.phase ?? -angle / 2)) / 360;
+    return [open, open + (frame * angle) / 360];
+  }
+
+  /**
+   * How much happens while the shutter is open: the farthest any corner travels, in film pixels,
+   * and how many layers at the back do not change at all.
+   */
+  motion(F: number): { travel: number; still: number } {
+    const [open, close] = this.#shutter(F);
+    if (close - open < 1e-6) return { travel: 0, still: 0 };
+    const [a, b] = [this.scene!.frame({ T: open, F }), this.scene!.frame({ T: close, F })];
+    let still = 0;
+    while (still < a.length && b[still] && same(a[still]!, b[still]!)) still++;
+    const travel = (x: Drawn[], y: Drawn[]): number => {
+      let most = 0;
+      for (const [i, m] of x.entries()) {
+        const n = y[i];
+        if (!n || n.id !== m.id) continue;
+        if (m.children) most = Math.max(most, travel(m.children, n.children!));
+        const [p, q] = [m.geometry.box, n.geometry.box];
+        if (m.children && !m.picture && !m.props.width) continue;
+        for (const corner of [0, 1, 2, 3]) {
+          const [px, py] = project(m.matrix, corner & 1 ? p.right : p.left, corner & 2 ? p.bottom : p.top);
+          const [qx, qy] = project(n.matrix, corner & 1 ? q.right : q.left, corner & 2 ? q.bottom : q.top);
+          most = Math.max(most, Math.hypot(px - qx, py - qy));
+        }
+        for (const [k, part] of (m.parts ?? []).entries()) {
+          const other = n.parts?.[k];
+          if (!other?.matrix || !part.matrix) continue;
+          const { box } = m.geometry[`${part.kind}s`]![part.index]!;
+          for (const [cx, cy] of [[box.left, box.top], [box.right, box.bottom]]) {
+            const [px, py] = project(multiply(m.matrix, part.matrix), cx!, cy!);
+            const [qx, qy] = project(multiply(n.matrix, other.matrix), cx!, cy!);
+            most = Math.max(most, Math.hypot(px - qx, py - qy));
+          }
+        }
+        if (m.layer.type === 'shape' && m.props.path !== n.props.path && m.props.path?.length === n.props.path?.length) {
+          const [u, v] = [m.props.path as Path, n.props.path as Path];
+          for (const [k, sub] of u.entries()) for (let j = 0; j < sub.pts.length; j += 2) most = Math.max(most, Math.hypot(sub.pts[j]! - (v[k]!.pts[j] ?? 0), sub.pts[j + 1]! - (v[k]!.pts[j + 1] ?? 0)));
+        }
+      }
+      return most;
+    };
+    return { travel: travel(a, b), still };
+  }
+
+  /** Draws a moment in linear light. Give the picture back with gl.release. */
+  render(options: RenderOptions): Surface {
+    const scene = this.scene!;
+    const { film } = scene;
+    const { T: F, scale } = options;
+    this.assets.begin();
+    this.gl.tidy();
+    const [width, height] = [Math.round(film.width * scale), Math.round(film.height * scale)];
+    const { travel, still } = options.samples === undefined || options.samples > 1 ? this.motion(F) : { travel: 0, still: 0 };
+    const samples = options.samples ?? (travel * scale < 0.4 ? 1 : Math.min(options.most ?? 32, Math.max(2, Math.ceil((travel * scale) / 1.25))));
+    if (samples <= 1) return this.#still({ T: F, F }, options, this.#blank(F, options, width, height));
+    const [open, close] = this.#shutter(F);
+    const sum = this.gl.surface(width, height, true, true);
+    // What stands still behind the first moving layer is drawn once and copied.
+    const base = this.#blank(F, options, width, height);
+    if (still) this.#still({ T: F, F }, options, base, 0, still);
+    for (let i = 0; i < samples; i++) {
+      const one = this.gl.surface(width, height, false);
+      this.gl.copy(base, 0, 0, one, 0, 0, width, height);
+      this.#still({ T: open + ((close - open) * (i + 0.5)) / samples, F }, options, one, still);
+      this.gl.blend('add');
+      this.gl.pass(ADD, { uSrc: one, uWeight: 1 / samples }, sum);
+      this.gl.release(one);
+    }
+    this.gl.release(base);
+    return sum;
+  }
+
+  #blank(F: number, options: RenderOptions, width: number, height: number): Surface {
+    const surface = this.gl.surface(width, height, false);
+    const c = options.bare ? [0, 0, 0, 0] : this.scene!.background(F);
+    this.gl.clear(surface, [c[0]! * c[3]!, c[1]! * c[3]!, c[2]! * c[3]!, c[3]!]);
+    return surface;
+  }
+
+  #still(moment: Moment, options: RenderOptions, surface: Surface, from = 0, to?: number): Surface {
+    const { film } = this.scene!;
+    this.#moment = moment;
+    const { scale } = options;
+    const toFrame: Mat4 = [scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, 1, 0, (film.width * scale) / 2, (film.height * scale) / 2, 0, 1];
+    this.#nodes(this.scene!.frame(moment).slice(from, to), { surface, x: 0, y: 0 }, toFrame, options.only ?? null);
+    return surface;
+  }
+
+  #nodes(nodes: Drawn[], target: Target, toFrame: Mat4, only: ReadonlySet<string> | null) {
+    for (const node of nodes) {
+      if (only && !only.has(node.id)) { if (node.children && holds(node, only)) this.#node(node, target, toFrame, only); continue; }
+      this.#node(node, target, toFrame, null);
+    }
+  }
+
+  #node(node: Drawn, target: Target, toFrame: Mat4, only: ReadonlySet<string> | null) {
+    if (node.opacity <= 1e-4) return;
+    const { props, layer } = node;
+    const matrix = multiply(toFrame, node.matrix);
+    const mode = Math.max(0, MODES.indexOf(props.blend ?? 'normal'));
+    const matte = this.scene!.matteOf(node, this.#moment);
+    if (layer.type === 'adjust') { this.#adjust(node, target, toFrame, matte); return; }
+    const group = !!node.children && !node.picture;
+    const alone = node.effects.length > 0 || !!matte || mode > 1 || node.blur > 0.02 || (group && (node.opacity < 0.9999 || mode > 0 || props.clip || node.tint > 0));
+    if (!alone) {
+      this.gl.blend(mode === 1 ? 'add' : 'over');
+      if (group) this.#nodes(node.children!, target, toFrame, only); else this.#leaf(node, target, matrix, node.opacity, only);
+      return;
+    }
+    const size = Math.max(...scaleAt(matrix, 0, 0)) || toFrame[0]!;
+    const pad = this.#room(node, size);
+    const room: Box = { left: target.x - pad, top: target.y - pad, right: target.x + target.surface.width + pad, bottom: target.y + target.surface.height + pad };
+    const area = areaOf(this.#bounds(node, toFrame, room), pad, room);
+    if (!area) return;
+    let own = this.gl.surface(area[2], area[3]);
+    const inner: Target = { surface: own, x: area[0], y: area[1] };
+    this.gl.blend('over');
+    if (group) this.#nodes(node.children!, inner, toFrame, only); else this.#leaf(node, inner, matrix, 1, only);
+    const box = group ? this.#groupBox(node) : node.geometry.box;
+    if (group && props.clip && props.width && props.height) own = this.#replace(own, BOX, { uArea: area, uBox: list(node.geometry.box), uInv: invertPlane(matrix) ?? undefined, uRadius: props.radius } as Record<string, Uniform>);
+    if (node.blur > 0.02) { const soft = this.#soft(own, (node.blur * size) / 2); this.gl.release(own); own = soft; }
+    own = this.#effects(own, area, node.effects, { matrix, box, size, seconds: node.t / 1000, id: node.id });
+    this.#onto(own, area, target, node.opacity, mode, { tint: group && node.tint > 0 ? [node.color![0], node.color![1], node.color![2], node.tint] : null, matte: matte ? { nodes: matte, by: MATTES.indexOf(props.matteBy), toFrame } : null });
+    this.gl.release(own);
+  }
+
+  #onto(own: Surface, area: Area, target: Target, opacity: number, mode: number, { tint, matte, replace }: { tint?: number[] | null; matte?: { nodes: Drawn[]; by: number; toFrame: Mat4 } | null; replace?: Surface }) {
+    let back: Surface | null = replace ?? null;
+    let cover: Surface | null = null;
+    if (matte) { cover = this.gl.surface(area[2], area[3]); const moment = this.#moment; this.#nodes(matte.nodes, { surface: cover, x: area[0], y: area[1] }, matte.toFrame, null); this.#moment = moment; }
+    if (mode > 1 && !replace) { back = this.gl.surface(area[2], area[3]); this.gl.copy(target.surface, area[0] - target.x, area[1] - target.y, back, 0, 0, area[2], area[3]); }
+    this.gl.blend(replace || mode > 1 ? 'none' : mode === 1 ? 'add' : 'over');
+    this.gl.pass(COMPOSITE, { uSrc: own, uBack: back, uMatte: cover, uOpacity: opacity, uMode: mode, uMatteBy: matte ? Math.max(1, matte.by) : 0, uTint: tint ?? [0, 0, 0, 0], uReplace: !!replace }, target.surface, [area[0] - target.x, area[1] - target.y, area[2], area[3]]);
+    this.gl.release(cover, replace ? null : back);
+  }
+
+  /** Changes everything drawn so far. */
+  #adjust(node: Drawn, target: Target, toFrame: Mat4, matte: Drawn[] | null) {
+    const { surface } = target;
+    const before = this.gl.surface(surface.width, surface.height, false);
+    this.gl.copy(surface, 0, 0, before, 0, 0, surface.width, surface.height);
+    const work = this.gl.surface(surface.width, surface.height, false);
+    this.gl.copy(surface, 0, 0, work, 0, 0, surface.width, surface.height);
+    const { film } = this.scene!;
+    const area: Area = [target.x, target.y, surface.width, surface.height];
+    const after = this.#effects(work, area, node.effects, { matrix: toFrame, box: boxOf(film.width, film.height), size: toFrame[0]!, seconds: node.t / 1000, id: node.id });
+    this.#onto(after, area, target, node.opacity, 0, { replace: before, matte: matte ? { nodes: matte, by: MATTES.indexOf(node.props.matteBy ?? 'alpha'), toFrame } : null });
+    this.gl.release(before, after);
+  }
+
+  /** How far effects reach beyond what is drawn, in frame pixels. */
+  #room(node: Drawn, size: number): number {
+    let room = node.blur * 1.6;
+    for (const { type, params: p } of node.effects) {
+      switch (type) {
+        case 'blur': room += p.radius * 1.6; break;
+        case 'glow': room += p.radius * 3; break;
+        case 'shadow': room += Math.max(Math.abs(p.x), Math.abs(p.y)) + p.blur * 1.6; break;
+        case 'outline': room += p.width; break;
+        case 'streak': room += p.length / 2; break;
+        case 'warp': case 'wave': case 'split': room += Math.abs(p.amount); break;
+        case 'rush': room += p.amount * 1200; break;
+        case 'pixels': case 'dots': room += p.size; break;
+        case 'lens': room += Math.abs(p.amount) * 600;
+      }
+    }
+    return Math.min(1400, Math.ceil(room * size) + 2);
+  }
+
+  /** What a layer covers in the frame, without its effects. */
+  #bounds(node: Drawn, toFrame: Mat4, all: Box): Box | null {
+    const matrix = multiply(toFrame, node.matrix);
+    if (node.children && !node.picture) {
+      let sum: Box | null = null;
+      for (const child of node.children) {
+        if (child.layer.type === 'adjust') continue;
+        const box = this.#bounds(child, toFrame, all);
+        if (!box) continue;
+        const more = child.effects.length || child.blur ? this.#room(child, Math.max(...scaleAt(multiply(toFrame, child.matrix)))) : 0;
+        sum = join(sum, { left: box.left - more, top: box.top - more, right: box.right + more, bottom: box.bottom + more });
+      }
+      return sum;
+    }
+    const drawn = this.inkOf(node);
+    if (!node.parts) return cover(matrix, drawn, all);
+    let sum: Box | null = null;
+    for (const part of node.parts) {
+      if (part.opacity <= 1e-4) continue;
+      const { box } = node.geometry[`${part.kind}s`]![part.index]!;
+      const more = 0.3 * (node.props.size ?? 0) + (node.props.strokeWidth ?? 0) + part.blur * 1.6;
+      sum = join(sum, cover(part.matrix ? multiply(matrix, part.matrix) : matrix, { left: box.left - more, top: box.top - more, right: box.right + more, bottom: box.bottom + more }, all));
+    }
+    return sum;
+  }
+
+  /** The area a layer can put colour on, in its own pixels. */
+  inkOf(node: Drawn): Box {
+    const { layer, props, geometry } = node;
+    let { box } = geometry;
+    let more = 0;
+    if (layer.type === 'text') { box = (geometry as TextGeometry).ink ?? box; more = props.strokeWidth / 2; }
+    if (layer.type === 'shape') more = (props.strokeWidth * (props.join === 'miter' ? 2 : 1)) / 2 + (props.wobble ?? 0) + (props.cap === 'square' ? props.strokeWidth : 0);
+    return more ? { left: box.left - more, top: box.top - more, right: box.right + more, bottom: box.bottom + more } : box;
+  }
+
+  #groupBox(node: Drawn): Box {
+    if (node.props.width && node.props.height) return node.geometry.box;
+    const back = this.#boxIn(node, IDENTITY);
+    return back ?? boxOf(1, 1);
+  }
+  /** The extent of a group in its own pixels, from its children's. */
+  #boxIn(group: Drawn, _: Mat4): Box | null {
+    const inverse = invertPlane(group.matrix);
+    if (!inverse) return null;
+    const all: Box = { left: -1e5, top: -1e5, right: 1e5, bottom: 1e5 };
+    const box = this.#bounds(group, IDENTITY, all);
+    if (!box) return null;
+    let sum: Box | null = null;
+    for (const [x, y] of [[box.left, box.top], [box.right, box.top], [box.right, box.bottom], [box.left, box.bottom]] as const) {
+      const w = inverse[2]! * x + inverse[5]! * y + inverse[8]!;
+      const [px, py] = [(inverse[0]! * x + inverse[3]! * y + inverse[6]!) / w, (inverse[1]! * x + inverse[4]! * y + inverse[7]!) / w];
+      sum = join(sum, { left: px, top: py, right: px, bottom: py });
+    }
+    return sum;
+  }
+
+  #replace(own: Surface, code: string, uniforms: Record<string, Uniform>): Surface {
+    const next = this.gl.surface(own.width, own.height, false);
+    this.gl.blend('none');
+    this.gl.pass(code, { ...uniforms, uSrc: own }, next);
+    this.gl.release(own);
+    return next;
+  }
+
+  /** A blurred copy. */
+  #soft(source: Surface, sigma: number): Surface {
+    const { gl } = this;
+    gl.blend('none');
+    let [small, factor] = [source, 1];
+    while (sigma > 3.4 && Math.min(small.width, small.height) > 2) {
+      const next = gl.surface(small.width / 2, small.height / 2, false);
+      gl.pass(HALF, { uSrc: small }, next);
+      if (small !== source) gl.release(small);
+      [small, factor, sigma] = [next, factor * 2, Math.sqrt(Math.max(0.25, sigma * sigma - 0.25)) / 2];
+    }
+    const [a, b] = [gl.surface(small.width, small.height, false), gl.surface(small.width, small.height, false)];
+    gl.pass(BELL, { uSrc: small, uStep: [1, 0], uSigma: Math.max(0.05, sigma) }, a);
+    gl.pass(BELL, { uSrc: a, uStep: [0, 1], uSigma: Math.max(0.05, sigma) }, b);
+    gl.release(a, small !== source ? small : null);
+    if (factor === 1) return b;
+    const full = gl.surface(source.width, source.height, false);
+    gl.pass(GROW, { uSrc: b, uFactor: factor }, full);
+    gl.release(b);
+    return full;
+  }
+
+  #effects(own: Surface, area: Area, effects: DrawnEffect[], at: { matrix: Mat4; box: Box; size: number; seconds: number; id: string }): Surface {
+    if (!effects.length) return own;
+    const inverse = invertPlane(at.matrix);
+    if (!inverse) return own;
+    const frame = Math.round((this.#moment.F * this.scene!.film.fps) / 1000);
+    const common: Record<string, Uniform> = { uArea: area, uFwd: plane(at.matrix), uInv: inverse, uBox: list(at.box), uScale: at.size, uTime: at.seconds, uFrame: frame };
+    for (const { type, params } of effects) {
+      const uniforms: Record<string, Uniform> = { ...common, ...params, length_: params.length };
+      switch (type) {
+        case 'blur': { if (params.radius > 0.05) { const soft = this.#soft(own, (params.radius * at.size) / 2); this.gl.release(own); own = soft; } break; }
+        case 'streak': case 'rush': { const amount = type === 'streak' ? params.length : params.amount; if (Math.abs(amount) > 1e-4) for (const pass of [0, 1]) own = this.#replace(own, EFFECT_CODE[type]!, { ...uniforms, uPass: pass }); break; }
+        case 'glow': {
+          if (params.strength <= 0) break;
+          const bright = this.gl.surface(own.width, own.height, false);
+          this.gl.blend('none');
+          this.gl.pass(EFFECT_CODE.bright!, { ...uniforms, uSrc: own }, bright);
+          const [soft, wide] = [this.#soft(bright, (params.radius * at.size) / 3), this.#soft(bright, params.radius * at.size)];
+          own = this.#replace(own, EFFECT_CODE.glow!, { ...uniforms, uSoft: soft, uWide: wide });
+          this.gl.release(bright, soft, wide);
+          break;
+        }
+        case 'shadow': { const soft = this.#soft(own, Math.max(0.3, (params.blur * at.size) / 2)); own = this.#replace(own, EFFECT_CODE.shadow!, { ...uniforms, uSoft: soft }); this.gl.release(soft); break; }
+        case 'grade': {
+          const g = readGrade(params);
+          const curve = new Float32Array(MAX_CURVE * 2);
+          for (const [i, [x, y]] of g.curve.entries()) curve.set([x, y], i * 2);
+          own = this.#replace(own, EFFECT_CODE.grade!, { ...common, uGains: g.gains, uBlack: g.black, uWhite: g.white, uContrast: g.contrast, uCurve: curve, uCurveCount: g.curve.length, uShadows: g.shadows, uMidtones: g.midtones, uHighlights: g.highlights, uOverall: g.overall, uBalance: g.balance, uBlend: g.blend, uBands: new Float32Array(g.bands.flat()), uUseBands: g.bands.some(([a, b, c]) => a || b !== 1 || c), uSaturation: g.saturation });
+          break;
+        }
+        case 'lut': {
+          const cube = params.src ? this.assets.cube(params.src) : null;
+          if (cube?.cube) own = this.#replace(own, EFFECT_CODE.lut!, { ...common, uCube: cube.texture, uSize: cube.cube.size, uLow: cube.cube.low, uHigh: cube.cube.high, amount: params.amount });
+          break;
+        }
+        default: if (EFFECT_CODE[type] && EFFECTS[type]) own = this.#replace(own, EFFECT_CODE[type], uniforms);
+      }
+    }
+    return own;
+  }
+
+  #leaf(node: Drawn, target: Target, matrix: Mat4, opacity: number, only: ReadonlySet<string> | null) {
+    const { layer, props, geometry } = node;
+    const { box } = geometry;
+    switch (layer.type) {
+      case 'group': {
+        // Filmed by its own camera, then shown as a flat picture.
+        const { width, height } = node.picture!;
+        const by = Math.min(4, Math.max(0.1, ...[[0, 0], [box.left, box.top], [box.right, box.bottom]].map(([x, y]) => Math.max(...scaleAt(matrix, x, y)))), this.gl.maxSize / Math.max(width, height));
+        const picture = this.gl.surface(width * by, height * by);
+        this.#nodes(node.children!, { surface: picture, x: 0, y: 0 }, [by, 0, 0, 0, 0, by, 0, 0, 0, 0, 1, 0, (width * by) / 2, (height * by) / 2, 0, 1], only);
+        this.gl.blend(props.blend === 'add' && opacity === node.opacity ? 'add' : 'over');
+        this.#picture(target, matrix, box, picture.texture, [0.5, 0.5, by / picture.width, by / picture.height], opacity, props.clip ? props.radius : 0, node);
+        this.gl.release(picture);
+        return;
+      }
+      case 'text': this.#text(node, target, matrix, opacity); return;
+      case 'shape': this.#shape(node, target, matrix, opacity); return;
+      case 'image': case 'video': {
+        const loaded = layer.type === 'video' ? this.#clip(node) : props.svg ? this.assets.svg(props.svg, step(Math.max(...scaleAt(matrix)) * 1.4)) : props.src ? this.assets.media(props.src, this.scene!.film.media?.find((m) => m.id === props.src)?.file) : null;
+        if (loaded) this.#picture(target, matrix, box, loaded.texture, fit(props.fit, box, loaded.width, loaded.height), opacity, props.radius, node, props.fit === 'contain' ? containBox(box, loaded.width / loaded.height) : undefined);
+        return;
+      }
+      case 'cels': {
+        const cels = (props.cels ?? []) as Array<{ at: number; svg?: string; use?: number }>;
+        let i = -1;
+        while (i + 1 < cels.length && cels[i + 1]!.at <= node.inner + 1e-6) i++;
+        if (i < 0) return;
+        const cel = cels[i]!.svg === undefined && cels[i]!.use !== undefined ? cels[cels[i]!.use!] : cels[i];
+        if (!cel?.svg) return;
+        const loaded = this.assets.svg(cel.svg, step(Math.max(...scaleAt(matrix)) * 1.4));
+        if (loaded) this.#picture(target, matrix, box, loaded.texture, fit('contain', box, loaded.width, loaded.height), opacity, 0, node, containBox(box, loaded.width / loaded.height), [props.boil, 60, i + 1]);
+        return;
+      }
+      case 'web': {
+        const frame = Math.max(0, Math.round((node.inner * this.scene!.film.fps) / 1000));
+        const loaded = this.#moving(node.id, `web/${encodeURIComponent(node.id)}/${frame}?${new URLSearchParams({ w: String(Math.round(box.right - box.left)), h: String(Math.round(box.bottom - box.top)), v: hashOf(layer), p: JSON.stringify(plain(props.values)) })}`);
+        if (loaded) this.#picture(target, matrix, box, loaded.texture, fit('fill', box, loaded.width, loaded.height), opacity, 0, node);
+        return;
+      }
+      case 'shader': this.#shader(node, target, matrix, opacity);
+    }
+  }
+
+  #moving(id: string, path: string): Loaded | null {
+    const loaded = this.assets.frame(path);
+    if (loaded) this.#lastFrame.set(id, loaded);
+    return loaded ?? this.#lastFrame.get(id) ?? null;
+  }
+
+  #clip(node: Drawn): Loaded | null {
+    const media = this.scene!.film.media?.find((m) => m.id === node.props.src);
+    if (!media) return null;
+    const fps = media.fps || this.scene!.film.fps;
+    const last = media.length ? Math.max(0, Math.ceil((media.length * fps) / 1000) - 1) : Infinity;
+    const frame = Math.max(0, Math.min(last, Math.floor(((node.inner + node.props.skip) * fps) / 1000 + 1e-3)));
+    for (const next of [1, 2, 3]) if (frame + next <= last) this.assets.frame(`frame/${encodeURIComponent(media.id)}/${frame + next}`);
+    return this.#moving(node.id, `frame/${encodeURIComponent(media.id)}/${frame}`);
+  }
+
+  #shader(node: Drawn, target: Target, matrix: Mat4, opacity: number) {
+    const values = (node.props.values ?? {}) as Record<string, unknown>;
+    const usable = Object.entries(values).filter(([name, v]) => /^[A-Za-z_]\w*$/.test(name) && !['p', 'uv', 't'].includes(name) && (typeof v === 'number' || typeof v === 'boolean' || Array.isArray(v)));
+    const inverse = invertPlane(matrix);
+    if (!node.props.code || !inverse) return;
+    const all: Box = { left: target.x, top: target.y, right: target.x + target.surface.width, bottom: target.y + target.surface.height };
+    const area = areaOf(cover(matrix, node.geometry.box, all), 1, all);
+    if (!area) return;
+    try {
+      this.gl.pass(shaderLayer(node.props.code, Object.fromEntries(usable.map(([name, v]) => [name, Array.isArray(v) ? 'vec3' : 'float']))), { ...Object.fromEntries(usable.map(([name, v]) => [name, Array.isArray(v) ? v.slice(0, 3) : Number(v)])), uArea: area, uFwd: plane(matrix), uInv: inverse, uBox: list(node.geometry.box), uScale: Math.max(...scaleAt(matrix)), uTime: node.inner / 1000, uFrame: Math.round((this.#moment.F * this.scene!.film.fps) / 1000), uOpacity: opacity }, target.surface, [area[0] - target.x, area[1] - target.y, area[2], area[3]]);
+    } catch (error) { this.problems.set(`${node.id}.code`, (error as Error).message); }
+  }
+
+  #picture(target: Target, matrix: Mat4, box: Box, texture: WebGLTexture, uv: number[], opacity: number, radius: number, node: Drawn, shown: Box = box, boil: number[] = [0, 1, 0]) {
+    const pad = 1 / Math.max(1e-3, ...scaleAt(matrix));
+    const rect: Box = { left: shown.left - pad, top: shown.top - pad, right: shown.right + pad, bottom: shown.bottom + pad };
+    this.#draw(target, [instance(rect, uv, plane(matrix), [opacity, 0, node.tint, 0], node.color)], { uKind: 1, uTex: texture, uBox: list(shown), uHalf: [(shown.right - shown.left) / 2, (shown.bottom - shown.top) / 2], uRadius: Math.max(0, radius ?? 0), uBoil: boil });
+  }
+
+  #draw(target: Target, instances: number[][], uniforms: Record<string, Uniform>) {
+    if (!instances.length) return;
+    const { gl } = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.surface.frame);
+    gl.viewport(0, 0, target.surface.width, target.surface.height);
+    this.gl.use(this.gl.program(LEAF, LEAF_VERTEX), { ...uniforms, uView: [target.x, target.y, target.surface.width, target.surface.height] });
+    gl.bindVertexArray(this.#vertices);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(instances.flat()), gl.STREAM_DRAW);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instances.length);
+  }
+
+  /** Text and outlines that keep changing are drawn at a plain density; those that stay get twice as many texels as pixels. */
+  #density(node: Drawn, matrix: Mat4): number {
+    const { box } = node.geometry;
+    const size = Math.min(64, Math.max(...[[0, 0], [box.left, box.top], [box.right, box.top], [box.left, box.bottom], [box.right, box.bottom]].map(([x, y]) => Math.max(...scaleAt(matrix, x, y)))));
+    const changes = node.place.plan.moving.some(([name]) => REDRAWS.has(name));
+    return changes ? step(size) * 1.1 : step(size) * 2;
+  }
+
+  #mask(key: string, make: () => Mask & { width: number; height: number }): Mask {
+    return this.assets.now(key, () => { const made = make(); return Object.assign({ texture: made.texture, width: made.width, height: made.height }, { cells: made.cells }); }) as unknown as Mask;
+  }
+
+  #text(node: Drawn, target: Target, matrix: Mat4, opacity: number) {
+    const { props } = node;
+    const geometry = node.geometry as TextGeometry;
+    if (!geometry.ready || !String(props.text).trim() || props.size <= 0) return;
+    const parts: Parts = node.parts?.[0]?.kind ?? 'whole';
+    const blurs = node.parts ? Math.max(0, ...node.place.plan.units.flatMap(({ from, to, add }) => [from, to, add]).flatMap((list) => list ?? []).filter(([name]) => name === 'blur').map(([, v]) => (typeof v === 'number' ? v : 40))) : 0;
+    const pad = blurs ? Math.min(1.5, (blurs * 1.6) / props.size) : 0;
+    // Fonts with an optical size look different when small, so short texts are always drawn large.
+    const px = Math.max(String(props.text).length < 400 ? 150 : 48, step(this.#density(node, matrix) * props.size));
+    const mask = this.#mask(`text\u0001${textKey(props, parts, px, pad)}`, () => textMask(this.gl, geometry, props, parts, px, pad));
+    // The mask was measured in type sizes, which may have changed since.
+    const instances = mask.cells.flatMap((cell, i) => {
+      const part = node.parts?.[i];
+      if (part && part.opacity <= 1e-4) return [];
+      const k = props.size / cell.size;
+      const rect = k === 1 ? cell.rect : { left: cell.rect.left * k, top: cell.rect.top * k, right: cell.rect.right * k, bottom: cell.rect.bottom * k };
+      const uv = k === 1 ? cell.uv : [cell.uv[0], cell.uv[1], cell.uv[2] / k, cell.uv[3] / k];
+      const h = plane(part?.matrix ? multiply(matrix, part.matrix) : matrix);
+      const texels = uv[2]! * (mask as unknown as { width: number }).width;
+      return [instance(rect, uv, h, [opacity * (part?.opacity ?? 1), part ? (part.blur / 2) * texels : 0, part?.color ? part.tint : node.tint, part?.clip ? 1 : 0], part?.color ?? node.color, part?.clip ? plane(part.matrix ?? IDENTITY) : null, part?.clip)];
+    });
+    this.#draw(target, instances, { uKind: 0, uTex: mask.texture, uBox: list(geometry.box), uFillOnTop: true, uLine: props.strokeWidth, ...paint('uFill', props.fill), ...paint('uLine', props.stroke) });
+  }
+
+  #shape(node: Drawn, target: Target, matrix: Mat4, opacity: number) {
+    const { props, geometry } = node;
+    const { box } = geometry;
+    const line = props.strokeWidth > 0 && visible(props.stroke) ? (props.strokeWidth as number) : 0;
+    const paints = { ...paint('uFill', props.fill), ...paint('uLine', props.stroke) };
+    const kind = props.shape as string;
+    const trimmed = props.trimStart > 0 || props.trimEnd < 1;
+    const [w, h] = [props.width as number, props.height as number];
+    const simple = (kind === 'rect' || kind === 'ellipse') && !(line && (trimmed || props.dash > 0 || (props.join !== 'round' && kind === 'rect' && props.radius <= 0))) && !props.wobble;
+    if (simple) {
+      if (w <= 0 || h <= 0) return;
+      const pad = line / 2 + 1.5 / Math.max(1e-3, Math.min(...scaleAt(matrix)));
+      const rect: Box = { left: box.left - pad, top: box.top - pad, right: box.right + pad, bottom: box.bottom + pad };
+      this.#draw(target, [instance(rect, [0, 0, 0, 0], plane(matrix), [opacity, 0, node.tint, 0], node.color)], { uKind: kind === 'rect' ? 2 : 3, uBox: list(box), uHalf: [w / 2, h / 2], uRadius: Math.min(props.radius, w / 2, h / 2), uLine: line, ...paints });
+      return;
+    }
+    let path: Path = kind === 'path' ? props.path : kind === 'rect' ? rectPath(w, h, props.radius) : kind === 'ellipse' ? ellipsePath(w, h) : polygonPath(props.points, w, h, props.radius, kind === 'star' ? props.inner : undefined);
+    if (!path.length) return;
+    if (props.wobble > 0) path = wobblePath(path, props.wobble, Math.floor(node.t / 83.4) + 1);
+    const inked: Path = !line ? [] : trimmed ? trimPath(path, props.trimStart, props.trimEnd, props.trimOffset) : path;
+    const drawing: Drawing = { fill: visible(props.fill) ? path : [], line: inked, width: line, cap: props.cap, join: props.join, dash: props.dash > 0 ? [props.dash, props.gap || props.dash] : [], dashOffset: -props.dashOffset, rule: props.rule };
+    if (!drawing.fill.length && !inked.length) return;
+    const [l, t, r, b] = kind === 'path' || props.wobble > 0 ? pathBounds(path) : [box.left, box.top, box.right, box.bottom];
+    const more = line * (props.join === 'miter' ? 2.5 : 0.75) + 1;
+    const rect: Box = { left: l - more, top: t - more, right: r + more, bottom: b + more };
+    const scale = this.#density(node, matrix);
+    // Far larger than the frame: draw only the part that is seen.
+    let part = rect;
+    if ((rect.right - rect.left) * scale > 5000 || (rect.bottom - rect.top) * scale > 5000) {
+      const seen = seenPart(matrix, rect, target);
+      if (!seen) return;
+      part = seen;
+    }
+    const mask = this.#mask(`path\u0001${scale}\u0001${JSON.stringify([part, drawing])}`, () => pathMask(this.gl, drawing, part, part === rect ? scale : scale / 1.6));
+    this.#draw(target, mask.cells.map((cell) => instance(cell.rect, cell.uv, plane(matrix), [opacity, 0, node.tint, 0], node.color)), { uKind: 0, uTex: mask.texture, uBox: list(box), uFillOnTop: false, uLine: line, ...paints });
+  }
+
+  /** Shows a finished picture on the canvas. */
+  present(picture: Surface) {
+    this.gl.blend('none');
+    this.gl.pass(OUTPUT, { uSrc: picture, uFlip: true, uAlpha: false, uLevels: 255, uDeep: 0 }, null);
+  }
+
+  #bytes(width: number, height: number, code: string, uniforms: Record<string, Uniform>): Uint8Array {
+    const { gl } = this.gl;
+    if (!this.#out || this.#out.width !== width || this.#out.height !== height) {
+      if (this.#out) { gl.deleteTexture(this.#out.texture); gl.deleteFramebuffer(this.#out.frame); }
+      const texture = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
+      const frame = gl.createFramebuffer()!;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      this.#out = { frame, texture, width, height };
+    }
+    this.gl.blend('none');
+    this.gl.pass(code, uniforms, this.#out);
+    const bytes = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    return bytes;
+  }
+
+  /** The finished picture as bytes, top row first: 8 bits for each channel, or 16 with the low byte first. */
+  read(picture: Surface, { deep = false, alpha = false } = {}): Uint8Array {
+    return this.#bytes(picture.width * (deep ? 2 : 1), picture.height, OUTPUT, { uSrc: picture, uFlip: false, uAlpha: alpha, uLevels: 255, uDeep: deep ? 1 : 0 });
+  }
+
+  /** The finished picture as yuv420p, or yuv420p10le. Its sides must be even. */
+  readVideo(picture: Surface, ten = false): Uint8Array {
+    const size = (picture.width * picture.height * 3) / 2 * (ten ? 2 : 1);
+    const row = 2048;
+    return this.#bytes(row, Math.ceil(size / 4 / row), VIDEO, { uSrc: picture, uTen: ten, uRow: row }).subarray(0, size);
+  }
+
+  /** Draws, waits for what was missing, and draws again until nothing is. */
+  async exact(options: RenderOptions): Promise<Surface> {
+    for (let turn = 0; ; turn++) {
+      const picture = this.render(options);
+      if (!this.pending || turn > 20) return picture;
+      this.gl.release(picture);
+      await this.settle();
+    }
+  }
+}
+
+/** Whether two moments of a layer look the same. */
+function same(a: Drawn, b: Drawn): boolean {
+  if (a.id !== b.id || a.copy !== b.copy || a.layer.matte) return false;
+  if (['shader', 'video', 'web', 'cels'].includes(a.layer.type) && Math.abs(a.inner - b.inner) > 1e-6) return false;
+  const like = (x: unknown, y: unknown): boolean => x === y || (typeof x === 'number' && typeof y === 'number' ? Math.abs(x - y) < 1e-7 : Array.isArray(x) && Array.isArray(y) ? x.length === y.length && x.every((v, i) => like(v, y[i])) : typeof x === 'object' && typeof y === 'object' && x !== null && y !== null ? Object.keys(x).every((k) => like((x as Props)[k], (y as Props)[k])) : false);
+  if (!like(a.matrix, b.matrix) || !like(a.opacity, b.opacity) || !like(a.blur, b.blur) || !like(a.tint, b.tint)) return false;
+  if (a.props !== b.props && !Object.keys(a.props).every((k) => like(a.props[k], b.props[k]))) return false;
+  if (a.effects.some((e, i) => ['warp', 'wave'].includes(e.type) || (e.params !== b.effects[i]!.params && !like(e.params, b.effects[i]!.params)))) return false;
+  if (a.parts && !a.parts.every((p, i) => { const q = b.parts?.[i]; return !!q && like(p.matrix, q.matrix) && like(p.opacity, q.opacity) && like(p.blur, q.blur) && like(p.tint, q.tint); })) return false;
+  return !a.children || (a.children.length === b.children!.length && a.children.every((c, i) => same(c, b.children![i]!)));
+}
+
+const list = (b: Box): number[] => [b.left, b.top, b.right, b.bottom];
+const visible = (paint: Paint): boolean => (Array.isArray(paint) ? paint[3] > 0 : paint.stops.some(([, c]) => c[3] > 0));
+const holds = (node: Drawn, only: ReadonlySet<string>): boolean => !!node.children?.some((c) => only.has(c.id) || holds(c, only));
+const join = (a: Box | null, b: Box | null): Box | null => (!a ? b : !b ? a : { left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) });
+const plain = (values: unknown): unknown => values;
+const hashes = new WeakMap<Layer, string>();
+function hashOf(layer: Layer): string {
+  let hash = hashes.get(layer);
+  if (!hash) { let h = 5381; for (const c of JSON.stringify([layer.html, layer.component])) h = ((h * 33) ^ c.charCodeAt(0)) >>> 0; hashes.set(layer, (hash = h.toString(36))); }
+  return hash;
+}
+
+/** The frame area a flat rectangle covers. Anything that reaches behind the camera counts as covering everything. */
+export function cover(m: Mat4, b: Box, all: Box): Box {
+  let sum: Box | null = null;
+  for (const [x, y] of [[b.left, b.top], [b.right, b.top], [b.right, b.bottom], [b.left, b.bottom]] as const) {
+    const [px, py, w] = project(m, x, y);
+    if (w < 1e-3) return all;
+    sum = join(sum, { left: px, top: py, right: px, bottom: py });
+  }
+  return sum!;
+}
+
+function areaOf(box: Box | null, pad: number, within: Box): Area | null {
+  if (!box) return null;
+  const [x, y] = [Math.floor(Math.max(within.left, box.left - pad)), Math.floor(Math.max(within.top, box.top - pad))];
+  const [r, b] = [Math.ceil(Math.min(within.right, box.right + pad)), Math.ceil(Math.min(within.bottom, box.bottom + pad))];
+  if (r <= x || b <= y) return null;
+  // Rounded up, so that moving layers can use the same pictures again.
+  const even = (n: number) => Math.ceil(n / 32) * 32;
+  return [x, y, even(r - x), even(b - y)];
+}
+
+function seenPart(m: Mat4, rect: Box, target: Target): Box | null {
+  const back = invertPlane(m);
+  if (!back) return null;
+  let sum: Box | null = null;
+  for (const [x, y] of [[target.x, target.y], [target.x + target.surface.width, target.y], [target.x + target.surface.width, target.y + target.surface.height], [target.x, target.y + target.surface.height]] as const) {
+    const w = back[2]! * x + back[5]! * y + back[8]!;
+    if (Math.abs(w) < 1e-9) return rect;
+    const [px, py] = [(back[0]! * x + back[3]! * y + back[6]!) / w, (back[1]! * x + back[4]! * y + back[7]!) / w];
+    sum = join(sum, { left: px, top: py, right: px, bottom: py });
+  }
+  const edge = 4 / Math.max(1e-3, ...scaleAt(m, (sum!.left + sum!.right) / 2, (sum!.top + sum!.bottom) / 2));
+  const box = { left: Math.max(rect.left, sum!.left - edge), top: Math.max(rect.top, sum!.top - edge), right: Math.min(rect.right, sum!.right + edge), bottom: Math.min(rect.bottom, sum!.bottom + edge) };
+  return box.right > box.left && box.bottom > box.top ? box : null;
+}
+
+const NO_MATRIX = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+const instance = (rect: Box, uv: number[], h: number[], look: number[], tint: Rgba | null, inner: number[] | null = null, clip: Box | null | undefined = null): number[] => [rect.left, rect.top, rect.right, rect.bottom, uv[0]!, uv[1]!, uv[2]!, uv[3]!, ...h, look[0]!, look[1]!, look[2]!, look[3]!, tint?.[0] ?? 0, tint?.[1] ?? 0, tint?.[2] ?? 0, ...(inner ?? NO_MATRIX), clip?.left ?? 0, clip?.top ?? 0, clip?.right ?? 0, clip?.bottom ?? 0];
+
+function paint(name: 'uFill' | 'uLine', value: Paint): Record<string, Uniform> {
+  const flat = name === 'uFill' ? 'uFill' : 'uStroke';
+  if (Array.isArray(value)) return { [`${name}Kind`]: 0, [flat]: value };
+  const g = value as Gradient;
+  const [at, colors] = [new Float32Array(MAX_STOPS), new Float32Array(MAX_STOPS * 4)];
+  const stops = g.stops.slice(0, MAX_STOPS);
+  for (const [i, [t, c]] of stops.entries()) { at[i] = t; colors.set([...toOklab(c), c[3]], i * 4); }
+  return { [`${name}Kind`]: ['', 'linear', 'radial', 'conic'].indexOf(g.gradient), [`${name}Count`]: stops.length, [`${name}Geom`]: [(g.angle * Math.PI) / 180, g.x, g.y, g.radius], [`${name}At`]: at, [`${name}Stops`]: colors };
+}
+
+const containBox = (box: Box, ratio: number): Box => {
+  const [w, h] = [box.right - box.left, box.bottom - box.top];
+  return w / h > ratio ? boxOf(h * ratio, h) : boxOf(w, w / ratio);
+};
+/** Where the layer's pixels lie in a picture that fills, or fits into, its box. */
+function fit(how: string, box: Box, width: number, height: number): number[] {
+  const [w, h] = [box.right - box.left, box.bottom - box.top];
+  const by = how === 'fill' ? null : how === 'contain' ? Math.min(w / width, h / height) : Math.max(w / width, h / height);
+  return [0.5, 0.5, 1 / (by ? width * by : w), 1 / (by ? height * by : h)];
+}

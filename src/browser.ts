@@ -23,7 +23,7 @@ const withoutHash = (url: string) => url.replace(/#.*$/, '');
 export const cameraCount = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)));
 
 /** Starts headless Chrome, downloading it the first time. Captures can share it. */
-export async function launchBrowser(onDownload?: (fraction: number) => void): Promise<Browser> {
+export async function launchBrowser(onDownload?: (fraction: number) => void, more: string[] = []): Promise<Browser> {
   const chrome = {
     browser: BrowserName.CHROMEHEADLESSSHELL,
     buildId: PUPPETEER_REVISIONS['chrome-headless-shell'],
@@ -37,7 +37,7 @@ export async function launchBrowser(onDownload?: (fraction: number) => void): Pr
     executablePath,
     headless: 'shell',
     pipe: true, // Chrome exits when this process does, and opens no network port
-    args: ['--disable-frame-rate-limit', '--disable-gpu-vsync', '--force-color-profile=srgb', '--font-render-hinting=none', '--hide-scrollbars', '--autoplay-policy=no-user-gesture-required', '--mute-audio'],
+    args: ['--disable-frame-rate-limit', '--disable-gpu-vsync', '--force-color-profile=srgb', '--font-render-hinting=none', '--hide-scrollbars', '--autoplay-policy=no-user-gesture-required', '--mute-audio', ...more],
   });
 }
 
