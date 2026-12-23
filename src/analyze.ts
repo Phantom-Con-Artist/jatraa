@@ -231,7 +231,18 @@ function sampledMoves(element: number, prop: string, points: Array<[number, numb
     if (previous && size(run) < size(previous) * 0.02 && run[0] - previous[1] < (previous[1] - previous[0]) * 0.25) previous[1] = run[1];
     else joined.push(run);
   }
-  return joined.map(([a, b]) => describeRun(element, prop, series.slice(a, b + 1), frameUs, toUs));
+  // A value that is first set and then animated from there makes one big step before the real motion.
+  const parts = joined.flatMap(([a, b]): Array<[number, number]> => {
+    if (b - a < 4) return [[a, b]];
+    const step = (i: number) => series[i + 1]![1] - series[i]![1];
+    const after = Math.max(Math.abs(step(a + 1)), Math.abs(step(a + 2)));
+    const turnsBack = Math.sign(step(a)) === -Math.sign(step(a + 1) || step(a + 2));
+    if (Math.abs(step(a)) <= after * (turnsBack ? 3 : 8)) return [[a, b]];
+    let start = a + 1;
+    while (start < b && Math.abs(step(start)) <= threshold) start++;
+    return [[a, a + 1], [start, b]];
+  });
+  return parts.map(([a, b]) => describeRun(element, prop, series.slice(a, b + 1), frameUs, toUs));
 }
 
 function describeRun(element: number, prop: string, run: Array<[number, number]>, frameUs: number, toUs: number): Move {

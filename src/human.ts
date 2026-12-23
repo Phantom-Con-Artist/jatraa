@@ -30,6 +30,7 @@ export function humanMethods(session: Session, store?: Store) {
     redo: () => session.redo(),
     focus: (focus: Focus) => { session.focus = focus; },
     still: ({ atUs, view, scale }: { atUs: number; view: 'current' | 'proposed'; scale: number }) => session.still(atUs, view, scale),
+    stills: ({ timesUs, view, scale }: { timesUs: number[]; view: 'current' | 'proposed'; scale: number }) => session.stills(timesUs, view, scale),
     pick: ({ x, y, atUs, view }: { x: number; y: number; atUs: number; view: 'current' | 'proposed' }) => session.pick(x, y, atUs, view),
     sheet: ({ id }: { id: number }) => session.sheets.get(id) ?? null,
   };

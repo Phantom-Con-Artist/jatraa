@@ -27,16 +27,25 @@ export interface RawRecording {
   audio: Array<{ atUs: number; detail: string }>;
   blindSpots: string[];
   boxes: Record<number, Array<[number, number, number, number, number]>>;
+  /** Something changed in a way that quick measuring does not notice at once, so times may be late. */
+  missed: boolean;
 }
 
 export interface PatchReport { hits: number; error?: string }
 
-export interface Picked { selector: string; text: string; box: { x: number; y: number; width: number; height: number } }
+export interface Picked {
+  selector: string;
+  text: string;
+  box: { x: number; y: number; width: number; height: number };
+  /** The elements around it, nearest first. */
+  within: string[];
+}
 
 export interface PageClock {
   now(): number;
   advance(us: number): Promise<void>;
-  startRecording(detail: boolean): void;
+  /** Thorough measuring reads every element on every frame, which is slow on large pages. */
+  startRecording(detail: boolean, thorough: boolean): void;
   stopRecording(): RawRecording;
   props(el: Element): Record<string, RawValue>;
   /** The topmost element at a point in the viewport. */
@@ -228,9 +237,35 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
     return id;
   };
 
+  // --- What may have changed -------------------------------------------------
+  // Reading the styles of a large page takes far longer than running it. Between full looks, only
+  // elements that may differ are read: those that moved, are animated or were touched by a script.
+  const INHERITED = /color|fill|stroke|font|letter|visibility|--/i;
+  const touched = new Set<Element>();
+  let lookAtAll = true;
+  const touch = (el: Element | null | undefined, inside: boolean) => {
+    if (!el) return;
+    touched.add(el);
+    if (inside) for (const child of el.querySelectorAll('*')) touched.add(child);
+  };
+  const noteMutations = (records: MutationRecord[]) => {
+    for (const { type, target, attributeName, oldValue } of records) {
+      const el = target instanceof Element ? target : target.parentElement;
+      if (el?.closest('head, style')) lookAtAll = true;
+      else if (attributeName === 'style') touch(el, INHERITED.test(`${oldValue} ${el?.getAttribute('style')}`));
+      else if (type === 'attributes' && /^(class|id|hidden|open|data-|aria-)/.test(attributeName!)) touch(el?.parentElement ?? el, true); // may restyle its siblings too
+      else touch(el, true);
+    }
+  };
+  const mutations = new MutationObserver(noteMutations);
+  // States such as :hover and :checked change without a trace in the document.
+  for (const type of ['pointerover', 'pointerdown', 'pointerup', 'click', 'keydown', 'input', 'change', 'focusin', 'focusout', 'toggle', 'scroll']) {
+    w.addEventListener(type, () => { lookAtAll = true; }, { capture: true, passive: true });
+  }
+
   // --- CSS and Web Animations ----------------------------------------------
   /** base is currentTime at sinceUs; lastSet and syncedUs describe the latest update. */
-  interface Live { raw: RawAnimation; base: number; sinceUs: number; lastSet: number; syncedUs: number; rate: number; finished: boolean; stage: string }
+  interface Live { raw: RawAnimation; target: Element; base: number; sinceUs: number; lastSet: number; syncedUs: number; rate: number; finished: boolean; stage: string }
   const live = new Map<Animation, Live>();
   const declared: RawAnimation[] = [];
   const reports: PatchReport[] = config.patches.map(() => ({ hits: 0 }));
@@ -293,7 +328,7 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
       }),
     };
     declared.push(raw);
-    live.set(a, { raw, base: at, sinceUs: now, lastSet: at, syncedUs: now, rate: a.playbackRate, finished: false, stage: '' });
+    live.set(a, { raw, target: effect.target, base: at, sinceUs: now, lastSet: at, syncedUs: now, rate: a.playbackRate, finished: false, stage: '' });
     drawNext = true;
   };
 
@@ -317,6 +352,7 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
       if (stage !== state.stage) { state.stage = stage; drawNext = true; } // it has events to send
     }
     for (const [a, state] of live) {
+      if (!state.finished) touch(state.target, INHERITED.test(Object.keys(state.raw.keyframes[0]?.values ?? {}).join()));
       if (a.playState === 'finished') state.finished = true;
       else if (a.playState === 'idle') {
         if (!state.finished) state.raw.interruptedUs = now;
@@ -409,29 +445,52 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
   let presence: RawRecording['presence'] = [];
   let present = new Set<number>();
   const last = new Map<number, Record<string, RawValue>>();
+  let where = new WeakMap<Element, DOMRect>();
+  let thorough = false;
+  let missed = false;
+  let framesSinceFull = 0;
 
   const sample = () => {
     if (!tracks) return;
+    noteMutations(mutations.takeRecords());
     const first = last.size === 0;
+    const trusted = !first && !thorough && !lookAtAll;
+    const full = !trusted || ++framesSinceFull >= 8;
+    if (full) framesSinceFull = 0;
     const seen = new Set<number>();
-    const note = (id: number, values: Record<string, RawValue>) => {
+    /** Returns whether anything is different from before. */
+    const note = (id: number, values: Record<string, RawValue>): boolean => {
       const before = last.get(id);
       const track = (tracks![id] ??= {});
+      let changed = false;
       for (const key in values) {
-        if (!before || before[key] !== values[key]) (track[key] ??= []).push([now, values[key]!]);
+        if (before && before[key] === values[key]) continue;
+        (track[key] ??= []).push([now, values[key]!]);
+        changed = true;
       }
       last.set(id, values);
+      return changed;
     };
     note(idOf(document.documentElement), { scrollX: w.scrollX, scrollY: w.scrollY });
     for (const el of document.body?.querySelectorAll('*') ?? []) {
       if (/^(script|style|template|link|meta|title|defs|br)$/.test(el.localName)) continue;
+      const { x, y, width, height } = el.getBoundingClientRect();
+      const was = where.get(el);
+      const expected = !was || touched.has(el) || was.x !== x || was.y !== y || was.width !== width || was.height !== height;
+      if (expected) where.set(el, new DOMRect(x, y, width, height));
+      if (!expected && !full) {
+        if (present.has(ids.get(el)!)) seen.add(ids.get(el)!);
+        continue;
+      }
       const cs = getComputedStyle(el);
-      if (cs.display === 'none') continue;
+      const shown = cs.display !== 'none';
+      const unexpected = trusted && !expected;
+      if (unexpected && shown !== present.has(ids.get(el)!)) missed = true;
+      if (!shown) continue;
       const id = idOf(el);
       seen.add(id);
-      note(id, props(el, cs));
+      if (note(id, props(el, cs)) && unexpected) missed = true;
       if (boxes) {
-        const { x, y, width, height } = el.getBoundingClientRect();
         const box = [x, y, width, height].map((n) => Math.round(n * 100) / 100) as [number, number, number, number];
         const track = (boxes[id] ??= []);
         if (track.at(-1)?.slice(1).join() !== box.join()) track.push([now, ...box]);
@@ -442,6 +501,8 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
       for (const id of present) if (!seen.has(id)) presence.push({ atUs: now, element: id, present: false });
     }
     present = seen;
+    touched.clear();
+    lookAtAll = false;
   };
 
   // --- Moving time ---------------------------------------------------------
@@ -475,7 +536,11 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
         await realFrame();
       }
     },
-    startRecording(detail) {
+    startRecording(detail, everything) {
+      mutations.observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true });
+      thorough = everything;
+      missed = false;
+      where = new WeakMap();
       tracks = {};
       boxes = detail ? {} : null;
       presence = [];
@@ -484,6 +549,7 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
       sample();
     },
     stopRecording() {
+      mutations.disconnect();
       const changed: RawRecording['tracks'] = {};
       for (const [id, track] of Object.entries(tracks ?? {})) {
         const kept = Object.entries(track).filter(([, points]) => points.length > 1);
@@ -503,7 +569,7 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
       count('iframe', 'content inside it is neither controlled nor described');
       const shadows = [...document.querySelectorAll('*')].filter((el) => el.shadowRoot).length;
       if (shadows) blindSpots.push(`${shadows} shadow root(s): content inside is not described`);
-      return { tracks: changed, presence, elements: infos, animations: declared, audio, blindSpots, boxes: movingBoxes };
+      return { tracks: changed, presence, elements: infos, animations: declared, audio, blindSpots, boxes: movingBoxes, missed };
     },
     props: (el) => props(el),
     pick(x, y) {
@@ -511,7 +577,9 @@ export function installClock(config: { fps: number; patches: Patch[] }): void {
       if (!el) return null;
       const { selector, text } = infos[idOf(el)]!;
       const box = el.getBoundingClientRect();
-      return { selector, text, box: { x: box.x, y: box.y, width: box.width, height: box.height } };
+      const within: string[] = [];
+      for (let up = el.parentElement; up && up !== document.body && up !== document.documentElement; up = up.parentElement) within.push(infos[idOf(up)]!.selector);
+      return { selector, text, box: { x: box.x, y: box.y, width: box.width, height: box.height }, within };
     },
     patchReport: () => reports,
   };

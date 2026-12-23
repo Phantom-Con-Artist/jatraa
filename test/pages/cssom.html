@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><style>
+:root{--shown:0}
+#veil{width:100px;height:100px;background:#e44;opacity:var(--shown)}
+</style><div id="veil"></div>
+<script>
+// Changes a rule of the stylesheet, so nothing in the document itself changes.
+const rule=document.styleSheets[0].cssRules[0];
+(function f(){const p=Math.min(Math.max((performance.now()-500)/400,0),1);rule.style.setProperty('--shown',p);if(p<1)requestAnimationFrame(f)})();
+</script>

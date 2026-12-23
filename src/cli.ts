@@ -1,19 +1,20 @@
 #!/usr/bin/env node
 import { mkdir, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { pageAddress } from './address.ts';
 import { BrowserCapture } from './browser.ts';
 import { describe } from './describe.ts';
 import { contactSheet, keyTimes } from './sheet.ts';
 import { toUs } from './timeline.ts';
 
-const USAGE = `jatraa describe <page> [--from ms] [--to ms] [--json]
+const USAGE = `jatraa app [page]
+jatraa describe <page> [--from ms] [--to ms] [--json]
 jatraa sheet <page> [--from ms] [--to ms] [--at ms,ms,...] [--selector css] [--trail] [--out file.png]
 jatraa mcp
 
-<page> is a web address or an HTML file. Both commands also take:
+app opens the window that you share with your agents, and mcp is what agents connect to.
+<page> is a web address or an HTML file. describe and sheet also take:
   --click <selector>@<ms>   click during the recording
   --fps <n>  --width <px>  --height <px>`;
 
@@ -40,9 +41,10 @@ const number = (value: string, name: string) => {
 
 if (command === 'mcp') {
   await (await import('./mcp.ts')).serve();
+} else if (command === 'app' && !values.help) {
+  await (await import('./app/launch.ts')).launch(target && pageAddress(target));
 } else if ((command === 'describe' || command === 'sheet') && target && !values.help) {
-  const url = existsSync(target) ? pathToFileURL(resolve(target)).href : target;
-  const capture = await BrowserCapture.open(url, { fps: number(values.fps, 'fps'), width: number(values.width, 'width'), height: number(values.height, 'height') });
+  const capture = await BrowserCapture.open(pageAddress(target), { fps: number(values.fps, 'fps'), width: number(values.width, 'width'), height: number(values.height, 'height') });
   try {
     for (const click of values.click ?? []) {
       const split = click.lastIndexOf('@');

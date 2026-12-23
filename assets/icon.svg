@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- A sheet of animators' paper: pencilled positions in blue, the inked one in orange, peg holes below. -->
+  <rect x="32" y="32" width="448" height="448" rx="88" fill="#26282c"/>
+  <g fill="none" stroke="#7cc4ee" stroke-width="11">
+    <circle cx="122" cy="318" r="40" opacity=".38"/>
+    <circle cx="150" cy="226" r="40" opacity=".55"/>
+    <circle cx="214" cy="152" r="40" opacity=".78"/>
+  </g>
+  <circle cx="344" cy="166" r="62" fill="#f2b04b"/>
+  <g fill="#0f1012">
+    <rect x="122" y="400" width="82" height="30" rx="10"/><circle cx="256" cy="415" r="25"/><rect x="308" y="400" width="82" height="30" rx="10"/>
+  </g>
+</svg>

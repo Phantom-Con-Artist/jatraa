@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Night ticket</title>
+<!--
+  A page to practise on. The curtain, ticket and letters move in CSS, so their bars can be dragged.
+  The seat number and the stamp are run by a script, so changing them takes an edit below.
+  Some of it is off on purpose: the ticket arrives at a constant speed, and the letters take their time.
+-->
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; display: grid; place-items: center; overflow: hidden; background: #171a3d; color: #1b1f4b; font-family: 'Arial Narrow', 'Liberation Sans Narrow', 'Roboto Condensed', Arial, sans-serif; }
+
+  #bulbs { position: absolute; top: 7vh; left: 8vw; right: 8vw; display: flex; justify-content: space-between; animation: glow 0.7s ease-in-out infinite alternate; }
+  #bulbs i { width: 14px; height: 14px; border-radius: 50%; background: #ffd35c; }
+  #bulbs i:nth-child(3n + 2) { background: #ff5fa8; }
+  #bulbs i:nth-child(3n) { background: #4fd6e8; }
+  @keyframes glow { from { opacity: 0.3; } }
+
+  .curtain { position: absolute; z-index: 2; top: 0; bottom: 0; width: 50.5%; background: repeating-linear-gradient(90deg, #a50f49 0 26px, #c4155a 26px 52px, #8a0a3b 52px 70px); }
+  #curtain-left { left: 0; animation: part-left 1.2s ease-in-out 0.1s both; }
+  #curtain-right { right: 0; animation: part-right 1.2s ease-in-out 0.1s both; }
+  @keyframes part-left { to { transform: translateX(-101%); } }
+  @keyframes part-right { to { transform: translateX(101%); } }
+
+  #ticket { display: flex; width: min(720px, 90vw); height: 300px; animation: arrive 0.9s linear 0.9s both; }
+  @keyframes arrive { from { transform: translateY(90vh) rotate(-14deg); } }
+  .main { position: relative; flex: 1; padding: 30px 36px; background: #ffc22e; border-radius: 14px 0 0 14px; }
+  .main p { font-size: 19px; }
+  h1 { display: flex; font-size: 104px; line-height: 1; letter-spacing: -0.02em; margin: 14px 0 22px; }
+  h1 span { animation: rise 0.8s ease-out both; animation-delay: calc(1.3s + var(--n) * 90ms); }
+  @keyframes rise { from { opacity: 0; transform: translateY(46px); } }
+  .seat { display: flex; align-items: baseline; gap: 10px; }
+  .seat b { font-size: 34px; min-width: 62px; }
+  #stamp { position: absolute; right: 26px; bottom: 26px; width: 108px; height: 108px; border: 5px solid #d3115e; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 21px; color: #d3115e; transform: rotate(-12deg); opacity: 0; }
+
+  #stub { display: grid; place-content: center; gap: 12px; width: 150px; border: 0; border-left: 4px dotted #171a3d; border-radius: 0 14px 14px 0; background: #ff5fa8; color: inherit; font: inherit; font-size: 19px; text-align: center; cursor: pointer; transform-origin: 0 100%; transition: transform 0.45s ease-in, opacity 0.45s linear; }
+  #stub b { font-size: 34px; }
+  #stub.torn { transform: translate(70px, 260px) rotate(38deg); opacity: 0; }
+</style>
+
+<div id="bulbs"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<div class="curtain" id="curtain-left"></div>
+<div class="curtain" id="curtain-right"></div>
+
+<div id="ticket">
+  <div class="main">
+    <p>Open-air stage, after sunset</p>
+    <h1><span style="--n:0">J</span><span style="--n:1">a</span><span style="--n:2">t</span><span style="--n:3">r</span><span style="--n:4">a</span><span style="--n:5">a</span></h1>
+    <p class="seat">Seat <b id="seat">0</b></p>
+    <div id="stamp">PAID</div>
+  </div>
+  <button id="stub"><span>Tear here</span><b>1</b></button>
+</div>
+
+<script>
+  const seat = document.getElementById('seat');
+  const stamp = document.getElementById('stamp');
+  const stub = document.getElementById('stub');
+
+  // The seat number counts up.
+  setTimeout(() => {
+    const start = performance.now();
+    requestAnimationFrame(function count(now) {
+      const p = Math.min(1, (now - start) / 700);
+      seat.textContent = Math.round(128 * (1 - (1 - p) ** 3));
+      if (p < 1) requestAnimationFrame(count);
+    });
+  }, 1700);
+
+  // The stamp lands on a spring.
+  setTimeout(() => {
+    const stiffness = 420, damping = 20;
+    let scale = 2.4, speed = 0, last = performance.now();
+    stamp.style.opacity = 1;
+    requestAnimationFrame(function land(now) {
+      for (let left = Math.min(50, now - last) / 1000; left > 0; left -= 0.001) {
+        speed += (-stiffness * (scale - 1) - damping * speed) * 0.001;
+        scale += speed * 0.001;
+      }
+      last = now;
+      stamp.style.transform = `rotate(-12deg) scale(${scale})`;
+      if (Math.abs(scale - 1) > 0.001 || Math.abs(speed) > 0.01) requestAnimationFrame(land);
+    });
+  }, 2050);
+
+  stub.addEventListener('click', () => stub.classList.add('torn'));
+</script>
+</html>

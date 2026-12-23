@@ -129,7 +129,6 @@ export class Session extends EventEmitter<{ state: []; notify: [{ title: string;
   async open(by: Who, page: PageSettings, name = 'The human'): Promise<void> {
     if (JSON.stringify(page) === JSON.stringify(this.#page)) { await this.reload(by); return; }
     this.#busy = `Opening ${page.url}`;
-    this.#error = null;
     this.#changed();
     try {
       await this.#enqueue(async () => {
@@ -140,6 +139,7 @@ export class Session extends EventEmitter<{ state: []; notify: [{ title: string;
         this.#work = work;
         const sameAddress = this.#page?.url === page.url;
         this.#page = page;
+        this.#error = null;
         this.#version++;
         this.#done = [];
         this.#undone = [];
@@ -156,9 +156,7 @@ export class Session extends EventEmitter<{ state: []; notify: [{ title: string;
       });
       if (by === 'human') this.#tell(`${name} opened ${page.url}`);
       this.#refresh();
-    } catch (error) {
-      this.#error = message(error);
-      throw error;
+      this.#preview();
     } finally {
       this.#busy = null;
       this.#changed();
@@ -253,7 +251,10 @@ export class Session extends EventEmitter<{ state: []; notify: [{ title: string;
 
   /** A change made directly. Later changes to the same motion replace the earlier values. */
   change(patch: Patch): void {
-    const same = this.#items.findLast((i): i is Change => i.type === 'change' && i.by === 'human' && i.status === 'accepted' && i.patch.selector === patch.selector && i.patch.name === patch.name);
+    const active = this.#items.filter((i): i is Change => i.type === 'change' && (i.status === 'accepted' || i.status === 'pending'));
+    const latest = active.findLastIndex((c) => c.by === 'human' && c.patch.selector === patch.selector && c.patch.name === patch.name);
+    // Later changes win, so an earlier entry can only be updated while no agent's change comes after it.
+    const same = active.slice(latest + 1).some((c) => c.by === 'ai') ? undefined : active[latest];
     if (same) {
       const before = same.patch;
       const after = { ...before, ...patch };
@@ -265,9 +266,8 @@ export class Session extends EventEmitter<{ state: []; notify: [{ title: string;
   }
 
   /** Asks for something only a source edit can do. Asking again for the same motion replaces the request. */
-  wish({ selector, atUs, props, text, startUs, durationUs }: { selector: string; atUs: number; props: string; text: string; startUs: number; durationUs: number }): void {
-    const same = this.#items.find((i): i is Note => i.type === 'note' && !i.done && !!i.wish && i.selector === selector && i.wish.props === props);
-    const wish = { props, startUs, durationUs };
+  wish({ selector, atUs, text, ...wish }: { selector: string; atUs: number; text: string } & NonNullable<Note['wish']>): void {
+    const same = this.#items.find((i): i is Note => i.type === 'note' && !i.done && !!i.wish && i.selector === selector && i.wish.props === wish.props);
     if (same) {
       const before = { text: same.text, wish: same.wish, atUs: same.atUs };
       const after = { text, wish, atUs };
@@ -339,6 +339,19 @@ export class Session extends EventEmitter<{ state: []; notify: [{ title: string;
       await work.configure(this.#scene({ pending: view === 'proposed' }));
       await work.seek(atUs);
       return work.screenshot(undefined, scale);
+    });
+  }
+
+  /** Exact images of several moments, for a closer look than the film gives. */
+  async stills(timesUs: number[], view: 'current' | 'proposed', scale: number): Promise<Buffer[]> {
+    return this.#turn(async (work) => {
+      await work.configure(this.#scene({ pending: view === 'proposed' }));
+      const images: Buffer[] = [];
+      for (const us of timesUs) {
+        await work.seek(us);
+        images.push(await work.screenshot(undefined, scale));
+      }
+      return images;
     });
   }
 
@@ -479,7 +492,7 @@ export class Session extends EventEmitter<{ state: []; notify: [{ title: string;
       const scene = { ...base, patches: [...base.patches, patch] };
       try {
         await work.configure(scene);
-        const after = await work.record(fromUs, toUs);
+        const after = await work.record(fromUs, toUs, { detail: this.shared });
         const report = (await work.patchReport()).at(-1)!;
         if (report.error) throw new Error(`That patch is not valid: ${report.error}`);
         if (patch.selector && !report.hits) { await work.configure(this.#scene()); return null; }
@@ -612,9 +625,25 @@ export class Session extends EventEmitter<{ state: []; notify: [{ title: string;
       if (previous?.key === current.key || (previous && (previous.fromUs !== current.fromUs || previous.toUs !== current.toUs))) previous = null;
       if (old?.key !== current.key) this.#error = null;
       this.#shots = { current, proposed, previous };
-      this.studio.want([current, proposed, previous].filter((s) => s !== null));
+      const shots = [current, proposed, previous].filter((s) => s !== null);
+      for (const shot of shots) {
+        const known = this.#known.get(shot.key);
+        if (known?.boxes) this.studio.offer(shot, known); // the window needs the detail, which agents do without
+      }
+      this.studio.want(shots);
     }
     this.#changed();
+  }
+
+  /** The page that was just opened can tell its motion while the studio is still opening its own. */
+  #preview(): void {
+    const shot = this.#shots.current;
+    if (!shot || !this.studio || this.studio.takes.get(shot.key)?.timeline) return;
+    this.studio.expect(shot, this.#turn(async (work) => {
+      if (this.#shots.current?.key !== shot.key) throw new Error('Something else is wanted by now');
+      await work.configure(shot.scene);
+      return work.record(shot.fromUs, shot.toUs, { detail: true });
+    }));
   }
 
   #changed(): void {

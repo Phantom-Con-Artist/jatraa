@@ -67,5 +67,6 @@ test('addresses are understood the way people type them', () => {
   assert.equal(pageAddress('https://gsap.com'), 'https://gsap.com/');
   assert.match(pageAddress('test/pages/three.html'), /^file:\/\/\/.*three\.html$/);
   assert.throws(() => pageAddress('/no/such/file.html'), /There is no file/);
+  assert.throws(() => pageAddress('indx.html'), /There is no file/);
   assert.throws(() => pageAddress('hello world'), /not an address/);
 });

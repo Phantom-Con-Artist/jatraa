@@ -6,7 +6,7 @@ import { Browser as BrowserName, computeExecutablePath, install } from '@puppete
 import puppeteer, { type Browser, type BrowserContext, type CDPSession, type Page } from 'puppeteer-core';
 import { PUPPETEER_REVISIONS } from 'puppeteer-core/internal/revisions.js';
 import { analyze } from './analyze.ts';
-import type { Action, Box, Capture, Inspection, Patch, Scene, TimedAction } from './capture.ts';
+import { describeAction, type Action, type Box, type Capture, type Inspection, type Patch, type Scene, type TimedAction } from './capture.ts';
 import { installClock, type PageClock, type PatchReport, type Picked, type RawRecording } from './clock.ts';
 import { formatMs, type Timeline } from './timeline.ts';
 
@@ -41,6 +41,20 @@ export async function launchBrowser(onDownload?: (fraction: number) => void): Pr
   });
 }
 
+/** Says in plain words why a page did not open. */
+function explain(error: Error, url: string): Error {
+  const { host } = new URL(url);
+  const reasons: Array<[RegExp, string]> = [
+    [/ERR_CONNECTION_REFUSED/, `Nothing answers at ${host}. Is its server running?`],
+    [/ERR_NAME_NOT_RESOLVED/, `There is no site called ${host}`],
+    [/ERR_(INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|NETWORK_CHANGED)/, `${host} cannot be reached. Is there a network connection?`],
+    [/ERR_FILE_NOT_FOUND/, `There is no file at ${decodeURI(url.slice(7))}`],
+    [/timeout/i, `${host} did not answer within 30 seconds`],
+  ];
+  const reason = reasons.find(([pattern]) => pattern.test(error.message));
+  return reason ? new Error(reason[1], { cause: error }) : error;
+}
+
 export class BrowserCapture implements Capture {
   readonly url: string;
   readonly fps: number;
@@ -65,6 +79,8 @@ export class BrowserCapture implements Capture {
   #quietAfterLoad = false;
   /** Where the page went by itself, if it did. */
   #strayed: string | undefined;
+  /** This page changes in ways that only reading every element on every frame notices in time. */
+  #thorough = false;
   #landed = '';
 
   private constructor(url: string, browser: Browser, ownsBrowser: boolean, context: BrowserContext, page: Page, cdp: CDPSession, options: Required<OpenOptions>) {
@@ -119,7 +135,7 @@ export class BrowserCapture implements Capture {
       await this.#cdp.send('Animation.setPlaybackRate', { playbackRate: 0 });
       const { protocol, origin } = new URL(this.url);
       await this.#cdp.send('Storage.clearDataForOrigin', { origin: protocol === 'file:' ? 'file://' : origin, storageTypes: 'cookies,local_storage,indexeddb,cache_storage,service_workers' });
-      await this.#page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await this.#page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch((error: Error) => { throw explain(error, this.url); });
       // One stuck image or tracker should not block the page, so these waits give up quietly.
       const upTo = (ms: number, wait: Promise<unknown>) => {
         let timer: NodeJS.Timeout;
@@ -176,7 +192,10 @@ export class BrowserCapture implements Capture {
     }
   }
 
-  async #seek(us: number) {
+  async #seek(time: number) {
+    // A time typed as 66.666ms means the frame at 66.667ms. Leaving the frame grid costs a reload later on.
+    const grid = this.snap(time);
+    const us = Math.abs(grid - time) <= 1 ? grid : time;
     const nextFrame = Math.round(((Math.floor((this.#now * this.fps) / 1e6 + 1e-6) + 1) * 1e6) / this.fps);
     if (us < this.#now || (this.#offGrid && us >= nextFrame)) await this.#load();
     while (this.#performed < this.#actions.length && this.#actions[this.#performed]!.atUs <= us) {
@@ -225,9 +244,13 @@ export class BrowserCapture implements Capture {
     const latest = this.#actions[this.#performed - 1];
     if (this.#now > begin || this.#offGrid || (latest && latest.atUs >= from)) await this.#load();
     if (begin > this.#now) await this.seek(begin);
-    await this.#page.evaluate((d) => __jatraa.startRecording(d), detail);
+    await this.#page.evaluate((d, t) => __jatraa.startRecording(d, t), detail, this.#thorough);
     await this.seek(to);
     const raw: RawRecording = await this.#page.evaluate(() => __jatraa.stopRecording());
+    if (raw.missed && !this.#thorough) {
+      this.#thorough = true;
+      return this.record(fromUs, toUs, { detail });
+    }
     return analyze(raw, {
       source: this.url, viewport: this.viewport, fps: this.fps, fromUs: from, toUs: to, detail,
       actions: this.#actions.map(({ atUs, action }) => ({ atUs, detail: describeAction(action) })),
@@ -321,8 +344,4 @@ export class BrowserCapture implements Capture {
   async close() {
     await (this.#ownsBrowser ? this.browser.close() : this.#context.close()).catch(() => {}); // it may be gone already
   }
-}
-
-export function describeAction({ type, ...rest }: Action): string {
-  return `${type} ${Object.values(rest).join(' ')}`;
 }

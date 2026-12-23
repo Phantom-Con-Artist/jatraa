@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { pageAddress } from './address.ts';
-import { describeAction } from './browser.ts';
-import type { Action } from './capture.ts';
+import { describeAction, type Action } from './capture.ts';
 import { describe } from './describe.ts';
 import type { Agent, Looking, Session } from './session.ts';
 import { MAX_FRAMES } from './sheet.ts';

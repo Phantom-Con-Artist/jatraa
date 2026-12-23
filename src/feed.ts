@@ -1,5 +1,4 @@
-import { describeAction } from './browser.ts';
-import type { Patch, TimedAction } from './capture.ts';
+import { describeAction, type Patch, type TimedAction } from './capture.ts';
 import { formatMs } from './timeline.ts';
 
 /** The two sides of a session. Only the app's own window speaks as the human. */
@@ -23,7 +22,7 @@ export interface Note extends Entry, Pin {
   replyTo?: number;
   done: boolean;
   /** Set when the human reshaped script-driven motion, which only a source edit can change. */
-  wish?: { props: string; startUs: number; durationUs: number };
+  wish?: { props: string; startUs: number; durationUs: number; easing?: string };
 }
 
 export interface Change extends Entry {

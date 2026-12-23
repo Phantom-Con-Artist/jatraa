@@ -44,13 +44,15 @@ export function makeShot(shot: Omit<Shot, 'key'>): Shot {
 export class Studio extends EventEmitter<{ timeline: [Take]; frame: [Take, number]; end: [Take] }> {
   readonly takes = new Map<string, Take>();
   #browser: () => Promise<Browser>;
-  #cameras: BrowserCapture[] = [];
+  #cameras: Array<Promise<BrowserCapture>> = [];
   /** The page and version the cameras have open. */
   #page = '';
   #version = 0;
   #wanted: Shot[] = [];
   #current: { key: string; abort: AbortController } | null = null;
   #work: Promise<void> | null = null;
+  /** Shots whose timeline is being recorded elsewhere, until it is there or has failed. */
+  #elsewhere = new Map<string, Promise<void>>();
   #closed = false;
 
   constructor(browser: () => Promise<Browser>) {
@@ -80,7 +82,10 @@ export class Studio extends EventEmitter<{ timeline: [Take]; frame: [Take, numbe
     }
   }
 
-  async #film(shot: Shot, signal: AbortSignal) {
+  /** A shot's take. One that was cut short earlier carries on where it stopped. */
+  #take(shot: Shot): Take {
+    const known = this.takes.get(shot.key);
+    if (known) return known;
     const frameUs = 1e6 / shot.page.fps;
     const first = Math.round(shot.fromUs / frameUs);
     const last = Math.round(shot.toUs / frameUs);
@@ -88,32 +93,52 @@ export class Studio extends EventEmitter<{ timeline: [Take]; frame: [Take, numbe
     const timesUs: number[] = [];
     for (let n = first; n < last; n += step) timesUs.push(Math.round(n * frameUs));
     timesUs.push(Math.round(last * frameUs));
-
-    const take = this.takes.get(shot.key) ?? { key: shot.key, timesUs, timeline: null, frames: new Map<number, Buffer>(), done: false };
+    const take: Take = { key: shot.key, timesUs, timeline: null, frames: new Map(), done: false };
     this.takes.set(shot.key, take);
-    // A take that was cut short earlier carries on where it stopped.
-    const missing = timesUs.filter((t) => !take.frames.has(t));
-    const film = async (camera: BrowserCapture) => {
-      for (let us; !signal.aborted && (us = missing.shift()) !== undefined;) {
-        await camera.seek(us);
-        take.frames.set(us, await camera.screenshot(undefined, 1, 'jpeg'));
-        if (!signal.aborted) this.emit('frame', take, us);
-      }
+    return take;
+  }
+
+  /** Uses a timeline recorded elsewhere, which may be ready before any camera is. */
+  offer(shot: Shot, timeline: Timeline): void {
+    const take = this.#take(shot);
+    if (take.timeline) return;
+    take.timeline = timeline;
+    this.emit('timeline', take);
+  }
+
+  /** Leaves recording to someone else, so that every camera can film. If that fails, a camera records after all. */
+  expect(shot: Shot, timeline: Promise<Timeline>): void {
+    const settled = timeline.then((t) => this.offer(shot, t), () => {}).finally(() => this.#elsewhere.delete(shot.key));
+    this.#elsewhere.set(shot.key, settled);
+  }
+
+  async #film(shot: Shot, signal: AbortSignal) {
+    const take = this.#take(shot);
+    const missing = take.timesUs.filter((t) => !take.frames.has(t));
+    let recording = false;
+    const record = async (camera: BrowserCapture) => {
+      await this.#elsewhere.get(shot.key);
+      if (!take.timeline && !signal.aborted) this.offer(shot, await camera.record(shot.fromUs, shot.toUs, { detail: true }));
     };
     try {
-      await this.#prepare(shot);
-      const [lead, ...others] = this.#cameras;
-      await Promise.all([
-        (async () => {
-          await lead!.configure(shot.scene);
-          if (!take.timeline && !signal.aborted) {
-            take.timeline = await lead!.record(shot.fromUs, shot.toUs, { detail: true });
-            this.emit('timeline', take);
-          }
-          await film(lead!);
-        })(),
-        ...others.map(async (camera) => { await camera.configure(shot.scene); await film(camera); }),
-      ]);
+      const failures: unknown[] = [];
+      const cameras = this.#prepare(shot);
+      await Promise.all(cameras.map(async (ready) => {
+        const camera = await ready.catch((error) => { failures.push(error); });
+        if (failures.length === cameras.length) throw failures[0];
+        if (!camera || signal.aborted) return; // one page that did not open only makes filming slower
+        await camera.configure(shot.scene);
+        const records = !recording && !take.timeline;
+        recording ||= records;
+        const later = this.#elsewhere.has(shot.key);
+        if (records && !later) await record(camera);
+        for (let us; !signal.aborted && (us = missing.shift()) !== undefined;) {
+          await camera.seek(us);
+          take.frames.set(us, await camera.screenshot(undefined, 1, 'jpeg'));
+          if (!signal.aborted) this.emit('frame', take, us);
+        }
+        if (records && later) await record(camera);
+      }));
       if (signal.aborted) return;
     } catch (error) {
       await this.#dismiss();
@@ -124,25 +149,27 @@ export class Studio extends EventEmitter<{ timeline: [Take]; frame: [Take, numbe
     this.emit('end', take);
   }
 
-  async #prepare({ page, version }: Shot) {
+  /** The cameras, each as soon as it has the right version of the page open. */
+  #prepare({ page, version }: Shot): Array<Promise<BrowserCapture>> {
     const key = JSON.stringify(page);
     if (this.#page !== key || !this.#cameras.length) {
-      await this.#dismiss();
-      const browser = await this.#browser();
-      const opened = await Promise.allSettled(Array.from({ length: cameraCount }, () => BrowserCapture.open(page.url, page, browser)));
-      this.#cameras = opened.flatMap((o) => (o.status === 'fulfilled' ? o.value : []));
-      const failed = opened.find((o) => o.status === 'rejected');
-      if (failed) throw failed.reason;
+      const before = this.#dismiss();
+      const open = async () => { await before; return BrowserCapture.open(page.url, page, await this.#browser()); };
+      this.#cameras = Array.from({ length: cameraCount }, open);
       this.#page = key;
     } else if (this.#version !== version) {
-      await Promise.all(this.#cameras.map((c) => c.reload()));
+      this.#cameras = this.#cameras.map(async (ready) => { const camera = await ready; await camera.reload(); return camera; });
     }
     this.#version = version;
+    for (const camera of this.#cameras) camera.catch(() => {}); // whoever films next hears about it
+    return this.#cameras;
   }
 
   async #dismiss() {
-    await Promise.all(this.#cameras.splice(0).map((c) => c.close()));
+    const cameras = this.#cameras;
+    this.#cameras = [];
     this.#page = '';
+    await Promise.all(cameras.map((ready) => ready.then((camera) => camera.close(), () => {})));
   }
 
   async close() {

@@ -1,9 +1,10 @@
 {
   "name": "jatraa",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Lets AI agents that can't watch video understand and control animation.",
+  "description": "See, discuss and change web animation together with AI agents that cannot watch video.",
   "type": "module",
+  "main": "src/app/main.ts",
   "engines": {
     "node": ">=24"
   },
@@ -11,7 +12,9 @@
     "jatraa": "src/cli.ts"
   },
   "scripts": {
-    "test": "node --test test/*.test.ts",
+    "start": "npm run build && electron .",
+    "build": "node scripts/build-ui.ts",
+    "test": "npm run build && node --test --test-concurrency=4 test/*.test.ts",
     "typecheck": "tsc",
     "mcp": "node src/cli.ts mcp"
   },
@@ -22,8 +25,16 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@fontsource/ibm-plex-mono": "5.3.2",
+    "@fontsource/ibm-plex-sans": "5.3.1",
     "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "electron": "45.8.2",
+    "esbuild": "0.28.2",
     "gsap": "3.15.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "7.1.2"
   }
 }

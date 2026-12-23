@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { listen } from '../src/link.ts';
 import { Session } from '../src/session.ts';
-import { pageUrl } from './helpers.ts';
+import { folder, pageUrl } from './helpers.ts';
 
 /** Starts the real MCP server the way an agent's client does. */
 async function agent(socket: string) {
@@ -22,14 +20,8 @@ async function agent(socket: string) {
   return { client, call };
 }
 
-function socketFile() {
-  const dir = mkdtempSync(join(tmpdir(), 'jatraa-link-'));
-  process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
-  return join(dir, 'app.sock');
-}
-
 test('alone, an agent can open, describe, view, act and patch', async () => {
-  const { call } = await agent(socketFile());
+  const { call } = await agent(join(folder(), 'app.sock'));
   assert.equal((await call('describe')).isError, true, 'needs a page first');
   await call('open', { url: pageUrl('click') });
   assert.match((await call('act', { type: 'click', selector: '#open', atMs: 500 })).content[0].text, /500ms/);
@@ -46,7 +38,7 @@ test('alone, an agent can open, describe, view, act and patch', async () => {
 });
 
 test('with the app open, the agent shares its page until the app closes', async () => {
-  const path = socketFile();
+  const path = join(folder(), 'app.sock');
   const session = new Session({ shared: true });
   after(() => session.close());
   const server = await listen(session, path);

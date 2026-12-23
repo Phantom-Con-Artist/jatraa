@@ -6,6 +6,10 @@ export type Action =
   | { type: 'press'; key: string }
   | { type: 'scroll'; y: number };
 
+export function describeAction({ type, ...rest }: Action): string {
+  return `${type} ${Object.values(rest).join(' ')}`;
+}
+
 export interface TimedAction { atUs: number; action: Action }
 
 /** A change to try out. It survives seeking, but never touches the source files. */
