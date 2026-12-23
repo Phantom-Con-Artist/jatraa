@@ -1,6 +1,9 @@
 import { checkId, closest, EditError, looseKeys, nameFor, readEffect, readKeys, readLayer, readParams, readProperty, readTime, readUnits, readValue } from './check-value.ts';
 import { bezierOf } from './ease.ts';
+import { happenings } from './events.ts';
+import { rand } from './expr.ts';
 import { COPIES, EFFECTS, isAnimated, specsOf, walk, type Animated, type Effect, type Film, type Key, type Layer, type Marker, type Spec } from './format.ts';
+import { MOVES, type Making } from './library/moves.ts';
 import { invert, multiply, place, project } from './matrix.ts';
 import { Scene } from './scene.ts';
 import { layersFromSvg } from './svg.ts';
@@ -10,7 +13,7 @@ export { EditError } from './check-value.ts';
 export type Edit = Record<string, unknown>;
 export interface Outcome { film: Film; /** What to know besides that it worked. */ notes: string[]; /** Layers touched, for whoever is watching. */ touched: string[] }
 
-const VERBS = ['add', 'set', 'key', 'unkey', 'remove', 'order', 'shift', 'retime', 'copy', 'rename', 'group', 'ungroup', 'split', 'draw', 'undraw', 'film', 'mark', 'unmark'] as const;
+const VERBS = ['add', 'set', 'key', 'unkey', 'move', 'remove', 'order', 'shift', 'stagger', 'land', 'retime', 'copy', 'rename', 'group', 'ungroup', 'split', 'draw', 'undraw', 'film', 'mark', 'unmark'] as const;
 
 /** A copy of the film in which only what is touched is new, so that everything else stays recognisably the same. */
 class Draft {
@@ -324,6 +327,77 @@ const ACTIONS: Record<(typeof VERBS)[number], (draft: Draft, edit: Edit) => void
       if (keys.length === now.keys.length) throw new EditError(`${slot.what} has no key there. It has keys at ${now.keys.map((k) => k.t).join(', ')}`);
       if (keys.length > 1 || (keys.length && now.expr)) slot.put({ ...now, keys });
       else slot.put(now.expr ? { expr: now.expr } : (keys[0] ?? now.keys.at(-1)!).v);
+    }
+  },
+
+  /** A ready-made movement from the library, turned into ordinary edits. */
+  move(draft, edit) {
+    const { move: name, on, to, at, T, length, out, step, ...given } = edit;
+    const move = MOVES[name as string];
+    if (!move) { const near = closest(String(name), Object.keys(MOVES)); throw new EditError(`There is no move "${String(name)}".${near ? ` Did you mean "${near}"?` : ''} There are ${Object.keys(MOVES).join(', ')}`); }
+    const isCamera = move.kind === 'camera';
+    const ids = on === undefined && isCamera ? [null] : list(on, `move "${String(name)}": on`).map((id) => draft.find(id));
+    const specs = move.params;
+    // A move may use the same word for something of its own.
+    const all: Record<string, unknown> = { ...given, ...(step !== undefined && 'step' in specs ? { step } : {}), ...(to !== undefined && 'to' in specs ? { to } : {}) };
+    const p = { ...Object.fromEntries(Object.entries(specs).map(([key, spec]) => [key, spec.rest])), ...readParams(Object.fromEntries(Object.entries(specs).map(([key, spec]) => [key, { ...spec, still: true }])), all, draft.film, `move "${String(name)}"`, `"${String(name)}"`) };
+    for (const [k, id] of ids.entries()) {
+      const layer = id === null ? { id: '', type: 'camera' as const } : draft.peek(id);
+      if (id !== null && !isCamera && (layer.type === 'sound' || layer.type === 'camera' && name !== 'shake')) throw new EditError(`"${String(name)}" needs something that can be seen, and ${id} is a ${layer.type} layer`);
+      if (move.on && id !== null && !move.on.includes(layer.type)) throw new EditError(`"${String(name)}" works on ${move.on.join(' and ')} layers, and ${id} is a ${layer.type} layer`);
+      if (out && move.kind !== 'in and out') throw new EditError(`"${String(name)}" has no way out`);
+      const start = id === null ? 0 : draft.startOf(id);
+      const whole = id === null ? draft.film.length : draft.lengthOf(id);
+      const long = length === undefined ? move.length : readTime(draft.film, length, 'length');
+      const later = ids.length > 1 ? k * (step === undefined ? 80 : readTime(draft.film, step, 'step')) : 0;
+      // On the way in a move begins with the layer, on the way out it ends with it.
+      const begin = (T !== undefined ? readTime(draft.film, T, 'T') - start : at !== undefined ? readTime(draft.film, at, 'at') : out || move.kind === 'join' ? whole - long : 0) + later;
+      const making: Making = { film: draft.film, id: id ?? '', layer, at: tidy(begin), length: tidy(long), out: !!out, p, start, name: (base) => { let own = base; for (let n = 2; draft.ids.has(own); n++) own = `${base}${n}`; return own; } };
+      if (move.kind === 'join') {
+        if (to === undefined) throw new EditError(`"${String(name)}" joins two layers: name the one that comes with "to"`);
+        const other = draft.find(to);
+        if (draft.parentOf(other) !== draft.parentOf(id!)) throw new EditError(`${id} and ${other} have to be next to each other, in the same group or both at the top`);
+        // The one that comes starts with the join, whatever its time was.
+        const next = draft.layer(other);
+        const from = tidy((layer.at ?? 0) + begin);
+        if ((next.at ?? 0) > from || !next.at) { if (from) next.at = from; else delete next.at; }
+        making.next = { id: other, layer: draft.peek(other), at: tidy(from - (next.at ?? 0)), start: draft.startOf(other) };
+      }
+      let made: Edit[];
+      try { made = move.make(making); } catch (error) { throw new EditError(`"${String(name)}" ${id ? `on ${id} ` : ''}${(error as Error).message}`); }
+      for (const one of made) { const verb = Object.keys(one).find((key): key is 'add' | 'set' | 'order' => key === 'add' || key === 'set' || key === 'order')!; ACTIONS[verb](draft, one); }
+    }
+  },
+
+  /** Lets layers start one after another. */
+  stagger(draft, edit) {
+    only(edit, 'stagger', ['by', 'order', 'T', 'seed']);
+    const ids = list(edit.stagger, 'stagger').map((id) => draft.find(id));
+    const by = readTime(draft.film, edit.by ?? 80, 'by');
+    const order = edit.order ?? 'forward';
+    if (!['forward', 'backward', 'center', 'edges', 'random'].includes(order as string)) throw new EditError('order is forward, backward, center, edges or random');
+    const first = edit.T === undefined ? Math.min(...ids.map((id) => draft.startOf(id))) : readTime(draft.film, edit.T, 'T');
+    const middle = (ids.length - 1) / 2;
+    const mixed = ids.map((_, i) => i).sort((a, b) => rand(a, Number(edit.seed ?? 1)) - rand(b, Number(edit.seed ?? 1)));
+    for (const [i, id] of ids.entries()) {
+      const rank = order === 'backward' ? ids.length - 1 - i : order === 'center' ? Math.abs(i - middle) - (ids.length % 2 ? 0 : 0.5) : order === 'edges' ? middle - Math.abs(i - middle) : order === 'random' ? mixed.indexOf(i) : i;
+      const parent = draft.parentOf(id);
+      draft.layer(id).at = tidy(first + rank * by - (parent ? draft.startOf(parent) : 0));
+    }
+  },
+
+  /** Moves layers in time so that they arrive at a moment. */
+  land(draft, edit) {
+    only(edit, 'land', ['on', 'early']);
+    const T = readTime(draft.film, edit.on, 'on') - (edit.early === undefined ? 0 : readTime(draft.film, edit.early, 'early'));
+    for (const id of list(edit.land, 'land').map((name) => draft.find(name))) {
+      const layer = draft.peek(id);
+      const own = new Set([...walk([layer])].map(({ layer: l }) => l.id));
+      const arrives = layer.type === 'sound' ? (typeof layer.lands === 'number' && layer.lands >= 0 ? layer.lands : draft.startOf(id)) : happenings(draft.film).find((h) => own.has(h.layer) && (h.kind === 'lands' || h.kind === 'parts done'))?.T;
+      if (arrives === undefined) throw new EditError(`Nothing in ${id} arrives anywhere, so it cannot land. Give it keys first, or use shift`);
+      if (layer.type === 'sound' && typeof layer.lands === 'number' && layer.lands >= 0) { const parent = draft.parentOf(id); draft.layer(id).lands = tidy(T - (parent ? draft.startOf(parent) : 0)); continue; }
+      const at = tidy((layer.at ?? 0) + T - arrives);
+      if (at) draft.layer(id).at = at; else delete (draft.layer(id) as Partial<Layer>).at;
     }
   },
 

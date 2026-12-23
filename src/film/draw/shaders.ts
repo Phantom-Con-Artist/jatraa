@@ -100,10 +100,12 @@ vec4 stroke() { vec4 c = uLineKind == 0 ? uStroke : stops(along(uLineKind, uLine
 vec2 mask(vec2 uv) {
   if (vLook.y > 0.05) {
     // Soft parts read a wide bell of the mask, from a smaller version of it when the bell is large.
-    vec2 texel = 1.0 / vec2(textureSize(uTex, 0));
-    float level = max(0.0, log2(vLook.y * 0.55));
+    // The bell is never smaller than the pixel, or thin strokes would fall between the points it reads.
+    vec2 size = vec2(textureSize(uTex, 0)), texel = 1.0 / size;
+    float foot = 0.35 * max(length(dFdx(uv) * size), length(dFdy(uv) * size)), soft = sqrt(vLook.y * vLook.y + foot * foot);
+    float level = max(0.0, log2(soft * 0.55));
     vec2 sum = vec2(0.0); float all = 0.0;
-    for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) { vec2 d = vec2(x, y) * 0.8; float w = exp(-0.5 * dot(d, d)); sum += w * textureLod(uTex, uv + d * vLook.y * texel, level).rg; all += w; }
+    for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) { vec2 d = vec2(x, y) * 0.8; float w = exp(-0.5 * dot(d, d)); sum += w * textureLod(uTex, uv + d * soft * texel, level).rg; all += w; }
     return sum / all;
   }
   vec2 a = dFdx(uv), b = dFdy(uv);
@@ -127,14 +129,15 @@ void main() {
     if (uBoil.x > 0.0) uv += (vec2(fbm(vec3(vP / uBoil.y, uBoil.z), 2), fbm(vec3(vP / uBoil.y + 40.0, uBoil.z), 2)) - 0.5) * 2.0 * uBoil.x / (uBox.zw - uBox.xy);
     c = texture(uTex, uv, -0.5);
     vec2 mid = (uBox.xy + uBox.zw) * 0.5;
-    c *= uRadius > 0.0 ? edge(roundBox(vP - mid, uHalf, uRadius)) : sharpBox(vP - mid, uHalf);
+    c *= uRadius > 0.0 ? min(edge(roundBox(vP - mid, uHalf, uRadius)), sharpBox(vP - mid, uHalf)) : sharpBox(vP - mid, uHalf);
   } else {
     float inside, line = 0.0;
     if (uKind == 0) { vec2 m = mask(vUv); inside = m.r; line = m.g; }
     else {
-      float d = uKind == 2 ? roundBox(vP, uHalf, uRadius) : ellipse(vP, uHalf);
-      inside = uKind == 2 && uRadius <= 0.0 ? sharpBox(vP, uHalf) : edge(d);
-      if (uLine > 0.0) line = edge(abs(d) - uLine * 0.5);
+      // The straight box around it keeps shapes that are squeezed to nothing from smearing over the frame.
+      float d = uKind == 2 ? roundBox(vP, uHalf, uRadius) : ellipse(vP, uHalf), box = sharpBox(vP, uHalf);
+      inside = uKind == 2 && uRadius <= 0.0 ? box : min(edge(d), box);
+      if (uLine > 0.0) line = min(edge(abs(d) - uLine * 0.5), sharpBox(vP, uHalf + uLine * 0.5));
     }
     vec4 f = fill() * inside, s = line > 0.0 ? stroke() * line : vec4(0.0);
     c = uFillOnTop ? f + s * (1.0 - f.a) : s + f * (1.0 - s.a);

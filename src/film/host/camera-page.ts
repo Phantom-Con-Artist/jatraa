@@ -1,4 +1,6 @@
 import { check } from '../draw/check.ts';
+import { expect, type Claimed } from '../draw/expect.ts';
+import { colorsIn, energyOf, pictureColors } from '../draw/pixels.ts';
 import { compared, drawn, look, type LookParams } from '../draw/look.ts';
 import { seenAt, trackOf } from '../draw/measure.ts';
 import { Projector } from '../draw/projector.ts';
@@ -40,6 +42,10 @@ const works: Record<string, (params: any) => Promise<Answer>> = {
   async seen({ T, parts }: { T: number; parts?: boolean }) { await ready(T); return seenAt(projector, T, { parts }); },
   async tracks({ layers, times }: { layers: string[]; times: number[] }) { await ready(times[0] ?? 0); return trackOf(projector, layers, times); },
   async check(params) { return check(projector, params); },
+  async expect({ list }: { list: Claimed[] }) { return expect(projector, list); },
+  async colors(params) { return colorsIn(projector, params); },
+  async palette({ url, most }: { url: string; most?: number }) { return pictureColors(url.startsWith('/') || url.startsWith('http') ? url : base + url, most); },
+  async energy(params) { return energyOf(projector, params); },
   async values({ T, layers }: { T: number; layers: string[] }) { return valuesAt(projector.scene!, T, layers); },
   /** One frame as raw bytes for the encoder. */
   async frame({ T, scale, samples, most, pixels, bare = pixels.startsWith('rgba') }: { T: number; scale: number; samples?: number; most?: number; pixels: 'yuv420p' | 'yuv420p10le' | 'rgba' | 'rgba64le'; bare?: boolean }) {

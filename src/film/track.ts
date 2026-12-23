@@ -160,3 +160,15 @@ export function readTrack(track: Track, t: number, env: (value: unknown) => Env)
     default: return String(made);
   }
 }
+
+/** Whether the value stays as it is around this moment, so that it is worth drawing with care. */
+export function standsStill({ keys, expr, template }: Track, t: number): boolean {
+  if (expr || template) return false;
+  if (!keys || t <= keys[0]!.t) return true;
+  let k = keys.length - 1;
+  while (keys[k]!.t > t) k--;
+  const next = keys[k + 1];
+  if (next && next.ease !== 'hold' && JSON.stringify(next.v) !== JSON.stringify(keys[k]!.v)) return false;
+  for (let j = k; j > 0; j--) if (isSpring(keys[j]!.ease)) { const spring = springOf(keys[j]!.ease, (keys[j]!.t - keys[j - 1]!.t) / 1000)!; if (Math.min(1, spring.damping) * spring.omega * ((t - keys[j - 1]!.t) / 1000) < 14) return false; }
+  return true;
+}

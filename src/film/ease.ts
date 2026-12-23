@@ -28,20 +28,27 @@ export const SPECIAL = ['hold', 'smooth', 'spring', 'bounce.out', 'elastic.out']
 
 const FAMILIES: Record<string, string> = { quad: 'power1', cubic: 'power2', quart: 'power3', quint: 'power4' };
 const SPRING = /^spring(?:\(\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\))?$/;
-const STEPS = /^steps\(\s*(\d+)\s*\)$/;
+const STEPS = /^steps\(\s*(\d+)\s*(?:,\s*(?:jump-)?end\s*)?\)$/;
+const ELASTIC = /^elastic\.out\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\)$/;
+const BACK = /^back\.(in|out)\(\s*([\d.]+)\s*\)$/;
+/** What GSAP and CSS call things that have a name here. */
+const ALIASES: Record<string, string> = { none: 'linear', 'step-end': 'hold' };
 
 /** One spelling for each ease, so easeOutExpo, out-expo and expo.out are the same thing. Null when unknown. */
 export function canonicalEase(ease: unknown): Ease | null {
   if (Array.isArray(ease)) return ease.length === 4 && ease.every((n) => typeof n === 'number' && Number.isFinite(n)) && ease[0] >= 0 && ease[0] <= 1 && ease[2] >= 0 && ease[2] <= 1 ? ease as Bezier : null;
   if (typeof ease !== 'string') return null;
-  const text = ease.trim();
-  if (text in CURVES || (SPECIAL as readonly string[]).includes(text) || SPRING.test(text) || STEPS.test(text)) return text;
+  const text = ALIASES[ease.trim()] ?? ease.trim();
+  if (text in CURVES || (SPECIAL as readonly string[]).includes(text) || SPRING.test(text) || STEPS.test(text) || ELASTIC.test(text)) return text;
+  const back = BACK.exec(text);
+  if (back) { const by = Math.round((Number(back[2]) / 3) * 1000) / 1000; return back[1] === 'out' ? [0.3333, 1 + by, 0.6667, 1] : [0.3333, 0, 0.6667, -by]; }
   const bezier = /^cubic-bezier\(([^)]*)\)$/.exec(text)?.[1];
   if (bezier) return canonicalEase(bezier.split(',').map(Number));
   const words = text.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase().split(/[-_. ]+/).filter((w) => w !== 'ease');
   const side = words.includes('in') ? (words.includes('out') || words.includes('inout') ? 'inOut' : 'in') : words.includes('inout') ? 'inOut' : words.includes('out') ? 'out' : null;
   const family = words.find((w) => !['in', 'out', 'inout'].includes(w));
-  if (!side) return null;
+  // GSAP means the .out when only the family is given.
+  if (!side) return family && words.length === 1 && `${FAMILIES[family] ?? family}.out` in CURVES ? `${FAMILIES[family] ?? family}.out` : null;
   if (!family) return { in: 'power2.in', out: 'power2.out', inOut: 'power2.inOut' }[side];
   const name = `${FAMILIES[family] ?? family}.${side}`;
   return name in CURVES || (SPECIAL as readonly string[]).includes(name) ? name : null;
@@ -114,7 +121,8 @@ export function easeAt(ease: Ease | undefined, p: number, lengthS = 1): number {
   const steps = STEPS.exec(ease)?.[1];
   if (steps) return Math.floor(p * Number(steps)) / Number(steps);
   if (ease === 'bounce.out') return bounce(p);
-  if (ease === 'elastic.out') return 2 ** (-10 * p) * Math.sin(((p * 10 - 0.75) * 2 * Math.PI) / 3) + 1;
+  const elastic = ease === 'elastic.out' ? [1, 0.3] : ELASTIC.exec(ease)?.slice(1).map(Number);
+  if (elastic) { const [size, period] = [Math.max(1, elastic[0]!), Math.max(0.05, elastic[1]!)]; return size * 2 ** (-10 * p) * Math.sin(((p - (period / (2 * Math.PI)) * Math.asin(1 / size)) * 2 * Math.PI) / period) + 1; }
   return p;
 }
 

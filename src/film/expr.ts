@@ -22,6 +22,7 @@ export interface Env {
 type Node = (env: Env) => unknown;
 export interface Expression { (env: Env): unknown; refs: string[] }
 
+const SIGNS = 'ABCDEFGHJKLMNPRSTUVXYZ0123456789#%&/<>+=';
 const clamp = (x: number, a = 0, b = 1) => Math.max(Math.min(a, b), Math.min(Math.max(a, b), x));
 const mod = (x: number, m: number) => (m ? ((x % m) + m) % m : 0);
 
@@ -98,6 +99,11 @@ const FUNCTIONS: Record<string, { args: [number, number]; about: string; make(ar
   beat: { args: [1, 2], about: "beat('music') jumps to 1 on each beat and falls to 0", make: ([id, fall]) => (env) => env.sound(text(id!, env), `beat:${fall ? num(fall(env)) : 0.25}`) },
   fixed: { args: [2, 2], about: 'fixed(x, 1) writes one decimal', make: ([x, d]) => (env) => num(x!(env)).toFixed(clamp(Math.round(num(d!(env))), 0, 9)) },
   comma: { args: [1, 1], about: 'comma(12500) writes 12,500', make: ([x]) => (env) => Math.round(num(x!(env))).toLocaleString('en-US') },
+  scramble: { args: [2, 3], about: "scramble('LAUNCH', t / 0.8) shows random signs that turn into the words from the left as the number goes from 0 to 1", make: ([word, share, seed]) => (env) => {
+    const [whole, p, start] = [text(word!, env), num(share!(env)), seed ? num(seed(env)) : 0];
+    const tick = Math.floor(env.t * 15 + 1e-6); // changes too fast to read, slow enough to see
+    return [...whole].map((c, i) => { const at = (i + 0.6) / Math.max(1, whole.length); return /\s/.test(c) || p >= at ? c : p < at - 0.45 ? '' : SIGNS[Math.floor(rand(i, tick, start) * SIGNS.length)]!; }).join('');
+  } },
   pad: { args: [2, 2], about: 'pad(7, 2) writes 07', make: ([x, n]) => (env) => String(Math.round(num(x!(env)))).padStart(num(n!(env)), '0') },
 };
 

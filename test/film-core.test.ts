@@ -18,6 +18,10 @@ test('eases have one spelling, start at 0 and end at 1', () => {
   assert.equal(canonicalEase('easeOutExpo'), 'expo.out');
   assert.equal(canonicalEase('ease-in-out-cubic'), 'power2.inOut');
   assert.equal(canonicalEase('wobbly'), null);
+  // Spellings that agents know from GSAP and CSS.
+  assert.deepEqual(['none', 'power3', 'step-end', 'steps(4, end)'].map(canonicalEase), ['linear', 'power3.out', 'hold', 'steps(4, end)']);
+  near(easeAt(canonicalEase('back.out(2.5)')!, 0.3), 1 + 3.5 * (0.3 - 1) ** 3 + 2.5 * (0.3 - 1) ** 2, 0.001);
+  near(easeAt(canonicalEase('elastic.out(1, 0.5)')!, 1), 1, 0.001);
   assert.equal(canonicalEase([2, 0, 0, 1]), null);
   for (const name of ['settle', 'expo.out', 'back.out', 'bounce.out', 'linear', 'steps(4)']) { near(easeAt(name, 0), 0); near(easeAt(name, 1), 1); }
 });

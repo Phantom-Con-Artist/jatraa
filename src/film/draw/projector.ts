@@ -4,7 +4,7 @@ import { readGrade, MAX_CURVE } from '../grade.ts';
 import { IDENTITY, invertPlane, multiply, plane, project, scaleAt, type Mat4 } from '../matrix.ts';
 import { ellipsePath, pathBounds, polygonPath, rectPath, trimPath, wobblePath, type Path } from '../path.ts';
 import { boxOf, Scene, shapeGeometry, type Box, type Drawn, type DrawnEffect, type Geometry, type Measure, type Moment, type Props, type Sounds } from '../scene.ts';
-import type { Gradient, Paint } from '../track.ts';
+import { standsStill, type Gradient, type Paint } from '../track.ts';
 import { Assets, svgSize, type Loaded } from './assets.ts';
 import { Gl, type Surface, type Uniform } from './gl.ts';
 import { HeardSounds } from './heard.ts';
@@ -504,8 +504,7 @@ export class Projector {
   }
 
   #picture(target: Target, matrix: Mat4, box: Box, texture: WebGLTexture, uv: number[], opacity: number, radius: number, node: Drawn, shown: Box = box, boil: number[] = [0, 1, 0]) {
-    const pad = 1 / Math.max(1e-3, ...scaleAt(matrix));
-    const rect: Box = { left: shown.left - pad, top: shown.top - pad, right: shown.right + pad, bottom: shown.bottom + pad };
+    const rect = aPixelMore(shown, matrix);
     this.#draw(target, [instance(rect, uv, plane(matrix), [opacity, 0, node.tint, 0], node.color)], { uKind: 1, uTex: texture, uBox: list(shown), uHalf: [(shown.right - shown.left) / 2, (shown.bottom - shown.top) / 2], uRadius: Math.max(0, radius ?? 0), uBoil: boil });
   }
 
@@ -525,7 +524,7 @@ export class Projector {
   #density(node: Drawn, matrix: Mat4): number {
     const { box } = node.geometry;
     const size = Math.min(64, Math.max(...[[0, 0], [box.left, box.top], [box.right, box.top], [box.left, box.bottom], [box.right, box.bottom]].map(([x, y]) => Math.max(...scaleAt(matrix, x, y)))));
-    const changes = node.place.plan.moving.some(([name]) => REDRAWS.has(name));
+    const changes = node.place.plan.moving.some(([name, track]) => REDRAWS.has(name) && !standsStill(track, node.t));
     return changes ? step(size) * 1.1 : step(size) * 2;
   }
 
@@ -568,8 +567,7 @@ export class Projector {
     const simple = (kind === 'rect' || kind === 'ellipse') && !(line && (trimmed || props.dash > 0 || (props.join !== 'round' && kind === 'rect' && props.radius <= 0))) && !props.wobble;
     if (simple) {
       if (w <= 0 || h <= 0) return;
-      const pad = line / 2 + 1.5 / Math.max(1e-3, Math.min(...scaleAt(matrix)));
-      const rect: Box = { left: box.left - pad, top: box.top - pad, right: box.right + pad, bottom: box.bottom + pad };
+      const rect = aPixelMore(box, matrix, line / 2);
       this.#draw(target, [instance(rect, [0, 0, 0, 0], plane(matrix), [opacity, 0, node.tint, 0], node.color)], { uKind: kind === 'rect' ? 2 : 3, uBox: list(box), uHalf: [w / 2, h / 2], uRadius: Math.min(props.radius, w / 2, h / 2), uLine: line, ...paints });
       return;
     }
@@ -667,6 +665,12 @@ function hashOf(layer: Layer): string {
 }
 
 /** The frame area a flat rectangle covers. Anything that reaches behind the camera counts as covering everything. */
+/** A box with room for the soft edge of the last pixel, on each side by that side's own scale. */
+function aPixelMore(b: Box, matrix: Mat4, more = 0): Box {
+  const [x, y] = scaleAt(matrix).map((s) => more + 1.5 / Math.max(1e-4, s)) as [number, number];
+  return { left: b.left - x, top: b.top - y, right: b.right + x, bottom: b.bottom + y };
+}
+
 export function cover(m: Mat4, b: Box, all: Box): Box {
   let sum: Box | null = null;
   for (const [x, y] of [[b.left, b.top], [b.right, b.top], [b.right, b.bottom], [b.left, b.bottom]] as const) {
