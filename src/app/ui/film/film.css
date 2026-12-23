@@ -106,6 +106,7 @@
   .value input::placeholder { color: var(--mark); }
   .value > small { padding-right: 8px; }
   .value > small:empty { display: none; }
+  .property > .value:last-child { margin-right: 38px; }
   .value[data-rule] { background: var(--ice); }
   .value[data-rule] input { font-family: var(--mono); font-size: 11px; }
   .value.select { position: relative; }

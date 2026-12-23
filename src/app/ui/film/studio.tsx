@@ -110,7 +110,7 @@ function useShortcuts() {
       if (event.code === 'Digit1' && shift) { run(() => view.set({ zoom: null })); return; }
       run(({
         ' ': () => player.toggle(), ArrowLeft: () => player.step(shift ? -10 : -1), ArrowRight: () => player.step(shift ? 10 : 1), Home: () => player.seek(player.bounds[0]), End: () => { player.pause(); player.seek(player.bounds[1]); },
-        ArrowUp: () => jump(-1), ArrowDown: () => jump(1),
+        ArrowUp: () => jump(-1), ArrowDown: () => jump(1), '?': () => view.set({ dialog: 'shortcuts' }),
         j: () => shuttle(-1), k: () => player.pause(), l: () => shuttle(1), i: () => setRange('from'), o: () => setRange('until'), m: addMarker, n: startPointing, v: () => view.set({ tool: 'select', about: {} }),
         b: () => { if (!event.repeat) void holdBefore(studio.get().log.findLast((e) => e.kind === 'step' && !e.undone)?.id ?? null); },
         '[': () => { if (selected.length) layerDeeds.start(selected); }, ']': () => { if (selected.length) layerDeeds.end(selected); }, Delete: removeChosen, Backspace: removeChosen,

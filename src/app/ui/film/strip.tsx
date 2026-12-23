@@ -28,8 +28,8 @@ export function Strip({ film, span, width, height }: { film: Film; span: Span; w
   const frame = 1000 / film.fps;
   const wide = (height * film.width) / film.height;
   const last = Math.max(1, Math.ceil(film.length / frame - 1e-6));
-  /** Frames from one picture to the next, so that pictures lie side by side with little cut off. */
-  const every = LADDER.find((n) => n * frame * span.px >= wide * 0.78) ?? LADDER.at(-1)!;
+  /** Frames from one picture to the next, so that whole pictures lie side by side. */
+  const every = LADDER.find((n) => n * frame * span.px >= wide * 0.97) ?? LADDER.at(-1)!;
   const visible = useMemo(() => {
     const list: number[] = [];
     const first = Math.max(0, Math.floor(span.from / (every * frame)) * every);
@@ -61,7 +61,7 @@ export function Strip({ film, span, width, height }: { film: Film; span: Span; w
       const { picture } = cell;
       const scale = room > picture.width * 1.25 ? h / picture.height : Math.max(room / picture.width, h / picture.height);
       const [cw, ch] = [Math.min(picture.width, room / scale), Math.min(picture.height, h / scale)];
-      context.drawImage(picture, (picture.width - cw) / 2, (picture.height - ch) / 2, cw, ch, x + (scale * picture.height > h || cw * scale >= room - 1 ? 0 : 0), 0, cw * scale, ch * scale);
+      context.drawImage(picture, (picture.width - cw) / 2, (picture.height - ch) / 2, cw, ch, x, 0, cw * scale, ch * scale);
       const glow = 1 - (now - cell.changed) / GLOW_MS;
       if (glow > 0 && cells.current.get(n) === cell) { glowing = true; context.fillStyle = `rgba(${COLORS[cell.by]}, ${Math.min(1, glow * 1.6)})`; context.fillRect(x, h - Math.round(3 * dpr), room, Math.round(3 * dpr)); }
     }

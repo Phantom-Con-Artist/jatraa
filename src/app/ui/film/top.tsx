@@ -45,6 +45,7 @@ export function FilmBar() {
         <Item icon="layers" onClick={() => void attempt('close')}>All films</Item>
         <Item icon="adjust" onClick={settings}>Film settings</Item>
         <Item icon="folder" onClick={() => window.desktop.showFile(`${folder}/film.json`)}>Show in folder</Item>
+        <Item icon="keyboard" note="F1" onClick={() => view.set({ dialog: 'shortcuts' })}>Keyboard shortcuts</Item>
       </Menu>
       <button type="button" className="button quiet facts" title="Film settings" onClick={settings}><span>{film.width} × {film.height}</span><span>{Number(film.fps.toFixed(3))} fps</span><span>{inSeconds(film.length)}</span></button>
       <i className="rule" />

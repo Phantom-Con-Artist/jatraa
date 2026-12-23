@@ -61,8 +61,8 @@ function Export({ onClose }: { onClose: () => void }) {
 }
 
 const KEYS: Array<[string, string]> = [
-  ['Space', 'Play or pause'], ['← →', 'One frame, with Shift ten'], ['Home End', 'Start or end'], ['J K L', 'Slower, stop, faster'], ['I O', 'Play from here, until here'], ['M', 'Mark this moment'],
+  ['Space', 'Play or pause'], ['← →', 'One frame, with Shift ten'], ['↑ ↓', 'To the moment before or after where something happens'], ['Home End', 'Start or end'], ['J K L', 'Slower, stop, faster'], ['I O', 'Play from here, until here'], ['M', 'Mark this moment'],
   ['N', 'Point at something for the agent'], ['V', 'Select and move'], ['B', 'Hold to see the film before the latest step'], ['Alt + arrows', 'Move the selected layer by a pixel, with Shift ten'],
-  ['Ctrl Z, Ctrl Shift Z', 'Undo, redo'], ['Ctrl D', 'Copy layers'], ['Ctrl G', 'Group, with Shift take apart'], ['Ctrl K', 'Split at the playhead'], ['[ ]', 'Start or end at the playhead'], ['Delete', 'Take away keys or layers'],
-  ['+ − 0', 'Zoom the timeline, show it all'], ['Ctrl + wheel', 'Zoom at the pointer'], ['Shift + wheel', 'Move along the timeline'], ['Shift G', 'Layers or curves'], ['Shift S', 'Snapping'], ['’', 'Grid'], ['Shift 1', 'Fit the preview'], ['Ctrl E', 'Export'], ['Alt while dragging', 'No snapping'], ['Esc', 'Put back what is being dragged, or select nothing'],
+  ['Ctrl Z, Ctrl Shift Z', 'Undo, redo'], ['Ctrl A', 'Select all layers'], ['Ctrl D', 'Copy layers'], ['Ctrl G', 'Group, with Shift take apart'], ['Ctrl K', 'Split at the playhead'], ['[ ]', 'Start or end at the playhead'], ['Delete', 'Take away keys or layers'],
+  ['+ − 0', 'Zoom the timeline, show it all'], ['Ctrl + wheel', 'Zoom at the pointer'], ['Shift + wheel', 'Move along the timeline'], ['Shift G', 'Layers or curves'], ['Shift S', 'Snapping'], ['’', 'Grid'], ['Shift 1', 'Fit the preview'], ['Ctrl E', 'Export'], ['F1 or ?', 'This list'], ['Alt while dragging', 'No snapping'], ['Esc', 'Put back what is being dragged, or select nothing'],
 ];
