@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { About, Entry, Say, Step } from '../../../film/desk.ts';
+import type { About, Entry, Part, Say, Step } from '../../../film/desk.ts';
 import type { Film } from '../../../film/format.ts';
 import { arrivalOf } from '../../../film/events.ts';
-import { Button, Dialog, Icon, inSeconds, Item, kindIcon, Menu, plural } from './bits.tsx';
+import { Button, Dialog, Icon, inSeconds, kindIcon, plural } from './bits.tsx';
 import { darkroom } from './darkroom.ts';
 import { player } from './player.ts';
 import { holding, startPointing } from './preview.tsx';
 import { rowsOf } from './rows.ts';
+import { openSource } from './source.ts';
 import { ask, attempt, findLayer, select, studio, view } from './store.ts';
 
 /** The conversation with the agents and the record of the work, in one stream. */
@@ -32,16 +33,7 @@ export function Talk() {
     view.set({ focus: null });
   }, [focus]);
   return (
-    <section className="talk" aria-label="Direction">
-      <div className="head"><b>Direction</b><span className="grow" />
-        <Menu icon="more" label="More" side="end">
-          <Item icon="keep" onClick={() => void attempt('keep', { name: `Version ${log.filter((e) => e.kind === 'point').length + 1}` })}>Keep this version</Item>
-          <Item icon="link" onClick={() => view.set({ dialog: 'connect' })}>Connect an agent…</Item>
-          <hr />
-          <Item on={view.get().follow} onClick={() => view.set({ follow: !view.get().follow })}>Follow the agent’s work</Item>
-        </Menu>
-        <Button icon="left" label="Hide this side" onClick={() => view.set({ hidden: { ...view.get().hidden, talk: true } })} />
-      </div>
+    <>
       <div className="stream" ref={stream} onScroll={(event) => { const { scrollTop, scrollHeight, clientHeight } = event.currentTarget; if (scrollHeight - scrollTop - clientHeight < 40) stuck.current = true; else if (scrollTop < last.current) stuck.current = false; last.current = scrollTop; }}>
         <div ref={entries}>
           {!parts.length && <Empty />}
@@ -49,7 +41,7 @@ export function Talk() {
         </div>
       </div>
       <Composer />
-    </section>
+    </>
   );
 }
 
@@ -109,7 +101,7 @@ function goTo(film: Film, step: Step) {
   const ids = step.layers.filter((id) => findLayer(film, id));
   if (!ids.length) return;
   select(ids);
-  const row = rowsOf(film, new Set(film.layers.map((l) => l.id))).find((r) => r.key === ids[0]);
+  const row = rowsOf(film, new Set(film.layers.map((l) => l.id))).find((r) => r.key === ids[0] && !r.clips);
   if (row && (player.T < row.start || player.T >= row.end)) { player.pause(); player.seek(arrivalOf(film, ids[0]!) ?? row.start); }
 }
 
@@ -186,10 +178,12 @@ export function Shot({ film, T, width, region, rank = 2 }: { film: Film; T: numb
   return <span className="shot" style={{ aspectRatio: `${film.width} / ${film.height}` }}><canvas ref={canvas} />{region && <i style={{ left: `${(region[0] / film.width + 0.5) * 100}%`, top: `${(region[1] / film.height + 0.5) * 100}%`, width: `${(region[2] / film.width) * 100}%`, height: `${(region[3] / film.height) * 100}%` }} />}</span>;
 }
 
+/** interview, 2 s to 5 s */
+const partOf = ({ id, from, to }: Part): string => `${id}${from === undefined && to === undefined ? '' : `, ${from === undefined ? 'its start' : inSeconds(from)} to ${to === undefined ? 'its end' : inSeconds(to)}`}`;
 /** What someone pointed at, as words one can click. */
 function Where({ about }: { about: About }) {
-  const go = () => { if (about.T !== undefined) { player.pause(); player.seek(about.T); } if (about.layers?.length) select(about.layers.filter((id) => findLayer(studio.get().film, id))); };
-  return <button type="button" className="where" onClick={go} title="Go there"><Icon name="pin" />{about.T !== undefined && <span>{about.until !== undefined ? `${inSeconds(about.T)} to ${inSeconds(about.until)}` : inSeconds(about.T)}</span>}{about.layers?.length ? <span>{about.layers.join(', ')}</span> : null}{about.region && <span>an area</span>}{about.path && <span>a line</span>}</button>;
+  const go = () => { const file = about.files?.[0]; if (file) { openSource(file.id, { T: file.from ?? 0, from: file.from ?? null, to: file.to ?? null }); return; } if (about.T !== undefined) { player.pause(); player.seek(about.T); } if (about.layers?.length) select(about.layers.filter((id) => findLayer(studio.get().film, id))); };
+  return <button type="button" className="where" onClick={go} title="Go there"><Icon name="pin" />{about.T !== undefined && <span>{about.until !== undefined ? `${inSeconds(about.T)} to ${inSeconds(about.until)}` : inSeconds(about.T)}</span>}{about.layers?.length ? <span>{about.layers.join(', ')}</span> : null}{about.files?.map((f) => <span key={f.id}>{partOf(f)}</span>)}{about.region && <span>an area</span>}{about.path && <span>a line</span>}</button>;
 }
 
 function Question({ entry }: { entry: Extract<Entry, { kind: 'ask' }> }) {
@@ -231,11 +225,12 @@ function Composer() {
           {about.T !== undefined && <Chip icon="clock" onDrop={() => without({ T: undefined, until: undefined })}>{about.until !== undefined ? `${inSeconds(about.T)} to ${inSeconds(about.until)}` : inSeconds(about.T)}</Chip>}
           {about.layers?.map((id) => <Chip key={id} icon={kindIcon(findLayer(studio.get().film, id))} onDrop={() => without({ layers: about.layers!.filter((l) => l !== id) })}>{id}</Chip>)}
           {about.region && <Chip icon="point" onDrop={() => without({ region: undefined })}>Area on the frame</Chip>}
+          {about.files?.map((f) => <Chip key={f.id} icon="video" onDrop={() => without({ files: about.files!.filter((o) => o !== f) })}>{partOf(f)}</Chip>)}
           {about.path && <Chip icon="draw" onDrop={() => without({ path: undefined })}>Line on the frame</Chip>}
         </div>
       )}
       <textarea id="composer" value={text} rows={1} aria-label="What should happen" placeholder={agent ? `Direct ${agent}…` : 'Say what should happen…'} onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } if (event.key === 'Escape') { event.currentTarget.blur(); if (pointing) startPointing(); } }} />
+        onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } if (event.key === 'Escape') { event.currentTarget.blur(); if (pointing) startPointing(); else if (about.files) view.set({ about: {} }); } }} />
       <div className="row"><Button icon="point" on={pointing} className="human" title="Point at a moment, a layer or a place (N)" onClick={startPointing}>Point</Button><span className="grow" /><Button look="main" icon="send" label="Send" hint="Enter" disabled={!text.trim()} onClick={() => void send()} /></div>
     </form>
   );

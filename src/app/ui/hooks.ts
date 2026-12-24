@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 export function useSize<T extends HTMLElement>() {
   const ref = useRef<T>(null);
@@ -79,4 +79,17 @@ export function useWheel(ref: React.RefObject<HTMLElement | null>, handler: (eve
     element.addEventListener('wheel', listen, { passive: false });
     return () => element.removeEventListener('wheel', listen);
   }, [ref]);
+}
+
+/** Draws on a canvas in points of the window, sharp on every screen. */
+export function useCanvas(ref: RefObject<HTMLCanvasElement | null>, width: number, height: number, draw: (context: CanvasRenderingContext2D) => void, when: unknown[]) {
+  useLayoutEffect(() => {
+    const context = ref.current?.getContext('2d');
+    if (!context || !width) return;
+    const dpr = window.devicePixelRatio;
+    context.canvas.width = Math.round(width * dpr);
+    context.canvas.height = Math.round(height * dpr);
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    draw(context);
+  }, [width, height, ...when]);
 }

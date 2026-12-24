@@ -3,10 +3,11 @@ import type { About, Desk, Entry, Looking } from './desk.ts';
 import type { ExportOptions } from './export.ts';
 import type { Film } from './format.ts';
 import type { Change } from './history.ts';
-import { addMedia } from './host/toolbox.ts';
+import { addAll } from './host/toolbox.ts';
 import { soundKey } from './host/rig.ts';
 import type { Job, Known, NewFilm, Place, Workshop } from './workshop.ts';
 
+export interface Adding { done: number; of: number; name: string }
 /** Someone else in the film, as the window shows them. */
 export interface Person { id: number; name: string; doing: string | null; looking: Looking | null; waiting: boolean }
 /** The film's sound is ready under this key. short is its loudness, a value for every 100 ms. */
@@ -28,7 +29,9 @@ export type FromFilms =
   | { offer: { text: string; folder: string } }
   | { notice: string }
   /** How much of the hidden browser has been fetched, the first time it is needed. */
-  | { fetching: number };
+  | { fetching: number }
+  /** Files on their way into the film. */
+  | { adding: Adding | null };
 
 export interface Shelf extends Omit<Known, 'poster'> { poster: Uint8Array | null }
 
@@ -102,7 +105,7 @@ export function personMethods(workshop: Workshop, post: (message: FromFilms) => 
     close: () => { workshop.show(null); },
     forget: ({ folder }: { folder: string }) => workshop.forget(folder),
 
-    edit: ({ edits, what, key }: { edits: unknown[]; what?: string; key?: string }) => { const { notes, touched } = desk().edit(null, edits, { what, key }); return { notes, touched }; },
+    edit: ({ edits, what, key }: { edits: unknown[]; what?: string; key?: string }) => { const { notes, touched, step } = desk().edit(null, edits, { what, key }); return { notes, touched, changed: step !== null }; },
     undo: () => { const { clashes } = desk().undo(null); return clashes; },
     redo: () => { const { clashes } = desk().redo(null); return clashes; },
     undoStep: ({ id }: { id: number }) => { const { clashes } = desk().undo(null, id); return clashes; },
@@ -120,7 +123,12 @@ export function personMethods(workshop: Workshop, post: (message: FromFilms) => 
     answer: ({ id, text }: { id: number; text: string }) => desk().answer(id, text),
     focus: (focus: Desk['focus']) => { desk().focus = focus; },
 
-    add: async ({ paths }: { paths: string[] }) => { const added = []; for (const path of paths) added.push((await addMedia(desk(), null, path)).media); return added; },
+    /** Takes files into the film, as one step. What could not be read is told by the window. */
+    add: async ({ paths }: { paths: string[] }) => {
+      // Small files are there at once. What takes longer says how far it is.
+      let shown = 0;
+      try { return await addAll(desk(), null, paths, (done, of, name) => { if (Date.now() - shown > 200) { shown = Date.now(); post({ adding: { done, of, name } }); } }); } finally { if (shown) post({ adding: null }); }
+    },
     export: (options: ExportOptions) => here().export(null, options).job.id,
     stopExport: ({ id }: { id: number }) => here().stop(id),
   };

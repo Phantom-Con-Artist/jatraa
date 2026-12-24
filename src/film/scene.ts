@@ -1,7 +1,7 @@
 import { parseColor, type Rgba } from './color.ts';
 import { canonicalEase, easeAt, isSpring, type Ease } from './ease.ts';
 import { compile, rand, wiggle, type Env, type Expression } from './expr.ts';
-import { COMMON, COPIES, EFFECTS, isAnimated, specsOf, type Delta, type Effect, type Film, type Kind, type Layer, type Spec, type Unit } from './format.ts';
+import { COMMON, COPIES, EFFECTS, HAIR, isAnimated, skipOf, specsOf, type Delta, type Effect, type Film, type Kind, type Layer, type Spec, type Unit } from './format.ts';
 import { IDENTITY, invert, multiply, place as placed, project, type Mat4 } from './matrix.ts';
 import { pathBounds, pointAt, type Path } from './path.ts';
 import { keyedValue, lookUp, readProperty, readTrack, type Track } from './track.ts';
@@ -155,6 +155,9 @@ function planOf(layer: Layer, film: Film): Plan {
   return plan;
 }
 
+/** Layers that show one whole picture after another. */
+const FRAMED: ReadonlySet<string> = new Set(['video', 'cels', 'web']);
+
 const still = (): PartState => ({ x: 0, y: 0, z: 0, rotation: 0, rotationX: 0, rotationY: 0, scaleX: 1, scaleY: 1, skew: 0, opacity: 1, blur: 0, color: null, tint: 0 });
 export const DEFAULT_STEP = { glyph: 25, word: 60, line: 90, child: 70, copy: 60 } as const;
 const DEFAULT_LENGTH = 600;
@@ -230,30 +233,30 @@ export class Scene {
 
   /** The length of a layer in its parent's time. */
   lengthOf(place: Place): number {
-    return place.layer.length ?? Math.max(0, (place.parent ? this.lengthOf(place.parent) : this.film.length) - place.start);
+    return place.layer.length ?? Math.max(0, (place.parent ? this.lengthOf(place.parent) + skipOf(place.parent.layer) : this.film.length) - place.start);
   }
 
   /** The layer's own time at a film time, both in milliseconds. */
   localAt(place: Place, T: number): number {
-    return this.#held(place, (place.parent ? this.#inner(place.parent, this.localAt(place.parent, T), T, 0, 1) : T) - place.start);
+    return this.#held(place, (place.parent ? this.#content(place.parent, this.localAt(place.parent, T), T, 0, 1) : T) - place.start);
   }
 
   /** The film time at which the layer's own time is t. Only exact while no parent bends time. */
   filmTime(place: Place, t: number): number {
-    return place.start + (place.parent ? this.filmTime(place.parent, t) : t);
+    return place.parent ? this.filmTime(place.parent, place.start + t - skipOf(place.parent.layer)) : place.start + t;
   }
 
   #held(place: Place, t: number): number {
     const frames = place.plan.still.hold as number | undefined;
     if (!frames || frames <= 1) return t;
     const step = (1000 / this.film.fps) * Math.round(frames);
-    return Math.floor(t / step + 1e-6) * step;
+    return Math.floor((t + HAIR) / step) * step;
   }
 
-  #inner(place: Place, t: number, T: number, i: number, n: number): number {
+  /** The time of what is in a layer: its own, or what its clock makes of it, from where it starts in its content. */
+  #content(place: Place, t: number, T: number, i: number, n: number): number {
     const { clock } = place.plan;
-    if (clock === null) return t;
-    return typeof clock === 'number' ? clock : (this.#read(place, 'clock', clock, t, T, i, n) as number);
+    return skipOf(place.layer) + (clock === null ? t : typeof clock === 'number' ? clock : (this.#read(place, 'clock', clock, t, T, i, n) as number));
   }
 
   #env(place: Place | null, name: string, track: Track, t: number, T: number, i: number, n: number, value: unknown, w = 1): Env {
@@ -391,7 +394,7 @@ export class Scene {
         const step = (at: number) => { const p = Math.max(0, Math.min(1, ((i + 0.5) / n - at) / soft + 0.5)); return p * p * (3 - 2 * p); };
         share = step(range.start) * (1 - step(range.end));
       }
-      const timing = unitTiming(unit, n, this.lengthOf(place));
+      const timing = unitTiming(unit, n, this.lengthOf(place) + (by === 'child' ? skipOf(place.layer) : 0));
       const p = (t - timing.at - rankOf(unit.order, i, n, unit.seed) * timing.step) / Math.max(1e-6, timing.length);
       const eased = p <= 0 ? 0 : isSpring(plan.ease) ? easeAt(plan.ease, p, timing.length / 1000) : easeAt(plan.ease, Math.min(1, p), timing.length / 1000);
       if (plan.from) this.#apply(state, plan.from, plan.range && unit.at === undefined ? share : (1 - eased) * share, place, index, t, T, i, n, share);
@@ -453,7 +456,7 @@ export class Scene {
   /** What the camera of these siblings does to everything in front of it. */
   #view(places: Place[], inner: Moment, m: Moment, height: number): { view: Mat4; eye: number; focus: number; aperture: number } {
     let camera: Place | null = null;
-    for (const place of places) if (place.layer.type === 'camera' && !place.layer.hidden && inner.F >= place.start - 1e-6 && inner.F < place.start + (place.layer.length ?? Infinity) - 1e-6) camera = place;
+    for (const place of places) if (place.layer.type === 'camera' && !place.layer.hidden && inner.F >= place.start - HAIR && inner.F < place.start + (place.layer.length ?? Infinity) - HAIR) camera = place;
     if (!camera) { const eye = height / 2 / Math.tan((20 * Math.PI) / 180); return { view: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -1 / eye, 0, 0, 0, 1], eye, focus: 0, aperture: 0 }; }
     const t = this.#held(camera, inner.T - camera.start);
     const props = this.#all(camera, camera.plan, '', t, m.T, 0, 1);
@@ -487,7 +490,7 @@ export class Scene {
       if (layer.type === 'sound' || layer.type === 'camera' || (!always && (layer.hidden === true || this.#mattes.has(layer.id)))) continue;
       const own = inner.F - place.start;
       const end = layer.length ?? Infinity;
-      if (own < -1e-6 || own >= end - 1e-6) continue;
+      if (own < -HAIR || own >= end - HAIR) continue;
       // A held or unblurred layer looks the same all the while the shutter is open.
       const steady = plan.still.motionBlur === false || (plan.still.hold as number) > 1;
       const t0 = this.#held(place, (steady ? inner.F : inner.T) - place.start);
@@ -497,13 +500,15 @@ export class Scene {
       const count = set ? Math.max(0, Math.min(400, set.count as number)) : 1;
       const copies = Math.ceil(count - 1e-6);
       for (let i = 0; i < copies; i++) {
-        const t = t0 - (set ? i * (set.delay as number) : 0);
+        const later = set ? i * (set.delay as number) : 0;
+        const t = t0 - later;
+        /** The layer's own time at the frame itself, wherever in the frame the shutter is. */
+        const now = this.#held(place, own) - later;
         const [ci, cn] = set ? [i, copies] : [copyI, copyN];
         let props = this.#all(place, plan, '', t, T, ci, cn);
         const words = layer.type === 'text' && T !== m.F ? plan.moving.find(([name]) => name === 'text')?.[1] : undefined;
         if (words) {
           // Words and counters change from frame to frame, never within one.
-          const now = this.#held(place, own) - (set ? i * (set.delay as number) : 0);
           const counter = plan.moving.find(([name]) => name === 'value')?.[1];
           props.text = this.#read(place, 'text', words, now, m.F, ci, cn, counter ? this.#read(place, 'value', counter, now, m.F, ci, cn) : props.value);
         }
@@ -521,10 +526,12 @@ export class Scene {
         const matrix = layer.type === 'adjust' ? world : multiply(world, this.#matrix(place, props, geometry, size, delta, dx, dy, dz));
         let blur = (props.blur ?? 0) + (delta?.blur ?? 0);
         if (lens.aperture > 0) { const [, , w] = project(matrix, 0, 0); blur += (lens.aperture * Math.abs((1 - w) * lens.eye - lens.focus)) / 1000; }
-        const node: Drawn = { id: layer.id, layer, place, props, t, inner: this.#inner(place, t, T, ci, cn), copy: i, geometry, matrix, sheet: world, opacity, blur, color: delta?.color ?? null, tint: delta?.tint ?? 0, effects: plan.effects.map((e) => ({ type: e.type, params: this.#all(place, e, `${e.id}.`, t, T, ci, cn) })) };
+        // So do the pictures of a clip: the frame after a cut must not show what was before it.
+        const content = FRAMED.has(layer.type) ? this.#content(place, now, m.F, ci, cn) : this.#content(place, t, T, ci, cn);
+        const node: Drawn = { id: layer.id, layer, place, props, t, inner: content, copy: i, geometry, matrix, sheet: world, opacity, blur, color: delta?.color ?? null, tint: delta?.tint ?? 0, effects: plan.effects.map((e) => ({ type: e.type, params: this.#all(place, e, `${e.id}.`, t, T, ci, cn) })) };
         if (layer.type === 'text') node.parts = this.#parts(place, geometry, t, T);
         if (layer.type === 'group') {
-          const at: Moment = { T: node.inner, F: steady || plan.clock !== null ? node.inner : inner.F - place.start - (set ? i * (set.delay as number) : 0) };
+          const at: Moment = { T: content, F: steady ? content : this.#content(place, now, m.F, ci, cn) };
           const moment = steady ? { T: m.F, F: m.F } : m;
           if (this.isPicture(place)) {
             const picture = { width: (props.width as number) || this.film.width, height: (props.height as number) || this.film.height };

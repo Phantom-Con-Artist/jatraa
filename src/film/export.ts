@@ -49,6 +49,8 @@ export interface ExportOptions {
 export interface Report { file: string; width: number; height: number; fps: number; frames: number; seconds: number; bytes: number; sound: { lufs: number; peak: number } | null; took: number; notes: string[] }
 export type Progress = (done: number, total: number, text: string) => void;
 
+/** A frame rate the way ffmpeg keeps it: 30000/1001 rather than a long decimal number. */
+const rateText = (fps: number): string => { const whole = Math.round(fps * 1.001); return Number.isInteger(fps) || Math.abs((whole * 1000) / 1001 - fps) > 1e-6 ? String(fps) : `${whole * 1000}/1001`; };
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 
 /** Turns a film into a file. */
@@ -107,7 +109,7 @@ export async function exportFilm(rig: Rig, options: ExportOptions = {}, { film =
     if (!format.ending) await mkdir(out);
     if (name === 'wav') await encode(['-i', track, ...format.audio!, out], null, signal);
     else {
-      const input = ['-f', 'rawvideo', '-pixel_format', format.pixels, '-video_size', `${width}x${height}`, '-framerate', String(fps), ...(format.pixels.startsWith('yuv') ? tags : []), '-i', 'pipe:0'];
+      const input = ['-f', 'rawvideo', '-pixel_format', format.pixels, '-video_size', `${width}x${height}`, '-framerate', rateText(fps), ...(format.pixels.startsWith('yuv') ? tags : []), '-i', 'pipe:0'];
       const args = [...input, ...(sound ? ['-i', track] : []), ...(moving ? [] : ['-map', '0:v:0', ...(sound ? ['-map', '1:a:0', ...format.audio!] : [])]), ...format.video(quality), ...(format.mux ?? []), format.ending ? out : join(out, '%05d.png')];
       await encode(args, (write) => drawAll(rig, film, { count: total, time: (n) => from + (n * 1000) / fps, scale, pixels: format.pixels, bare: transparent, most: pick(quality, 6, 24, 48), signal, progress }, write), signal);
     }

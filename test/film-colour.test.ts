@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, before } from 'node:test';
+import './own-cache.ts';
 import { readCube, throughCube } from '../src/film/cube.ts';
 import { Desk } from '../src/film/desk.ts';
 import { newFilm, walk, type Film } from '../src/film/format.ts';

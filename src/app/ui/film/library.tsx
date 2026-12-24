@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { applyEdits, type Edit } from '../../../film/edit.ts';
-import type { Film } from '../../../film/format.ts';
+import { skipOf, type Film } from '../../../film/format.ts';
 import { LOOKS } from '../../../film/library/looks.ts';
 import { MOVES, type Move } from '../../../film/library/moves.ts';
 import { Button, Icon } from './bits.tsx';
@@ -9,7 +9,7 @@ import { Fold } from './inspector.tsx';
 import { player, useRest } from './player.ts';
 import { draft, edit, findLayer, useFilm, view } from './store.ts';
 import { Shot } from './talk.tsx';
-import { outermost } from './timeline.tsx';
+import { outermost } from './deeds.ts';
 
 const KINDS: Array<[Move['kind'], string]> = [['in and out', 'Arrive and leave'], ['accent', 'Emphasis'], ['loop', 'Keep moving'], ['camera', 'Camera'], ['join', 'From one to the next']];
 const MS = { kind: 'number', rest: 0, about: '', unit: 'ms', min: 40, step: 20 } as const;
@@ -79,8 +79,8 @@ function life(film: Film, id: string): { from: number; to: number } {
       const start = from + (l.at ?? 0);
       const end = l.length === undefined ? to : Math.min(to, start + l.length);
       if (l.id === id) return { from: start, to: end };
-      const inside = l.layers && visit(l.layers, start, end);
-      if (inside) return inside;
+      const inside = l.layers && visit(l.layers, start - skipOf(l), end);
+      if (inside) return { from: Math.max(start, inside.from), to: inside.to };
     }
     return null;
   };

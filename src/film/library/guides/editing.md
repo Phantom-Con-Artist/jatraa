@@ -2,6 +2,8 @@
 
 Marks: [D] from documentation, [P] from a paper, [O] seen in finished films, [B] common practice, [V] a vendor says so, [I] a value to start from and to try.
 
+This is where to cut and why. How to do it with clips on tracks is in cutting (library "cutting").
+
 ## Basics, in order
 1. **Know the cut's purpose.** Each cut serves a claim or a feeling. A cut with no reason is dead weight.
 2. **Rough assembly first.** Build the whole order at low fidelity, then refine. A complete low-fi video exists before polish.
@@ -25,7 +27,7 @@ The full guidance is in transitions (library "transitions"); this is the short v
 - **Impact stack:** for a hit, three to six pieces of 1 to 3 frames each (flare, speed lines, burst, smear wipe), about 0.5 s in all, landing on the sound. One saturated frame just before a reveal (an impact frame) works once or twice a film. Stay within the flash limits (`check`).
 - **Match cut:** link shots by a shared shape, position or action (a circle becomes a badge becomes a chart dot, matched in size and position at the handoff; or one object exits as another enters at the same speed).
 - **Object wipe:** cut while a foreground object blocks the lens in both shots. **Whip pan:** motion blur hides the cut. **Camera move through type or a shape** is a strong 2D/3D handoff.
-- **J-cut and L-cut:** let sound lead or trail the picture to smooth a cut.
+- **J-cut and L-cut:** let sound lead or trail the picture to smooth a cut: `{"roll": "answer_sound", "by": -400, "alone": true}` (library "cutting").
 - **Hard cut** suits fast music; use dissolves only with a reason.
 - **Jump cuts** between similar shots read as errors unless the camera moves enough (about 30 degrees is a common guideline [B, one source]) or the style is deliberate.
 - **A transition needs a reason** (a match, a mood change, a time jump). Repeating one transition type everywhere is a tell.

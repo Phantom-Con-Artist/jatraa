@@ -1,27 +1,28 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as Press, type RefObject } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as Press } from 'react';
 import type { Edit } from '../../../film/edit.ts';
-import type { Film, Layer, Marker } from '../../../film/format.ts';
-import { madeFrom } from '../../../film/sound/mix.ts';
-import { outline } from '../../../film/sound/listen.ts';
-import { drag, useSize, useWheel } from '../hooks.ts';
+import { isHeard, isTrack, type Film, type Layer, type Marker } from '../../../film/format.ts';
+import { drag, useCanvas, useSize, useWheel } from '../hooks.ts';
 import { Button, Icon, Item, kindIcon, Menu, timecode, type IconName } from './bits.tsx';
+import { at, board, heightAt, moveClip, Name, takePressed, TrackView, trimEdge } from './clips.tsx';
 import { Curves } from './curves.tsx';
+import { addFiles, clipsOf, deeds, outermost, slipsOf } from './deeds.ts';
+import { onFootage, peakOf, waveOf } from './footage.ts';
+import { openMenu } from './menu.ts';
 import { keepInView, panBy, spanNow, useSpan, zoomAll, zoomBy, zoomShare, zoomTo, type Span } from './lane.ts';
 import { player, useFrame, usePlayer, usePlaying } from './player.ts';
-import { clock, isHeard, magnets, rowsOf, rulerSteps, snap, type Row } from './rows.ts';
+import { clock, magnets, matesOf, ROW, rowsOf, rulerSteps, snap, type Row } from './rows.ts';
 import { noLine, Strip } from './strip.tsx';
-import { attempt, draft, edit, select, studio, toggle, useFilm, view } from './store.ts';
+import { showFilm } from './source.ts';
+import { attempt, draft, edit, select, showTalk, studio, toggle, useFilm, view } from './store.ts';
 import { changeKeys, keyName, wordsFor } from './values.ts';
 
-export const ROW = 26;
 const STRIP = 40;
-/** Puts something at its time; the style sheet knows how time lies. */
-const at = (T: number, length?: number): CSSProperties => ({ '--t': T, ...(length === undefined ? {} : { '--d': length }) }) as CSSProperties;
 
 export function Timeline() {
   const film = useFilm();
   const [ref, { width }] = useSize<HTMLDivElement>();
   const graph = view.use((s) => s.graph);
+  const tool = view.use((s) => s.tool);
   useLayoutEffect(() => { if (width) view.set({ lane: width }); }, [width]);
   const span = useSpan();
   const tracks = useRef<HTMLDivElement>(null);
@@ -34,7 +35,8 @@ export function Timeline() {
   return (
     <footer className="timeline" aria-label="Timeline">
       <Transport />
-      <div className="tracks" ref={tracks} data-graph={graph || undefined} style={{ '--from': span.from, '--px': span.px } as CSSProperties}>
+      <div className="tracks" ref={tracks} data-graph={graph || undefined} data-tool={tool} style={{ '--from': span.from, '--px': span.px } as CSSProperties}
+        onPointerDownCapture={(event) => { if (event.button === 0 && (event.target as Element).closest('.lane')) showFilm(); }}>
         <div className="tree corner"><b>{graph ? 'Curves' : 'Layers'}</b><AddLayer /></div>
         <div className="lane" ref={ref}><Ruler film={film} span={span} width={width} /></div>
         <div className="tree corner"><span>Markers</span><Button icon="flag" label="Mark this moment" hint="M" onClick={() => addMarker()} /></div>
@@ -61,16 +63,17 @@ function Transport() {
   const playing = usePlaying();
   const { speed, loop, muted, range } = { speed: usePlayer((p) => p.speed), loop: usePlayer((p) => p.loop), muted: usePlayer((p) => p.muted), range: usePlayer((p) => p.range) };
   const graph = view.use((s) => s.graph);
-  const snapping = view.use((s) => s.snapping);
+  const { snapping, ripple, linked, tool } = { snapping: view.use((s) => s.snapping), ripple: view.use((s) => s.ripple), linked: view.use((s) => s.linked), tool: view.use((s) => s.tool) };
   const sound = studio.use((s) => s.sound !== null);
+  const cutting = studio.use((s) => s.film!.layers.some(isTrack));
   const span = useSpan();
   return (
     <div className="transport">
       <Timecode />
       <i className="rule" />
-      <Button icon="back" label="One frame back" hint="←" onClick={() => player.step(-1)} />
+      <Button icon="back" label="One frame back" hint="←" onClick={() => { showFilm(); player.step(-1); }} />
       <Button icon={playing ? 'pause' : 'play'} solid label={playing ? 'Pause' : 'Play'} hint="Space" onClick={() => player.toggle()} />
-      <Button icon="next" label="One frame on" hint="→" onClick={() => player.step(1)} />
+      <Button icon="next" label="One frame on" hint="→" onClick={() => { showFilm(); player.step(1); }} />
       <Button icon="loop" label="Play again and again" on={loop} onClick={() => player.set({ loop: !loop })} />
       <Menu label="Speed" text={`${speed}×`}>{SPEEDS.map((s) => <Item key={s} on={s === speed} onClick={() => player.set({ speed: s })}>{s === 1 ? 'Full speed' : `${s} ×`}</Item>)}</Menu>
       {sound && <Button icon={muted ? 'mute' : 'speaker'} label={muted ? 'Sound on' : 'Sound off'} onClick={() => player.set({ muted: !muted })} />}
@@ -79,10 +82,19 @@ function Transport() {
       <Button icon="until" label="Play until here" hint="O" on={!!range && range[1] < player.length} onClick={() => setRange('until')} />
       {range && <Button className="quiet" onClick={() => player.set({ range: null })}>Whole film</Button>}
       <span className="grow" />
+      {cutting && !graph && <>
+        <Button icon="select" label="Select and move clips" hint="V" on={tool === 'select'} className="human" onClick={() => view.set({ tool: 'select' })} />
+        <Button icon="trim" label="Trim: edges take along what comes after, the picture shows another part, the name slides the clip" hint="T" on={tool === 'trim'} className="human" onClick={() => view.set({ tool: 'trim' })} />
+        <Button icon="blade" label="Cut clips where you click, with Shift all tracks" hint="B" on={tool === 'blade'} className="human" onClick={() => view.set({ tool: 'blade' })} />
+        <i className="rule" />
+        <Button icon="ripple" label="What comes after a clip keeps close to it" hint="R" on={ripple} onClick={() => view.set({ ripple: !ripple })} />
+        <Button icon="link" label="Picture and sound go together" hint="Shift L" on={linked} onClick={() => view.set({ linked: !linked })} />
+      </>}
+      <Button icon="snap" label="Dragged things meet others nearby" hint="Shift S" on={snapping} onClick={() => view.set({ snapping: !snapping })} />
+      <i className="rule" />
       <Button icon="layers" on={!graph} onClick={() => view.set({ graph: false })} title="Layers (Shift G)">Layers</Button>
       <Button icon="curve" on={graph} onClick={() => view.set({ graph: true })} title="Curves (Shift G)">Curves</Button>
       <i className="rule" />
-      <Button icon="snap" label="Dragged things meet others nearby" hint="Shift S" on={snapping} onClick={() => view.set({ snapping: !snapping })} />
       <Button icon="zoom" label="Show the whole film" hint="0" onClick={zoomAll} />
       <input type="range" className="zoom" aria-label="Zoom of the timeline" min={0} max={1} step={0.001} value={zoomShare(span)} onChange={(event) => zoomTo(Number(event.target.value))} />
     </div>
@@ -110,25 +122,14 @@ function AddLayer() {
     <Menu icon="plus" label="Add a layer" side="end">
       {KINDS.map(([icon, name, make]) => <Item key={name} icon={icon} onClick={() => void addLayer({ ...make(), ...(name === 'Text' || name === 'Rectangle' || name === 'Ellipse' ? { at: Math.round(player.shown) } : {}) }, name)}>{name}</Item>)}
       <hr />
+      <Item icon="tracks" onClick={() => deeds.addTrack('picture')}>Track for pictures</Item>
+      <Item icon="sound" onClick={() => deeds.addTrack('sound')}>Track for sound</Item>
+      <hr />
       <Item icon="image" onClick={() => void addFiles()}>Picture, video or sound…</Item>
     </Menu>
   );
 }
 async function addLayer(layer: Record<string, unknown>, name: string) { const touched = await edit([{ add: layer }], `Added ${name.toLowerCase()}`); if (touched) select(touched.slice(-1)); }
-
-/** Takes files into the film and puts each on the timeline where the playhead is. */
-export async function addFiles(paths?: string[]) {
-  const chosen = paths ?? await window.desktop.chooseMedia();
-  if (!chosen.length) return;
-  const added = await attempt('add', { paths: chosen });
-  if (!added) return;
-  const { width, height } = studio.get().film!;
-  const edits = added.filter((m) => m.kind === 'image' || m.kind === 'video' || m.kind === 'sound').map((m) => {
-    const scale = m.width && m.height ? Math.min(1, width / m.width, height / m.height) : 1;
-    return { add: { id: m.id, type: m.kind, src: m.id, at: Math.round(player.shown), ...(scale < 1 ? { scale: Number(scale.toFixed(3)) } : {}) } };
-  });
-  if (edits.length) { const touched = await edit(edits, `Added ${added.map((m) => m.name ?? m.id).join(', ')}`); if (touched) select(touched); }
-}
 
 export function addMarker() {
   const taken = new Set((studio.get().film!.markers ?? []).map((m) => m.name));
@@ -138,18 +139,6 @@ export function addMarker() {
 }
 
 // Ruler and markers
-
-function useCanvas(ref: RefObject<HTMLCanvasElement | null>, width: number, height: number, draw: (context: CanvasRenderingContext2D) => void, when: unknown[]) {
-  useLayoutEffect(() => {
-    const context = ref.current?.getContext('2d');
-    if (!context || !width) return;
-    const dpr = window.devicePixelRatio;
-    context.canvas.width = Math.round(width * dpr);
-    context.canvas.height = Math.round(height * dpr);
-    context.setTransform(dpr, 0, 0, dpr, 0, 0);
-    draw(context);
-  }, [width, height, ...when]);
-}
 
 function Ruler({ film, span, width }: { film: Film; span: Span; width: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -242,7 +231,7 @@ function Markers({ film }: { film: Film }) {
           <Icon name={FLAGS[m.kind ?? 'cue']} solid={m.kind !== 'hold'} /><span>{m.name}</span>
         </button>
       ))}
-      {tasks.map((t) => t.kind === 'say' && <button key={t.id} type="button" className="request at" data-state={t.task} style={at(t.about!.T!)} title={t.text} onClick={() => { player.pause(); player.seek(t.about!.T!); view.set({ focus: t.id }); }}>{t.id}</button>)}
+      {tasks.map((t) => t.kind === 'say' && <button key={t.id} type="button" className="request at" data-state={t.task} style={at(t.about!.T!)} title={t.text} onClick={() => { player.pause(); player.seek(t.about!.T!); showTalk(t.id); }}>{t.id}</button>)}
     </div>
   );
 }
@@ -254,12 +243,13 @@ function Over({ film }: { film: Film }) {
   const people = studio.use((s) => s.people);
   const about = view.use((s) => s.about);
   const line = view.use((s) => s.line);
+  const reading = view.use((s) => s.reading);
   useEffect(() => { const follow = () => head.current?.style.setProperty('--t', String(player.playing ? player.T : player.shown)); follow(); return player.subscribe(follow); }, []);
   return (
     <div className="over" aria-hidden="true">
       {people.map((p) => p.looking && <div key={p.id} className="gaze at long" style={at(Math.max(0, p.looking.from), Math.max(1000 / film.fps, Math.min(film.length, p.looking.to) - Math.max(0, p.looking.from)))} />)}
       {about.T !== undefined && about.until !== undefined && <div className="stretch at long" style={at(about.T, about.until - about.T)} />}
-      {line !== null && <div className="met at" style={at(line)}><b>{clock(line)}</b></div>}
+      {line !== null && <div className="met at" style={at(line)}><b>{clock(line)}{reading !== null && <i>{reading}</i>}</b></div>}
       <i className="playhead at" ref={head} />
     </div>
   );
@@ -267,27 +257,40 @@ function Over({ film }: { film: Film }) {
 
 // Layers
 
+/** The ids of a list that are in another one, written so that they are easy to compare. */
+const among = (ids: Iterable<string>, all: { has(id: string): boolean }): string => { const own = [...ids].filter((id) => all.has(id)); return own.length ? `,${own.join()},` : ''; };
+
 function Rows({ film }: { film: Film }) {
   const open = view.use((s) => s.open);
   const selected = view.use((s) => s.selected);
   const keys = view.use((s) => s.keys);
   const hover = view.use((s) => s.hover);
+  const heights = view.use((s) => s.heights);
+  const gap = view.use((s) => s.gap);
+  const tool = view.use((s) => s.tool);
   const fresh = studio.use((s) => s.fresh);
-  const rows = useMemo(() => rowsOf(film, open), [film, open]);
+  const rows = useMemo(() => rowsOf(film, open, heights), [film, open, heights]);
   const [ref, { height }] = useSize<HTMLDivElement>();
   const [top, setTop] = useState(0);
   const [drop, setDrop] = useState<{ row: number; into: boolean } | null>(null);
-  const first = Math.max(0, Math.floor(top / ROW) - 2);
-  const seen = rows.slice(first, first + Math.ceil((height || 400) / ROW) + 5);
+  const [box, setBox] = useState<{ T0: number; T1: number; y0: number; y1: number } | null>(null);
+  const whole = rows.length ? rows.at(-1)!.top + rows.at(-1)!.height : 0;
+  const seen = rows.filter((r) => r.top + r.height > top - 2 * ROW && r.top < top + (height || 400) + 2 * ROW);
+  const cutting = rows.some((r) => r.clips);
+  const chosen = useMemo(() => new Set(selected), [selected]);
+  const mates = useMemo(() => (cutting ? matesOf(film, selected) : new Set<string>()), [film, selected, cutting]);
+  const slips = cutting ? slipsOf(film) : new Map<string, number>();
+  board.rows = rows;
+  useLayoutEffect(() => { board.element = ref.current; return () => { board.element = null; }; }, []);
 
   // A layer picked somewhere else comes into view.
   const latest = selected.at(-1);
   useEffect(() => {
     if (latest === undefined || !ref.current) return;
-    let i = rows.findIndex((r) => r.key === latest);
-    if (i < 0) return;
-    const box = ref.current;
-    if (i * ROW < box.scrollTop) box.scrollTop = i * ROW; else if ((i + 1) * ROW > box.scrollTop + box.clientHeight) box.scrollTop = (i + 1) * ROW - box.clientHeight;
+    const row = rows.find((r) => r.key === latest) ?? rows.find((r) => r.clips?.some((c) => c.layer.id === latest));
+    if (!row) return;
+    const list = ref.current;
+    if (row.top < list.scrollTop) list.scrollTop = row.top; else if (row.top + row.height > list.scrollTop + list.clientHeight) list.scrollTop = row.top + row.height - list.clientHeight;
   }, [latest]);
 
   const reorder = (row: Row) => (event: Press<HTMLElement>) => {
@@ -301,14 +304,15 @@ function Rows({ film }: { film: Film }) {
       return;
     }
     if (more || !before.includes(row.layer.id)) select([row.layer.id], more);
-    const box = ref.current!.getBoundingClientRect();
     let target: { row: number; into: boolean } | null = null;
     drag(event, {
       move: (_dx, _dy, e) => {
-        const y = (e.clientY - box.top + ref.current!.scrollTop) / ROW;
-        const over = rows[Math.floor(y)];
-        const into = !!over?.layer.layers && !over.property && y % 1 > 0.3 && y % 1 < 0.7 && !view.get().selected.includes(over.layer.id);
-        target = { row: into ? Math.floor(y) : Math.max(0, Math.min(rows.length, Math.round(y))), into };
+        const y = heightAt(e.clientY);
+        const i = Math.max(0, rows.findLastIndex((r) => y >= r.top));
+        const over = rows[i];
+        const share = over ? (y - over.top) / over.height : 0;
+        const into = !!over?.layer.layers && !over.property && share > 0.3 && share < 0.7 && !view.get().selected.includes(over.layer.id);
+        target = { row: into || share < 0.5 ? i : i + 1, into };
         setDrop(target);
       },
       end: () => { setDrop(null); if (target) void place(rows, target, view.get().selected); },
@@ -317,23 +321,56 @@ function Rows({ film }: { film: Film }) {
     });
   };
 
+  /** Where nothing lies: a click takes a gap or lets go of everything, a drag draws a box around what to select. */
+  const lasso = (event: Press<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    const pressed = takePressed();
+    if (event.button !== 0 || target.closest('.tree, .bar, .clip, .key, .cut, button, input')) return;
+    const left = event.currentTarget.getBoundingClientRect().left + event.currentTarget.querySelector<HTMLElement>('.tree')!.offsetWidth;
+    const more = event.shiftKey || event.ctrlKey || event.metaKey;
+    const before = more ? view.get().selected : [];
+    const timeAt = (x: number) => { const { from, px } = spanNow(); return from + (x - left) / px; };
+    const [T0, y0] = [timeAt(event.clientX), heightAt(event.clientY)];
+    drag(event, {
+      move: (_dx, _dy, e) => {
+        const [T1, y1] = [timeAt(Math.max(left, e.clientX)), heightAt(e.clientY)];
+        const [[a, b], [c, d]] = [[Math.min(T0, T1), Math.max(T0, T1)], [Math.min(y0, y1), Math.max(y0, y1)]] as const;
+        setBox({ T0: a, T1: b, y0: c, y1: d });
+        const met = rows.filter((r) => r.top < d && r.top + r.height > c && !r.property).flatMap((r) => (r.clips ? r.clips.filter((l) => l.start < b && l.end > a).map((l) => l.layer.id) : r.start < b && r.end > a ? [r.key] : []));
+        const next = [...new Set([...before, ...met])];
+        if (next.join() !== view.get().selected.join()) select(next);
+      },
+      end: () => setBox(null), cancel: () => { setBox(null); select(before); },
+      click: () => { if (!more) select([]); if (pressed) view.set({ gap: pressed }); },
+    });
+  };
+
   return (
-    <div className="rows" ref={ref} onScroll={(event) => setTop(event.currentTarget.scrollTop)} onPointerDown={(event) => { if (event.target === event.currentTarget || (event.target as HTMLElement).classList.contains('all')) select([]); }}>
-      <div className="all" style={{ height: rows.length * ROW }}>
-        {seen.map((row, i) => <RowView key={row.key} row={row} top={(first + i) * ROW} selected={selected.includes(row.layer.id)} hover={hover === row.layer.id} keys={keys} fresh={fresh[row.layer.id]?.who ?? null} onTree={reorder(row)} length={film.length} />)}
-        {drop && <i className={drop.into ? 'drop into' : 'drop'} style={{ top: drop.row * ROW }} />}
+    <div className="rows" ref={ref} onScroll={(event) => setTop(event.currentTarget.scrollTop)} onPointerDown={lasso}>
+      <div className="all" style={{ height: whole }}>
+        {seen.map((row) => (row.clips
+          ? <TrackView key={row.key} row={row} files={film.media} chosen={among(row.clips.map((c) => c.layer.id), chosen)} mates={among(row.clips.map((c) => c.layer.id), mates)} slips={slips.size ? row.clips.flatMap((c) => { const off = slips.get(c.layer.id); return off ? [`${c.layer.id} ${off}`] : []; }).join() : ''}
+              fresh={among([row.key, ...row.clips.map((c) => c.layer.id)], { has: (id) => id in fresh })} selected={chosen.has(row.key)} hover={hover === row.key} gap={gap?.track === row.key ? gap : null} tool={tool} onTree={reorder(row)} />
+          : <RowView key={row.key} row={row} top={row.top} selected={chosen.has(row.layer.id)} hover={hover === row.layer.id} keys={keys} fresh={fresh[row.layer.id]?.who ?? null} onTree={reorder(row)} length={film.length} />))}
+        {drop && <i className={drop.into ? 'drop into' : 'drop'} style={{ top: rows[drop.row]?.top ?? whole, ...(drop.into ? { height: rows[drop.row]!.height } : {}) }} />}
+        {box && <div className="box"><i className="at long" style={{ ...at(box.T0, box.T1 - box.T0), top: box.y0, height: box.y1 - box.y0 }} /></div>}
       </div>
       {!rows.length && <p className="empty">No layers yet. Add one with +, drop files here, or tell the agent what the film should be.</p>}
     </div>
   );
 }
 
-/** Rows go from front to back, the film's list from back to front. */
+/** Rows go from front to back, the film's list from back to front. Tracks for sound go the other way round, the first one on top. */
 async function place(rows: Row[], { row, into }: { row: number; into: boolean }, ids: string[]) {
   if (into) { await edit([{ order: ids, in: rows[row]!.layer.id }], `Put ${ids.join(', ')} into ${rows[row]!.layer.id}`); return; }
   const free = (r: Row | undefined) => r && !r.property && !ids.includes(r.layer.id);
   const [above, below] = [rows.slice(0, row).findLast(free), rows.slice(row).find(free)];
   const names = ids.join(', ');
+  const heard = (r: Row | undefined) => isTrack(r?.layer) && r!.layer.track === 'sound';
+  if (ids.every((id) => heard(rows.find((r) => r.key === id)))) {
+    if (heard(above)) await edit([{ order: ids, after: above!.layer.id }], `Moved ${names} below ${above!.layer.id}`); else if (heard(below)) await edit([{ order: ids, before: below!.layer.id }], `Moved ${names} above ${below!.layer.id}`);
+    return;
+  }
   // Right under an open group's own row means in front of everything inside it.
   if (below && above && below.parent?.id === above.layer.id) await edit([{ order: ids, after: below.layer.id }], `Moved ${names}`);
   else if (above && (!below || below.depth <= above.depth)) await edit([{ order: ids, before: above.layer.id }], `Moved ${names} behind ${above.layer.id}`);
@@ -346,19 +383,13 @@ const lengthInside = (film: Film, ids: readonly string[]): string[] => {
   visit(film.layers, false);
   return list;
 };
-/** Leaves out layers that move anyway because their group does. */
-export function outermost(film: Film, ids: readonly string[]): string[] {
-  const list: string[] = [];
-  const visit = (layers: Layer[]) => { for (const l of layers) if (ids.includes(l.id)) list.push(l.id); else if (l.layers) visit(l.layers); };
-  visit(film.layers);
-  return list;
-}
-
 function dragBar(event: Press<HTMLElement>, row: Row, side: 'move' | 'from' | 'to') {
   if (event.button !== 0) return;
   event.stopPropagation();
   const film = studio.get().film!;
   const { id } = row.layer;
+  // A clip follows the rules of its track, wherever it is grabbed.
+  if (clipsOf(film).has(id)) { if (side === 'move') moveClip(event, id); else trimEdge(event, id, side); return; }
   const more = event.shiftKey || event.ctrlKey || event.metaKey;
   if (more || !view.get().selected.includes(id)) select([id], more);
   const ids = side === 'move' ? outermost(film, view.get().selected) : [id];
@@ -434,9 +465,7 @@ const RowView = memo(function RowView({ row, top, selected, hover, keys, fresh, 
       <div className="tree" style={{ paddingLeft: 6 + depth * 18 }} onPointerDown={onTree} onDoubleClick={(event) => { if (!(event.target as HTMLElement).closest('button')) setRenaming(true); }}>
         {foldable ? <button type="button" className="fold" aria-expanded={open} aria-label={open ? `Fold ${id}` : `Unfold ${id}`} onClick={() => view.set({ open: toggle(view.get().open, id) })}><Icon name="right" /></button> : <span className="fold" />}
         <Icon name={isHeard(layer) ? 'sound' : kindIcon(layer)} />
-        {renaming ? <input className="name" autoFocus defaultValue={id} aria-label="Name" onFocus={(event) => event.target.select()} onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.currentTarget.value = id; event.currentTarget.blur(); } }}
-          onBlur={(event) => { setRenaming(false); const to = event.target.value.trim().replace(/[^\w-]+/g, '_'); if (to && to !== id) void edit([{ rename: id, to }], `Named ${id} ${to}`).then((done) => { if (done) select([to]); }); }} />
-          : <span className="name" title={typeof layer.note === 'string' && layer.note ? layer.note : id}>{id}</span>}
+        <Name id={id} note={layer.note} renaming={renaming} onDone={() => setRenaming(false)} />
         <Button icon={hidden ? 'shut' : 'eye'} label={hidden ? 'Show' : 'Hide'} data-off={hidden || undefined} onClick={() => void edit([{ set: id, hidden: !hidden }], `${hidden ? 'Showed' : 'Hid'} ${id}`)} />
         <Button icon={layer.locked ? 'lock' : 'unlock'} label={layer.locked ? 'Let agents change it' : 'Keep agents from changing it'} data-off={layer.locked || undefined} onClick={() => void edit([{ set: id, locked: !layer.locked }], `${layer.locked ? 'Unlocked' : 'Locked'} ${id}`)} />
       </div>
@@ -481,37 +510,24 @@ function Cels({ layer, end }: { layer: Layer; end: number }) {
   return cels.map((c, i) => { const long = (cels[i + 1]?.at ?? end) - c.at; return c.at < end && <i key={i} className="cel" style={{ '--t0': c.at, '--d0': Math.min(long, end - c.at), ...(long * px > 13 ? { backgroundImage: pictures[i] } : {}) } as CSSProperties} />; });
 }
 
-const waves = new Map<string, Promise<number[]>>();
-/** The shape of a sound: the lowest and highest point of every hundredth of a second. */
-function waveOf(layer: Layer, url: string): Promise<number[]> {
-  const made = typeof layer.make === 'string' && layer.make !== '';
-  const key = made ? JSON.stringify([layer.id, layer.make, layer.length, layer.weight, layer.pitch]) : `${url}wave/${encodeURIComponent(String(layer.src))}`;
-  let wave = waves.get(key);
-  if (!wave) {
-    wave = made ? Promise.resolve().then(() => { const { samples } = madeFrom(layer); return outline({ left: samples, right: samples }); }) : fetch(key).then((r) => (r.ok ? r.json() as Promise<number[]> : []));
-    waves.set(key, wave);
-    wave.catch(() => waves.delete(key));
-  }
-  return wave;
-}
 function Wave({ row: { layer, start, end } }: { row: Row }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const span = useSpan();
   const url = studio.use((s) => s.url);
-  const [wave, setWave] = useState<number[]>([]);
-  useEffect(() => { let on = true; waveOf(layer, url).then((w) => { if (on) setWave(w); }, () => {}); return () => { on = false; }; }, [url, layer.src, layer.make, layer.length, layer.weight, layer.pitch]);
+  const [, setArrived] = useState(0);
+  useEffect(() => onFootage(() => setArrived((n) => n + 1)), []);
+  const wave = waveOf(url, layer);
   // Only the part that is seen gets drawn, however far one has zoomed in.
   const x0 = Math.max(0, (span.from - start) * span.px);
   const x1 = Math.min((end - start) * span.px, (span.from - start) * span.px + view.get().lane);
   const width = Math.max(0, Math.ceil(x1 - x0));
   useCanvas(canvas, width, 18, (context) => {
-    const skip = typeof layer.skip === 'number' ? layer.skip : 0;
+    const skip = typeof layer.skip === 'number' && !layer.make ? layer.skip : 0;
     context.fillStyle = '#6d6d6d';
     for (let x = 0; x < width; x++) {
-      const [a, b] = [(skip + (x0 + x) / span.px) / 10, (skip + (x0 + x + 1) / span.px) / 10];
-      let [low, high] = [0, 0];
-      for (let i = Math.floor(a); i < Math.max(Math.floor(a) + 1, b); i++) { low = Math.min(low, wave[i * 2] ?? 0); high = Math.max(high, wave[i * 2 + 1] ?? 0); }
-      context.fillRect(x, 9 - (high / 127) * 8.5, 1, Math.max(1, ((high - low) / 127) * 8.5));
+      const [low, high] = wave ? peakOf(wave, (skip + (x0 + x) / span.px) / 10, (skip + (x0 + x + 1) / span.px) / 10) : [0, 0];
+      const [up, down] = [high ** 0.7, (-low) ** 0.7];
+      context.fillRect(x, 9 - up * 8.5, 1, Math.max(1, (up + down) * 8.5));
     }
   }, [wave, span, x0, layer.skip]);
   return <canvas ref={canvas} className="wave" style={{ left: x0, width }} aria-hidden="true" />;

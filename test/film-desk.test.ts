@@ -54,6 +54,46 @@ test('agents cannot change what the person has locked', () => {
   desk.close();
 });
 
+/** A film with two clips and their sound. */
+const cutting = () => {
+  const desk = Desk.create(folder(), newFilm('Test', { media: [{ id: 'red', kind: 'video', file: 'media/red.mp4', width: 1920, height: 1080, length: 20_000, fps: 30, sound: true }, { id: 'song', kind: 'sound', file: 'media/song.mp3', length: 60_000 }] }));
+  desk.edit(null, [{ clip: 'red', from: 0, to: 4000 }, { clip: 'red', from: 8000, to: 10_000 }, title]);
+  return desk;
+};
+
+test('nobody cuts on a locked track, and who locked it can unlock it', () => {
+  const desk = cutting();
+  const agent = desk.join('A');
+  desk.edit(null, [{ set: 'V1', locked: true }]);
+  const cuts = [{ set: 'red', x: 5 }, { remove: 'red' }, { trim: 'red', to: 1000 }, { clip: 'red', length: 500, on: 'V1' }, { split: 'red', T: 1000 }, { shift: 'red2', by: 1000 }, { add: { id: 'end', type: 'text', text: 'End', at: 7000, length: 500 }, in: 'V1' }];
+  for (const edit of cuts) {
+    assert.throws(() => desk.edit(null, [edit]), /V1.*locked/, JSON.stringify(edit));
+    assert.throws(() => desk.edit(agent, [edit]), /locked/, JSON.stringify(edit));
+  }
+  desk.edit(null, [{ set: 'V1', hidden: true, note: 'as agreed' }]); // this is about the track, not about what is on it
+  assert.throws(() => desk.edit(agent, [{ set: 'V1', hidden: false }]), /V1 is locked, and only the person can unlock it/);
+  assert.throws(() => desk.edit(agent, [{ set: 'V1', locked: false }]), /only the person can unlock it/);
+  desk.edit(null, [{ film: { fps: 25 } }]); // clips stay on whole frames wherever they are
+  desk.edit(null, [{ set: 'title', locked: true }, { set: 'title', x: 9 }]); // a layer the person locked is still theirs
+  desk.edit(null, [{ set: 'V1', locked: false }]);
+  for (const edit of cuts) { desk.edit(null, [edit]); desk.undo(null); }
+  desk.close();
+});
+
+test('a request can be about part of a file, and agents hear which files the person looks through', () => {
+  const desk = cutting();
+  const agent = desk.join('Codex');
+  desk.news(agent);
+  const { id } = desk.request('Open with this', { files: [{ id: 'red', from: 2000, to: 5500, T: 3000 }] });
+  assert.deepEqual(desk.news(agent), [`REQUEST ${id} of the person, about the file red, from 2 s to 5.5 s of it: Open with this`]);
+  assert.equal(desk.whereabouts({ files: [{ id: 'red', from: 1250 }, { id: 'song', to: 3000 }] }), 'about the files red, from 1.25 s of it on and song, up to 3 s of it');
+  assert.equal(desk.whereabouts({ files: [{ id: 'song' }], layers: ['title'], T: 1000 }), 'about title about the file song at 1.00 s (frame 30)');
+  desk.close();
+  const again = Desk.open(desk.folder);
+  assert.deepEqual(again.requests.map((r) => r.about), [{ files: [{ id: 'red', from: 2000, to: 5500, T: 3000 }] }], 'it is still there after closing');
+  again.close();
+});
+
 test('a dragged slider is one step', () => {
   const desk = Desk.create(folder(), newFilm('Test'));
   desk.edit(null, [title]);

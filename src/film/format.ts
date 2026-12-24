@@ -7,6 +7,12 @@ import type { Ease } from './ease.ts';
  */
 export const FORMAT = 1;
 
+/** Times are written to a thousandth of a millisecond, so a border can lie a hair beside the frame it means. Closer than this counts as on it. */
+export const HAIR = 0.01;
+
+/** The usual frame rates exactly: 29.97 stands for 30000/1001. */
+export const exactRate = (fps: number): number => [24000 / 1001, 24, 25, 30000 / 1001, 30, 48, 50, 60000 / 1001, 60, 120000 / 1001, 120].find((usual) => Math.abs(usual - fps) < 0.02) ?? Number(fps.toFixed(3));
+
 export interface Key<T = unknown> {
   t: number;
   v: T;
@@ -66,7 +72,9 @@ export interface Media {
   kind: 'image' | 'video' | 'sound' | 'font' | 'lut';
   /** Within the film's folder. */
   file: string;
+  /** What people call it, and what can be seen or heard in it. */
   name?: string;
+  about?: string;
   width?: number; height?: number; length?: number; fps?: number;
   /** For videos: whether they have sound, and whether parts are see-through. */
   sound?: boolean; alpha?: boolean;
@@ -74,6 +82,7 @@ export interface Media {
   family?: string;
   weight?: string;
   style?: string;
+  /** Where it comes from, and its licence. */
   source?: string;
 }
 
@@ -152,6 +161,7 @@ export const COMMON: Record<string, Spec> = {
   hidden: { kind: 'flag', rest: false, about: 'not drawn', still: true, group: 'layer' },
   locked: { kind: 'flag', rest: false, about: 'agents may not change it', still: true, group: 'layer' },
   note: { kind: 'text', rest: '', about: 'what it is for', still: true, group: 'layer' },
+  link: { kind: 'text', rest: '', about: 'clips on tracks with the same word here belong together, such as a picture and its sound: they are moved, trimmed and split as one', still: true, group: 'layer' },
   copies: { kind: 'object', rest: null, about: 'repeats the layer, see copies', still: true, group: 'copies' },
 };
 
@@ -184,13 +194,19 @@ const FONT: Record<string, Spec> = {
   strokeWidth: number(0, 'px', 'outline width', { min: 0, group: 'look' }),
 };
 
+const SKIP = (about: string, group = 'time') => number(0, 'ms', about, { min: 0, still: true, group });
 const SIZED = (width: number, height: number): Record<string, Spec> => ({
   width: number(width, 'px', 'width', { min: 0, group: 'shape', ...(!width && { zero: 'auto' }) }),
   height: number(height, 'px', 'height', { min: 0, group: 'shape', ...(!height && { zero: 'auto' }) }),
 });
 
 export const TYPES = {
-  group: { ...SIZED(0, 0), clip: { kind: 'flag', rest: false, about: 'cuts off what leaves its width and height', still: true, group: 'shape' }, radius: number(0, 'px', 'of the corners it cuts to', { min: 0, group: 'shape' }), sort: choice('order', ['order', 'depth'], 'depth draws far layers first', { group: 'layer' }) },
+  group: {
+    ...SIZED(0, 0), clip: { kind: 'flag', rest: false, about: 'cuts off what leaves its width and height', still: true, group: 'shape' }, radius: number(0, 'px', 'of the corners it cuts to', { min: 0, group: 'shape' }), sort: choice('order', ['order', 'depth'], 'depth draws far layers first', { group: 'layer' }),
+    skip: SKIP('starts this far into its content'),
+    track: choice('', ['', 'picture', 'sound'], 'makes the group a track: what is in it are clips, which follow one another on whole frames and never overlap', { group: 'layer' }),
+    steady: { kind: 'flag', rest: false, about: 'of a track: it stays as it is when time is put in or taken out elsewhere, as music should', still: true, group: 'layer' },
+  },
   text: FONT,
   shape: {
     shape: choice('rect', ['rect', 'ellipse', 'polygon', 'star', 'path'], 'what it is', { group: 'shape' }),
@@ -221,7 +237,7 @@ export const TYPES = {
   video: {
     src: { kind: 'media', rest: '', about: 'media id', still: true, group: 'shape' },
     ...SIZED(0, 0), fit: choice('cover', ['cover', 'contain', 'fill'], 'how the picture fills its width and height', { group: 'shape' }), radius: number(0, 'px', 'of the corners', { min: 0, group: 'shape' }),
-    skip: number(0, 'ms', 'starts this far into the clip', { min: 0, still: true, group: 'time' }),
+    skip: SKIP('starts this far into the clip'),
   },
   cels: {
     ...SIZED(1000, 1000),
@@ -232,12 +248,14 @@ export const TYPES = {
     ...SIZED(0, 0),
     code: { kind: 'code', rest: '', about: 'GLSL: vec4 paint(vec2 p, vec2 uv, float t) returning linear colour. p is in film pixels from the centre', still: true, group: 'shape' },
     values: { kind: 'object', rest: {}, about: 'numbers and colours the code reads as uniforms; they can be animated', still: true, group: 'shape' },
+    skip: SKIP('its t begins this far in'),
   },
   web: {
     ...SIZED(0, 0),
     html: { kind: 'code', rest: '', about: 'HTML and CSS. CSS animations follow the film’s time', still: true, group: 'shape' },
     component: { kind: 'text', rest: '', about: 'instead of html: a .tsx or .ts file in the film’s code folder, React or Remotion', still: true, group: 'shape' },
     values: { kind: 'object', rest: {}, about: 'props for the component; they can be animated', still: true, group: 'shape' },
+    skip: SKIP('starts this far into its animation'),
   },
   adjust: {},
   camera: {
@@ -255,7 +273,7 @@ export const TYPES = {
     pitch: number(0, 'Hz', 'of a swell or drone; 0 is its usual one', { min: 0, still: true, group: 'sound', zero: 'usual' }),
     gain: number(0, 'dB', 'loudness', { min: -80, max: 24, group: 'sound' }),
     pan: number(0, '', '-1 left, 1 right', { min: -1, max: 1, step: 0.01, group: 'sound' }),
-    skip: number(0, 'ms', 'starts this far into the sound', { min: 0, still: true, group: 'sound' }),
+    skip: SKIP('starts this far into the sound', 'sound'),
     fadeIn: number(0, 'ms', 'rises from silence', { min: 0, still: true, group: 'sound' }),
     fadeOut: number(0, 'ms', 'falls to silence', { min: 0, still: true, group: 'sound' }),
     duck: number(0, 'dB', 'other sounds of role voice or effect push this one down by up to this much', { min: 0, still: true, group: 'sound' }),
@@ -317,9 +335,9 @@ export const EFFECTS: Record<string, { about: string; params: Record<string, Spe
 
 /** The properties a layer of this type can have. */
 export function specsOf(type: LayerType): Record<string, Spec> {
-  if (type === 'sound') return { ...pick('hidden', 'locked', 'note'), ...TYPES.sound };
+  if (type === 'sound') return { ...pick('hidden', 'locked', 'note', 'link'), ...TYPES.sound };
   if (type === 'camera') return { ...pick('x', 'y', 'z', 'rotation', 'rotationX', 'rotationY', 'hidden', 'locked', 'note'), ...TYPES.camera };
-  if (type === 'adjust') return pick('opacity', 'matte', 'matteBy', 'hidden', 'locked', 'note');
+  if (type === 'adjust') return pick('opacity', 'matte', 'matteBy', 'hidden', 'locked', 'note', 'link');
   return { ...COMMON, ...TYPES[type] };
 }
 const pick = (...names: string[]) => Object.fromEntries(names.map((n) => [n, COMMON[n]!]));
@@ -330,9 +348,19 @@ export const STRUCTURE = ['id', 'type', 'at', 'length', 'layers', 'effects', 'un
 export const isAnimated = (value: unknown): value is { keys?: Key[]; expr?: string; value?: unknown } =>
   typeof value === 'object' && value !== null && !Array.isArray(value) && (Array.isArray((value as { keys?: unknown }).keys) || typeof (value as { expr?: unknown }).expr === 'string');
 
+/** A group whose layers are clips one after another. */
+export const isTrack = (layer: Layer | null | undefined): layer is Layer & { track: 'picture' | 'sound'; layers: Layer[] } => layer?.type === 'group' && (layer.track === 'picture' || layer.track === 'sound');
+/** A sound, or a group with nothing but sounds in it. */
+export const isHeard = (layer: Layer): boolean => layer.type === 'sound' || (layer.type === 'group' && (layer.track === 'sound' || (!!layer.layers?.length && layer.layers.every(isHeard))));
+/** How far into its content a layer starts. */
+export const skipOf = (layer: Layer | null | undefined): number => Number(layer?.skip ?? 0);
+
 export function newFilm(name: string, more: Partial<Film> = {}): Film {
   return { jatraa: FORMAT, name, width: 1920, height: 1080, fps: 30, length: 10_000, background: '#101014', layers: [], ...more };
 }
+
+/** The layers that need a file: they show it, are written in it, or have an effect that uses it. */
+export const usersOf = (film: Film, { id, kind, family }: Media): string[] => [...walk(film.layers)].filter(({ layer }) => (kind === 'font' ? layer.font === family : layer.src === id || layer.effects?.some((e) => e.src === id))).map(({ layer }) => layer.id);
 
 /** Every layer with its parent, back to front. */
 export function* walk(layers: Layer[], parent: Layer | null = null): Generator<{ layer: Layer; parent: Layer | null; index: number }> {

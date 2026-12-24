@@ -61,6 +61,8 @@ class Darkroom {
     if (this.#projector || this.#broken) return this.#projector;
     try {
       this.#projector = new Projector(document.createElement('canvas'));
+      this.#projector.clips = 'small';
+      this.#projector.assets.most = 2; // the preview needs the rest of what can be fetched at once
       this.#projector.assets.onArrive = () => { for (const o of this.#unfinished) this.#orders.add(o); this.#unfinished.clear(); this.#ask(); };
     } catch { this.#broken = true; } // the preview says why
     return this.#projector;
@@ -72,10 +74,12 @@ class Darkroom {
     const { film, T, height } = order;
     if (film !== this.#film) { projector.assets.base = studio.get().url; projector.load(film); this.#film = film; }
     const drawn = projector.render({ T, scale: Math.max(height / film.height, 16 / Math.min(film.width, film.height)), samples: 1 });
+    if (projector.lacks) this.#unfinished.add(order);
+    // A clip that is not there yet would look like a hole in the film.
+    if (projector.hole) { projector.gl.release(drawn); return; }
     const bytes = projector.read(drawn);
     const picture = new ImageData(new Uint8ClampedArray(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength), drawn.width, drawn.height);
     projector.gl.release(drawn);
-    if (projector.pending) this.#unfinished.add(order);
     order.done(picture);
   }
 }

@@ -1,7 +1,7 @@
 import { mixColors, parseColor, type Rgba } from './color.ts';
 import { canonicalEase, easeAt, isSpring, springAt, springOf, type Ease } from './ease.ts';
 import { compile, fillIn, type Env, type Expression } from './expr.ts';
-import { isAnimated, type Animated, type Key, type Kind, type Spec } from './format.ts';
+import { HAIR, isAnimated, type Animated, type Key, type Kind, type Spec } from './format.ts';
 import { align, mixPaths, parsePath, type Path } from './path.ts';
 
 export interface Gradient { gradient: 'linear' | 'radial' | 'conic'; angle: number; x: number; y: number; radius: number; stops: Array<[number, Rgba]> }
@@ -107,10 +107,10 @@ function atKeys({ kind, keys, morphs }: Track, t: number): unknown {
   const last = list.length - 1;
   if (t <= list[0]!.t || last === 0) return list[0]!.v;
   let k = last;
-  if (t < list[last]!.t) { let low = 0; while (k - low > 1) { const mid = (low + k) >> 1; if (list[mid]!.t <= t) low = mid; else k = mid; } k = low; }
+  if (t < list[last]!.t - HAIR) { let low = 0; while (k - low > 1) { const mid = (low + k) >> 1; if (list[mid]!.t <= t + HAIR) low = mid; else k = mid; } k = low; }
   const [a, b] = [list[k]!, list[k + 1]];
   const length = b ? b.t - a.t : 0;
-  const p = b ? (t - a.t) / length : 0;
+  const p = b ? Math.max(0, (t - a.t) / length) : 0;
   if (kind === 'number') {
     const from = a.v as number;
     let value = from;
@@ -166,7 +166,7 @@ export function standsStill({ keys, expr, template }: Track, t: number): boolean
   if (expr || template) return false;
   if (!keys || t <= keys[0]!.t) return true;
   let k = keys.length - 1;
-  while (keys[k]!.t > t) k--;
+  while (keys[k]!.t > t + HAIR) k--;
   const next = keys[k + 1];
   if (next && next.ease !== 'hold' && JSON.stringify(next.v) !== JSON.stringify(keys[k]!.v)) return false;
   for (let j = k; j > 0; j--) if (isSpring(keys[j]!.ease)) { const spring = springOf(keys[j]!.ease, (keys[j]!.t - keys[j - 1]!.t) / 1000)!; if (Math.min(1, spring.damping) * spring.omega * ((t - keys[j - 1]!.t) / 1000) < 14) return false; }

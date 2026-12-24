@@ -3,12 +3,15 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSy
 import { basename, join } from 'node:path';
 import { brokenBy } from './check-value.ts';
 import { applyEdits, EditError, someOf } from './edit.ts';
-import { walk, type Film } from './format.ts';
+import { isTrack, walk, type Film } from './format.ts';
 import { applyChanges, describe, differences, equal, reversed, type Change } from './history.ts';
 import { FILE, loadFilm, OWN, readFilm, saveFilm } from './project.ts';
+import { settled } from './tracks.ts';
 
-/** What a remark is about: a moment or a stretch of time, layers, a place in the picture. Film pixels from the centre. */
-export interface About { T?: number; until?: number; layers?: string[]; /** x, y, width, height */ region?: [number, number, number, number]; /** A line someone drew, as an SVG path. */ path?: string }
+/** A file of the film, or a part of it, in its own milliseconds. */
+export interface Part { id: string; from?: number; to?: number; /** The moment that is seen. */ T?: number }
+/** What a remark is about: a moment or a stretch of time, layers, files, a place in the picture. Film pixels from the centre. */
+export interface About { T?: number; until?: number; layers?: string[]; files?: Part[]; /** x, y, width, height */ region?: [number, number, number, number]; /** A line someone drew, as an SVG path. */ path?: string }
 interface Base { id: number; time: number; who: string; agent: boolean }
 /** One change to the film that can be taken back by itself. */
 export interface Step extends Base { kind: 'step'; what: string; lines: string[]; layers: string[]; changes: Change[]; undone?: boolean }
@@ -28,8 +31,8 @@ export interface Point extends Base { kind: 'point'; name: string }
 export type Entry = Step | Say | Ask | Look | Made | Point;
 
 export interface Looking { from: number; to: number; layers?: string[] }
-/** Where the person is: their moment, and what they have selected. */
-export interface Focus { T: number; layers: string[] }
+/** Where the person is: their moment, what they have selected, and which files they look through or have picked. */
+export interface Focus { T: number; layers: string[]; files?: Part[] }
 
 export class Guest {
   readonly id: number;
@@ -49,6 +52,13 @@ export interface Edited { step: Step | null; notes: string[]; touched: string[];
 
 const MERGE_MS = 1500;
 const EVERYONE_ELSE = { person: 'The person', file: 'Someone who edited film.json' };
+
+/** interview, from 2 s to 5.5 s of it. */
+export function partInWords({ id, from, to }: Part): string {
+  const s = (T: number) => `${Number((T / 1000).toFixed(3))} s`;
+  if (from === undefined && to === undefined) return id;
+  return `${id}, ${from === undefined ? `up to ${s(to!)} of it` : to === undefined ? `from ${s(from)} of it on` : `from ${s(from)} to ${s(to)} of it`}`;
+}
 
 /** One open film with everyone who works on it: what they change, say and look at. */
 export class Desk extends EventEmitter<Events> {
@@ -136,7 +146,7 @@ export class Desk extends EventEmitter<Events> {
     if (task !== undefined) this.#task(task);
     const outcome = applyEdits(this.film, edits);
     const changes = differences(this.film, outcome.film);
-    if (by) this.#allowed(changes);
+    this.#allowed(by, changes);
     const lines = describe(changes);
     if (dry || !changes.length) return { step: null, notes: outcome.notes, touched: outcome.touched, film: outcome.film, lines };
     const open = this.#open;
@@ -162,7 +172,7 @@ export class Desk extends EventEmitter<Events> {
   /** Makes a change that did not come from the edit language, such as a file that was added. */
   change(by: Guest | null, what: string, film: Film, touched: string[] = []): Step | null {
     const changes = differences(this.film, film);
-    if (by) this.#allowed(changes);
+    this.#allowed(by, changes);
     return changes.length ? this.#commit(by, what, changes, touched, undefined, film) : null;
   }
 
@@ -183,23 +193,29 @@ export class Desk extends EventEmitter<Events> {
     this.emit('film', { changes, revision: this.revision, by, who, touched, step });
   }
 
-  /** What an agent may not touch: locked layers, and what the brand has fixed. */
-  #allowed(changes: Change[]) {
+  /** Agents leave alone what is locked, and what the brand has fixed. Nobody cuts on a locked track, not even the person, who can unlock it. */
+  #allowed(by: Guest | null, changes: Change[]) {
     const { film } = this;
-    const fixed = new Set(film.brand?.locked ?? []);
-    const locked = new Set<string>();
-    for (const { layer, parent } of walk(film.layers)) if (layer.locked || fixed.has(layer.id) || (parent && locked.has(parent.id))) locked.add(layer.id);
-    const no = (what: string) => { throw new EditError(`${what} is locked, and only the person can unlock it. Ask them if it has to change. Nothing was changed`); };
+    if (!by && changes.some((c) => c.kind === 'film' && c.name === 'fps')) return; // clips stay on whole frames, wherever they are
+    const fixed = new Set(by ? film.brand?.locked ?? [] : []);
+    /** What is locked, and the layer whose lock it is. */
+    const locked = new Map<string, string>();
+    for (const { layer, parent } of walk(film.layers)) {
+      const up = parent ? locked.get(parent.id) : undefined;
+      if (up !== undefined) locked.set(layer.id, up); else if (fixed.has(layer.id) || (layer.locked && (by || isTrack(layer)))) locked.set(layer.id, layer.id);
+    }
+    const no = (what: string): never => { throw new EditError(by ? `${what} is locked, and only the person can unlock it. Ask them if it has to change. Nothing was changed` : `The track ${locked.get(what)} is locked. Unlock it to change what is on it`); };
     for (const c of changes) {
       if (c.kind === 'film') {
         if (fixed.has(c.name) || (fixed.has('size') && ['width', 'height'].includes(c.name))) no(`The film’s ${c.name}`);
         const lockList = (brand: unknown) => JSON.stringify((brand as { locked?: string[] } | undefined)?.locked ?? []);
-        if (c.name === 'brand' && lockList(c.from) !== lockList(c.to)) throw new EditError('Only the person decides what the brand locks. Nothing was changed');
+        if (by && c.name === 'brand' && lockList(c.from) !== lockList(c.to)) throw new EditError('Only the person decides what the brand locks. Nothing was changed');
       } else if (c.kind === 'set') {
-        if (c.name === 'locked' && !locked.has(c.id)) throw new EditError('Only the person can lock and unlock layers. Nothing was changed');
-        if (locked.has(c.id)) no(c.id);
+        if (by && c.name === 'locked' && !locked.has(c.id)) throw new EditError('Only the person can lock and unlock layers. Nothing was changed');
+        // The track itself can be muted, named and unlocked by the person.
+        if (locked.has(c.id) && (by || locked.get(c.id) !== c.id)) no(c.id);
         if (fixed.has(`${c.id}.${c.name}`)) no(`${c.id}.${c.name}`);
-      } else if (c.kind === 'remove') { if (locked.has(c.id)) no(c.id); } else if (c.kind === 'add') { if (c.parent && locked.has(c.parent)) no(c.parent); } else if (c.parent && locked.has(c.parent)) no(c.parent);
+      } else if (c.kind === 'remove') { if (locked.has(c.id)) no(c.id); } else if (c.parent && locked.has(c.parent)) no(c.parent);
     }
   }
 
@@ -230,9 +246,11 @@ export class Desk extends EventEmitter<Events> {
       const gone = wanted.find((c) => c.kind === 'remove' && c.id === layer.id) as (Change & { kind: 'remove' }) | undefined;
       if (gone && !equal({ ...layer, layers: undefined }, { ...gone.layer, layers: undefined })) throw new EditError(`${layer.id} has been changed since step ${step.id}, so the step stays. If the layer has to go, remove it with an edit`);
     }
-    const { film, clashes } = applyChanges(this.film, wanted);
+    const { film: turned, clashes } = applyChanges(this.film, wanted);
+    const { film, faults } = settled(turned, this.film);
+    if (faults.length) throw new EditError(`Step ${step.id} cannot be ${undone ? 'taken back' : 'done again'} by itself, as the clips have been changed since: ${faults[0]!.why.split(', and a track')[0]}`);
     const changes = differences(this.film, film);
-    if (by) this.#allowed(changes);
+    if (by) this.#allowed(by, changes);
     if (!changes.length && clashes.length) throw new EditError(`Step ${step.id} cannot be ${undone ? 'taken back' : 'done again'}: ${clashes.join(', ')} changed since`);
     const broken = changes.some((c) => c.kind === 'film') ? brokenBy(this.film, film) : [];
     if (broken.length) throw new EditError(`Step ${step.id} cannot be ${undone ? 'taken back' : 'done again'} by itself: ${someOf(broken.map((f) => f.where))} would be left without something ${broken.length > 1 ? 'they use' : 'it uses'}. Change that first`);
@@ -307,6 +325,7 @@ export class Desk extends EventEmitter<Events> {
     const s = (T: number) => `${(T / 1000).toFixed(2)} s (frame ${Math.round((T * this.film.fps) / 1000)})`;
     return [
       about.layers?.length ? `about ${about.layers.join(', ')}` : '',
+      about.files?.length ? `about the ${about.files.length > 1 ? 'files' : 'file'} ${about.files.map(partInWords).join(' and ')}` : '',
       about.T === undefined ? '' : about.until === undefined ? `at ${s(about.T)}` : `from ${s(about.T)} to ${s(about.until)}`,
       about.region ? `in the area ${about.region.map(Math.round).join(', ')} (x, y, width, height)` : '',
       about.path ? `along the line they drew: ${about.path}` : '',

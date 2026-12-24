@@ -1,12 +1,21 @@
 import { partCount } from '../../../film/events.ts';
-import { isAnimated, type Film, type Key, type Layer } from '../../../film/format.ts';
+import { isAnimated, isHeard, isTrack, skipOf, type Film, type Key, type Layer } from '../../../film/format.ts';
 import { unitTiming } from '../../../film/scene.ts';
 import { placeSounds } from '../../../film/sound/mix.ts';
+import { endOf, inOrder, startOf } from '../../../film/tracks.ts';
 
 /** Something about a layer that changes over time, by keys or by a rule. */
 export interface Moving { /** layer.property */ address: string; name: string; keys: Key[]; rule: string | null }
 /** Letters, words or children that come or go one after another, in the layer's own time. */
 export interface Ramp { from: number; to: number; kind: 'in' | 'out' | 'effect'; by: string }
+
+/** A clip on a track, in film time, cut to what is seen of it. */
+export interface Clip { layer: Layer; start: number; end: number }
+
+/** How high rows are, in pixels: ordinary ones, and tracks unless someone has pulled them taller or flatter. */
+export const ROW = 26;
+export const TALL = { picture: 52, sound: 42 } as const;
+export const heightOf = (track: Layer, own: Readonly<Record<string, number>>): number => own[track.id] ?? TALL[track.track === 'sound' ? 'sound' : 'picture'];
 
 export interface Row {
   key: string;
@@ -23,6 +32,10 @@ export interface Row {
   inner: number[];
   /** Set for the rows of single properties. */
   property: Moving | null;
+  /** Set for tracks: what lies on them, in order. */
+  clips: Clip[] | null;
+  /** Where the row lies in the list, and how high it is. */
+  top: number; height: number;
 }
 
 /** Every property of a layer that moves, with the address edits know it by. */
@@ -36,34 +49,69 @@ export function movingOf(layer: Layer): Moving[] {
   return list;
 }
 
-const rampsOf = (layer: Layer, length: number): Ramp[] => (layer.units ?? []).map((unit) => { const { at, end } = unitTiming(unit, partCount(layer, unit), length); return { from: at, to: end, kind: unit.from ? 'in' : unit.to ? 'out' : 'effect', by: unit.by }; });
+const rampsOf = (layer: Layer, length: number): Ramp[] => (layer.units ?? []).map((unit) => { const { at, end } = unitTiming(unit, partCount(layer, unit), length); const off = unit.by === 'child' ? skipOf(layer) : 0; return { from: at - off, to: end - off, kind: unit.from ? 'in' : unit.to ? 'out' : 'effect', by: unit.by }; });
 
-/** A sound, or a group with nothing but sounds in it. */
-export const isHeard = (layer: Layer): boolean => layer.type === 'sound' || (layer.type === 'group' && !!layer.layers?.length && layer.layers.every(isHeard));
+/** Times of all keys and cuts inside a group, in film time, as far as they are seen. */
+function inside(group: Layer, start: number, end: number, sounds: ReadonlyMap<string, { from: number }>): number[] {
+  const visit = (layers: Layer[], zero: number): number[] => layers.flatMap((l) => {
+    const at = sounds.get(l.id)?.from ?? zero + (l.at ?? 0);
+    return [...(l.type === 'sound' || isTrack(l) ? [at] : []), ...(isTrack(l) ? l.layers.map((c) => at + startOf(c)) : []), ...movingOf(l).flatMap((m) => m.keys.map((k) => at + k.t)), ...visit(l.layers ?? [], at - skipOf(l))];
+  });
+  return [...new Set(visit(group.layers ?? [], start - skipOf(group)))].filter((T) => T > start + 0.5 && T < end - 0.5).sort((a, b) => a - b);
+}
 
-/** The rows of the timeline from top to bottom: what lies in front comes first, sounds come last. */
-export function rowsOf(film: Film, open: ReadonlySet<string>): Row[] {
+/** The rows of the timeline from top to bottom: what lies in front comes first, then tracks for sound, then other sounds. */
+export function rowsOf(film: Film, open: ReadonlySet<string>, heights: Readonly<Record<string, number>> = {}): Row[] {
   const sounds = new Map(placeSounds(film).map((s) => [s.id, s]));
   const rows: Row[] = [];
-  const keysInside = (layers: Layer[], start: number): number[] => layers.flatMap((l) => { const at = sounds.get(l.id)?.from ?? start + (l.at ?? 0); return [...(l.type === 'sound' ? [at] : []), ...movingOf(l).flatMap((m) => m.keys.map((k) => at + k.t)), ...keysInside(l.layers ?? [], at)]; });
-  const visit = (layers: Layer[], parent: Layer | null, outer: { start: number; end: number }, depth: number) => {
+  let top = 0;
+  const push = (row: Omit<Row, 'top' | 'height'>, height = ROW) => { rows.push({ ...row, top, height }); top += height; };
+  /** Zero is where the time of these layers counts from, start and end what is seen of the group they are in. */
+  const visit = (layers: Layer[], parent: Layer | null, outer: { zero: number; start: number; end: number }, depth: number) => {
     const seen = [...layers].reverse();
-    for (const layer of [...seen.filter((l) => !isHeard(l)), ...seen.filter(isHeard)]) {
+    const heard = seen.filter(isHeard);
+    for (const layer of [...seen.filter((l) => !isHeard(l)), ...heard.filter(isTrack).reverse(), ...heard.filter((l) => !isTrack(l))]) {
       const sound = sounds.get(layer.id);
-      const start = sound ? sound.from : outer.start + (layer.at ?? 0);
-      const end = sound ? sound.to : Math.min(outer.end, layer.length === undefined ? outer.end : start + layer.length);
+      const begin = sound ? sound.from : outer.zero + (layer.at ?? 0);
+      const start = sound ? begin : Math.max(outer.start, begin);
+      const end = sound ? sound.to : Math.min(outer.end, layer.length === undefined ? outer.end : begin + layer.length);
       const moving = movingOf(layer);
       const isOpen = open.has(layer.id);
-      const own = { layer, parent, start, end };
+      const own = { layer, parent, start: begin, end };
       const foldable = moving.length > 0 || !!layer.layers?.length;
-      rows.push({ ...own, key: layer.id, depth, foldable, open: isOpen, moving, ramps: rampsOf(layer, end - start), inner: layer.layers && !isOpen ? [...new Set(keysInside(layer.layers, start))].sort((a, b) => a - b) : [], property: null });
+      if (isTrack(layer)) {
+        const clips = inOrder(layer.layers).map((l): Clip => ({ layer: l, start: begin + startOf(l), end: begin + endOf(l) })).filter((c) => c.end > outer.start && c.start < outer.end);
+        push({ ...own, key: layer.id, depth, foldable, open: isOpen, moving, ramps: [], inner: [], property: null, clips }, heightOf(layer, heights));
+        for (const property of isOpen ? moving : []) push({ ...own, key: property.address, depth: depth + 1, foldable: false, open: false, moving: [], ramps: [], inner: [], property, clips: null });
+        // An open track lists its clips below, a closed one only those that are open themselves.
+        visit(clips.map((c) => c.layer).filter((l) => isOpen || open.has(l.id)).reverse(), layer, { zero: begin, start: outer.start, end: outer.end }, depth + 1);
+        continue;
+      }
+      push({ ...own, key: layer.id, depth, foldable, open: isOpen, moving, ramps: rampsOf(layer, end - begin), inner: layer.layers && !isOpen ? inside(layer, start, end, sounds) : [], property: null, clips: null });
       if (!isOpen) continue;
-      for (const property of moving) rows.push({ ...own, key: property.address, depth: depth + 1, foldable: false, open: false, moving: [], ramps: [], inner: [], property });
-      if (layer.layers) visit(layer.layers, layer, { start: outer.start + (layer.at ?? 0), end }, depth + 1);
+      for (const property of moving) push({ ...own, key: property.address, depth: depth + 1, foldable: false, open: false, moving: [], ramps: [], inner: [], property, clips: null });
+      if (layer.layers) visit(layer.layers, layer, { zero: begin - skipOf(layer), start, end }, depth + 1);
     }
   };
-  visit(film.layers, null, { start: 0, end: film.length }, 0);
+  visit(film.layers, null, { zero: 0, start: 0, end: film.length }, 0);
   return rows;
+}
+
+/** Everything that happens inside a clip, for the marks on it. */
+export const marksOf = (clip: Clip): number[] => (clip.layer.type === 'group' ? inside(clip.layer, clip.start, clip.end, NO_SOUNDS) : []);
+const NO_SOUNDS = new Map<string, { from: number }>();
+
+/** The clips that belong to these: picture and sound of one file, wherever they lie. */
+export function matesOf(film: Film, ids: readonly string[]): Set<string> {
+  const mates = new Set<string>();
+  const visit = (layers: Layer[]) => {
+    const tracks = layers.filter(isTrack);
+    const links = new Set(tracks.flatMap((t) => t.layers.filter((l) => l.link && ids.includes(l.id)).map((l) => l.link)));
+    if (links.size) for (const t of tracks) for (const l of t.layers) if (l.link && links.has(l.link) && !ids.includes(l.id)) mates.add(l.id);
+    for (const l of layers) if (l.layers) visit(l.layers);
+  };
+  visit(film.layers);
+  return mates;
 }
 
 /** Times worth meeting while something is dragged: frames of others, markers, the playhead, the ends of the film. */
@@ -71,6 +119,7 @@ export function magnets(film: Film, rows: Row[], without: ReadonlySet<string>, p
   const times = new Set<number>([0, film.length, playhead]);
   for (const m of film.markers ?? []) { times.add(m.at); if (m.length) times.add(m.at + m.length); }
   for (const row of rows) {
+    if (row.clips) { for (const c of row.clips) if (!without.has(c.layer.id)) { times.add(c.start); times.add(c.end); } continue; }
     if (without.has(row.layer.id) || row.property) continue;
     times.add(row.start);
     times.add(row.end);

@@ -1,8 +1,10 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, normalize, sep } from 'node:path';
 import { attempt, readLayer, type Fault } from './check-value.ts';
+import { Draft } from './draft.ts';
 import { applyEdits, EditError } from './edit.ts';
 import { FORMAT, newFilm, type Film, type Marker, type Media } from './format.ts';
+import { settle } from './tracks.ts';
 
 /**
  * A film is a folder: film.json, the files it uses in media/, code for web layers in code/,
@@ -35,7 +37,7 @@ export function readFilm(raw: unknown): Film {
   const { film } = applyEdits(base, [
     ...(Object.keys(rest).length ? [{ film: rest }] : []),
     ...((markers ?? []) as Marker[]).map(({ name: mark, ...more }) => ({ mark, ...more })),
-    ...(Array.isArray(layers) && layers.length ? [{ add: layers }] : []),
+    ...(Array.isArray(layers) && layers.length ? [{ add: layers, index: 0 }] : []), // with a place, so that tracks stay in the order they are in
     { film: {} },
   ]);
   return film;
@@ -56,7 +58,9 @@ export function rescueFilm(raw: Film): { film: Film; faults: Fault[] } {
   for (const marker of list(markers)) { const { name: mark, ...more } = marker ?? {}; apply(`the marker ${mark}`, { mark, ...more }); }
   const taken = new Set<string>();
   film.layers = list(layers).flatMap((layer) => attempt(String(layer?.id ?? 'a layer'), faults, () => readLayer(layer, film, taken, faults)) ?? []);
-  return { film, faults };
+  const draft = new Draft(film, newFilm(film.name));
+  settle(draft, faults);
+  return { film: draft.film, faults };
 }
 
 /** Opens the film in a folder. What cannot be used is left out and told, and the file is kept the way it was. */

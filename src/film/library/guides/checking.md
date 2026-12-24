@@ -3,7 +3,7 @@
 You cannot watch the film, so ask for evidence. Numbers are cheaper and more certain than pictures; pictures show what no number does.
 
 ## check
-Plays every frame and finds: words cut off, too close to the edge, too small, too pale, in each other's way or gone too soon to read; layers never seen; flashing; dead air; everything starting at once; one ease everywhere; linear moves; fonts and colours outside the brand; missing files; rules that fail. Each finding has a time, the layers and what usually helps. An `error` must be repaired. A `warning` is repaired or has a reason you can say. A `note` is a thought.
+Plays every frame and finds: words cut off, too close to the edge, too small, too pale, in each other's way or gone too soon to read; layers never seen; flashing; dead air; holes, leftovers and jumps between clips on tracks, sound out of step with its picture, footage that goes on after its file has ended; everything starting at once; one ease everywhere; linear moves; fonts and colours outside the brand; missing files; rules that fail. Each finding has a time, the layers and what usually helps. An `error` must be repaired. A `warning` is repaired or has a reason you can say. A `note` is a thought.
 
 ## Claims
 `check` also tries what you say must be true, on every frame of its stretch, and gives the first and the worst frame where it is not. Write claims for what the brief demands and for what you nearly got wrong. With `keep` they stay with the film and are tried every time.

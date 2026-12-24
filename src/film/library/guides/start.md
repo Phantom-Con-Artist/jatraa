@@ -70,6 +70,15 @@ On a layer an effect changes that layer; on an `adjust` layer it changes everyth
 {"split": "sky", "T": 5000, "as": "sky_later"}
 ```
 
+## Footage on tracks
+```json
+{"clip": "interview", "from": "12s", "to": "16s"}                 // a piece of a file: V1 with its sound on A1, made when missing
+{"clip": "street", "from": 2000, "to": 5000}                      // follows it
+{"trim": "street", "to": 6500, "ripple": true}                    // ends sooner, and what comes later moves up
+{"cut": [3000, 3400]}                                             // a stretch out of all tracks
+```
+Clips on a track never overlap, and picture and sound are cut together. `library "cutting"` is the way to a finished cut, `library "tracks"` lists every edit.
+
 ## Order and groups
 ```json
 {"order": "title", "after": "card"}

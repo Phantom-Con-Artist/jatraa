@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import './own-cache.ts';
 import { callTool, INSTRUCTIONS, TOOLS, type ToolName } from '../src/film/agent.ts';
 import { vet } from '../src/film/host/toolbox.ts';
 import { Workshop } from '../src/film/workshop.ts';

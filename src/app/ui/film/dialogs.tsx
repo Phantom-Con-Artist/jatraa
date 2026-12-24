@@ -11,7 +11,7 @@ export function Dialogs() {
   const close = () => view.set({ dialog: null });
   if (dialog === 'export') return <Export onClose={close} />;
   if (dialog === 'connect') return <Dialog title="Connect an agent" onClose={close}><Connect /></Dialog>;
-  if (dialog === 'shortcuts') return <Dialog title="Keyboard" onClose={close} wide><dl className="keyboard">{KEYS.map(([keys, what]) => <div key={keys}><dt>{keys}</dt><dd>{what}</dd></div>)}</dl></Dialog>;
+  if (dialog === 'shortcuts') return <Dialog title="Keyboard" onClose={close} wide><div className="keyboard">{KEYS.map(([title, keys]) => <section key={title}><h3>{title}</h3><dl>{keys.map(([key, what]) => <div key={key}><dt>{key}</dt><dd>{what}</dd></div>)}</dl></section>)}</div></Dialog>;
   return null;
 }
 
@@ -60,9 +60,18 @@ function Export({ onClose }: { onClose: () => void }) {
   );
 }
 
-const KEYS: Array<[string, string]> = [
-  ['Space', 'Play or pause'], ['← →', 'One frame, with Shift ten'], ['↑ ↓', 'To the moment before or after where something happens'], ['Home End', 'Start or end'], ['J K L', 'Slower, stop, faster'], ['I O', 'Play from here, until here'], ['M', 'Mark this moment'],
-  ['N', 'Point at something for the agent'], ['V', 'Select and move'], ['B', 'Hold to see the film before the latest step'], ['Alt + arrows', 'Move the selected layer by a pixel, with Shift ten'],
-  ['Ctrl Z, Ctrl Shift Z', 'Undo, redo'], ['Ctrl A', 'Select all layers'], ['Ctrl D', 'Copy layers'], ['Ctrl G', 'Group, with Shift take apart'], ['Ctrl K', 'Split at the playhead'], ['[ ]', 'Start or end at the playhead'], ['Delete', 'Take away keys or layers'],
-  ['+ − 0', 'Zoom the timeline, show it all'], ['Ctrl + wheel', 'Zoom at the pointer'], ['Shift + wheel', 'Move along the timeline'], ['Shift G', 'Layers or curves'], ['Shift S', 'Snapping'], ['’', 'Grid'], ['Shift 1', 'Fit the preview'], ['Ctrl E', 'Export'], ['F1 or ?', 'This list'], ['Alt while dragging', 'No snapping'], ['Esc', 'Put back what is being dragged, or select nothing'],
+const KEYS: Array<[title: string, keys: Array<[string, string]>]> = [
+  ['Playing', [['Space', 'Play or pause'], ['J K L', 'Slower, stop, faster'], ['← →', 'One frame, with Shift ten'], ['↑ ↓', 'To the cut, key or marker before or after'], ['Home End', 'Start or end'], ['I O', 'Play from here, until here'], ['X', 'Play only this clip'], ['Shift I, Shift O', 'Go to where that part begins or ends'], ['Alt X', 'Play all of it again'], ['M', 'Mark this moment'], ['C', 'Hold to see the film before the latest step']]],
+  ['Cutting', [
+    ['V', 'Select and move'], ['T', 'Trim: edges take along what comes after, the picture shows another part, the name slides the clip'], ['B', 'Cut where you click, with Shift every track'], ['Ctrl K', 'Split at the playhead, every track if nothing is selected'],
+    ['[ ]', 'Start or end at the playhead, with Shift what comes after follows'], [', .', 'Move by a frame, with Shift ten'], ['Delete', 'Take away clips and close the gap'], ['Backspace', 'Take them away and leave a gap'], ['Y', 'Select everything that comes later'],
+    ['R', 'What comes after a clip keeps close to it'], ['Shift L', 'Picture and sound go together'], ['Ctrl L', 'Link clips, or part them'], ['Ctrl C, X, V', 'Copy, cut, paste. With Shift, what is there makes room'],
+  ]],
+  ['Files', [
+    ['Enter', 'Look through a file by itself'], ['Q', 'From the film to that file, and back'], ['F', 'From a clip to the same picture in its file, and back'], ['I O', 'In a file: the part begins here, ends here. X takes all of it'],
+    ['F9', 'Insert at the playhead, on the selected track if there is one'], ['F10', 'Lay over what is there'], ['F11', 'In the place of the selected clip'], ['F12', 'On a track above, with Shift at the end'], ['F2', 'Give a file another name'],
+  ]],
+  ['While dragging', [['Ctrl on a clip', 'Clips change places'], ['Ctrl on an edge', 'What comes after follows, or not'], ['Alt on a clip', 'Drags a copy'], ['Ctrl with a file', 'What is there makes room'], ['Alt', 'Nothing meets anything'], ['Esc', 'Put it back']]],
+  ['Layers', [['Ctrl Z, Ctrl Shift Z', 'Undo, redo'], ['Ctrl A', 'Select everything'], ['Ctrl D', 'Another one'], ['Ctrl G', 'Group, with Shift take apart'], ['Alt + arrows', 'Move the selected layer by a pixel, with Shift ten'], ['N', 'Point at something for the agent']]],
+  ['View', [['+ − 0', 'Zoom the timeline, show it all'], ['Ctrl + wheel', 'Zoom at the pointer'], ['Shift + wheel', 'Move along the timeline'], ['Shift G', 'Layers or curves'], ['Shift S', 'Snapping'], ['’', 'Grid'], ['Shift 1', 'Fit the preview'], ['Ctrl E', 'Export'], ['F1 or ?', 'This list']]],
 ];

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { openCels } from '../src/film/draft.ts';
 import { applyEdits, EditError } from '../src/film/edit.ts';
 import { newFilm, walk, type Film, type Key, type Layer } from '../src/film/format.ts';
 import { applyChanges, describe, differences, equal, reversed } from '../src/film/history.ts';
@@ -13,6 +14,8 @@ const start = (): Film => applyEdits(newFilm('test'), [
 ]).film;
 const fromFile = (film: Film) => readFilm(JSON.parse(JSON.stringify(film)));
 const layer = (film: Film, id: string): Layer => [...walk(film.layers)].find(({ layer }) => layer.id === id)!.layer;
+/** The same, but for what rounding does to numbers. */
+const near = (a: unknown, b: unknown): boolean => (typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) <= 0.11 + Math.abs(a) * 2e-3 : a && b && typeof a === 'object' && typeof b === 'object' ? Object.keys({ ...a, ...b }).every((k) => near((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) : a === b);
 const fails = (edits: unknown, message: RegExp) => assert.throws(() => applyEdits(start(), edits), (error: Error) => { assert.ok(error instanceof EditError, String(error)); assert.match(error.message, message); return true; });
 
 test('layers are added with short spellings and stored in one form', () => {
@@ -75,6 +78,50 @@ test('a split layer plays on as if nothing had happened', () => {
     const got = T < 640 ? first.valueAt(first.places.get('a')!, 'x', T) : second.valueAt(second.places.get('b')!, 'x', T);
     assert.ok(Math.abs(want - (got as number)) < 0.15, `${T} ms: ${want} became ${got}`);
   }
+});
+
+test('whatever a layer does, it goes on doing it after a split', () => {
+  const svg = (n: number) => `<svg viewBox="0 0 ${n} ${n}"/>`;
+  const layers: object[] = [
+    { type: 'shape', x: [[0, 0], [700, 100, 'settle'], [1900, 40, 'expo.inOut']], fill: [[0, '#ff0000'], [1000, '#0000ff', 'linear']], copies: { count: [[0, 1], [2000, 5, 'linear']], x: 40, delay: 100 }, glow: { radius: [[0, 10], [1500, 80]] } },
+    { type: 'shape', rotation: { keys: [{ t: 0, v: 0 }, { t: 1500, v: 90 }], expr: 'value + 5' } },
+    { type: 'text', text: 'Split me here', units: [{ by: 'glyph', from: { y: 40, opacity: 0 }, step: 120, length: 500 }, { by: 'word', at: 900, to: { opacity: 0 }, step: 100, length: 300 }] },
+    { type: 'text', text: 'It leaves at the end', units: [{ by: 'glyph', to: { y: -40, opacity: 0 }, step: 20, length: 400 }] },
+    { type: 'text', text: 'A range decides', units: [{ by: 'glyph', add: { y: -30 }, range: { start: [[0, 0], [1800, 1]], end: [[0, 0.2], [1800, 1]] } }] },
+    { type: 'cels', cels: [0, 300, 600, 1100, 1600].map((at, i) => ({ at, svg: svg(i + 1) })) },
+    { type: 'cels', clock: [[0, 0], [2000, 1000, 'linear']], cels: [0, 300, 600, 900].map((at, i) => ({ at, svg: svg(i + 1) })) },
+    { type: 'video', src: 'clip', skip: 1500, x: [[0, 0], [2000, 60]] },
+    { type: 'video', src: 'clip', clock: [[0, 500], [2000, 3500, 'power2.inOut']] },
+    { type: 'shader', code: 'vec4 paint(vec2 p, vec2 uv, float t) { return vec4(uv, fract(t), 1.0); }', values: { heat: [[0, 0], [1700, 1]] } },
+    { type: 'web', html: '<b>Hi</b>', skip: 200 },
+    { type: 'group', skip: 400, units: [{ by: 'child', from: { x: 90 }, step: 300, length: 600 }, { by: 'child', to: { opacity: 0 }, length: 300 }], layers: [{ id: 'kid', type: 'shape', at: 500, y: [[0, 0], [900, 50]] }, { id: 'other', type: 'text', text: 'In a group', length: 1800 }] },
+    { type: 'group', clock: [[0, 0], [2000, 4000, 'linear']], layers: [{ id: 'kid', type: 'shape', length: 3000, y: [[0, 0], [3500, 50]] }] },
+  ];
+  const media: Film['media'] = [{ id: 'clip', kind: 'video', file: 'media/a.mp4', width: 640, height: 360, length: 9000, fps: 30 }];
+  /** Everything a layer is at a moment, without the names of the halves. */
+  const told = (film: Film, T: number) => {
+    const round = (v: unknown): unknown => (typeof v === 'number' ? Math.round(v * 20) / 20 : Array.isArray(v) ? v.map(round) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => !['skip', 'cels', 'copies'].includes(k)).map(([k, x]) => [k, round(x)])) : v);
+    const drawing = (l: Layer, inner: number) => (l.type === 'cels' ? openCels(l.cels).findLast((c) => c.at <= inner + 0.01)?.svg : ['video', 'web', 'shader', 'group'].includes(l.type) ? inner : null);
+    const tell = (nodes: ReturnType<Scene['frame']>): unknown[] => nodes.map((n) => ({ props: n.props, copy: n.copy, plays: drawing(n.layer, n.inner), matrix: n.matrix, opacity: n.opacity, blur: n.blur, effects: n.effects, parts: n.parts, children: n.children && tell(n.children) }));
+    return round(tell(new Scene(film).frame({ T, F: T })));
+  };
+  const wrong: string[] = [];
+  for (const layer of layers) for (const at of [350, 980, 1530]) {
+    const film: Film = applyEdits(newFilm('t', { length: 3000, media }), [{ add: { id: 'a', at: 500, length: 2000, ...layer } }]).film;
+    const once: Film = applyEdits(film, [{ split: 'a', at, as: 'b' }]).film;
+    const twice: Film = applyEdits(once, [{ split: 'b', at: 260, as: 'c' }]).film;
+    for (const [name, cut] of [['once', once], ['twice', twice]] as const) for (let T = 500; T < 2500; T += 50) if (!near(told(film, T), told(cut, T))) { wrong.push(`${JSON.stringify(layer).slice(0, 90)}, split ${name} at ${at}, is different at ${T}`); break; }
+    assert.ok(equal(fromFile(twice), twice));
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('a fade stays at the end it was made for, and a sound made here is not split', () => {
+  const film = applyEdits(newFilm('t', { media: [{ id: 'song', kind: 'sound', file: 'media/a.mp3', length: 9000 }] }), [{ add: { id: 'song', type: 'sound', src: 'song', at: 500, skip: 1000, length: 4000, fadeIn: 300, fadeOut: 800, gain: [[0, -20], [3000, 0, 'linear']] } }, { add: { id: 'boom', type: 'sound', make: 'impact', at: 0 } }]).film;
+  const cut = applyEdits(film, [{ split: 'song', at: 1500, as: 'rest' }]).film;
+  const [first, second] = [layer(cut, 'song'), layer(cut, 'rest')];
+  assert.deepEqual([first.fadeIn, first.fadeOut, first.length, second.fadeIn, second.fadeOut, second.at, second.length, second.skip], [300, undefined, 1500, undefined, 800, 2000, 2500, 2500]);
+  assert.throws(() => applyEdits(film, [{ split: 'boom', at: 300 }]), /always plays from its beginning, so it cannot be split/);
 });
 
 test('layers keep their place when they go into a group', () => {
@@ -150,7 +197,9 @@ test('trimming a layer leaves its motion where it was in the film', () => {
   const xAt = (f: Film, T: number) => { const scene = new Scene(f); return scene.valueAt(scene.places.get('a')!, 'x', T); };
   for (const T of [1500, 2100, 2999]) assert.ok(Math.abs((xAt(film, T) as number) - (xAt(cut, T) as number)) < 1e-6);
   assert.deepEqual([layer(cut, 'a').at, layer(cut, 'a').length], [1500, 2000]);
-  assert.deepEqual([layer(cut, 'g').at, layer(cut, 'kid').at, layer(cut, 'g').length], [700, -100, undefined], 'what is inside stays, and an open end stays open');
+  const begins = (f: Film, id: string) => { const scene = new Scene(f); return scene.filmTime(scene.places.get(id)!, 0); };
+  assert.deepEqual([layer(cut, 'g').at, begins(cut, 'kid'), layer(cut, 'g').length], [700, begins(film, 'kid'), undefined], 'what is inside stays, and an open end stays open');
+  assert.equal(begins(applyEdits(cut, [{ trim: 'g', from: 300 }]).film, 'kid'), 600, 'even when the start goes back to before it was');
   assert.deepEqual((layer(cut, 'bird').cels as Array<{ at: number }>).map((c) => c.at), [0, 100]);
   assert.equal(layer(cut, 'boom').lands, 2250);
   assert.throws(() => applyEdits(film, [{ trim: 'a', from: 3000, to: 2000 }]), /would have no length/);

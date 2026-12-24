@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import type { Content, Room, ToolResult } from '../link.ts';
 import { EditError, readTime } from './check-value.ts';
-import type { About, Desk, Guest, Looking, Say, Step } from './desk.ts';
+import { partInWords, type About, type Desk, type Focus, type Guest, type Looking, type Part, type Say, type Step } from './desk.ts';
 import type { Finding } from './draw/check.ts';
 import type { Claimed, Outcome } from './draw/expect.ts';
 import type { LookParams, Region } from './draw/look.ts';
@@ -11,13 +11,13 @@ import type { Colors } from './draw/pixels.ts';
 import { applyEdits, type Edit } from './edit.ts';
 import { happenings } from './events.ts';
 import { FORMATS } from './export.ts';
-import { newFilm, walk, type Film, type Layer } from './format.ts';
+import { isTrack, newFilm, skipOf, usersOf, walk, type Film, type Layer, type Media } from './format.ts';
 import { matchTo, RECORDED, saveCube, setRecorded, setView } from './host/colour.ts';
 import { addMedia, runTool, TOOLBOX } from './host/toolbox.ts';
 import type { Rig } from './host/rig.ts';
 import { combination, combinationsNear, contents, deal, lookUp, nameOf, search } from './library/shelf.ts';
 import { describeTrack } from './motion.ts';
-import { around, moments, outline, summary, writeLayer } from './outline.ts';
+import { around, clipsAround, moments, outline, summary, writeLayer } from './outline.ts';
 import { assignRoles, buildPalette, HARMONIES, type Harmony, type Palette, type Shade } from './palette.ts';
 import { spark, tellBox, tellChange, tellColors, tellGaps, tellHeard, underneath, when, whole } from './tell.ts';
 import type { Job, Member, Place, Workshop } from './workshop.ts';
@@ -26,7 +26,7 @@ export const INSTRUCTIONS = `Jatraa is a motion design studio that you work with
 
 You cannot watch the film, so ask for evidence: look gives pictures, measure gives numbers, check finds faults and tries what you claim.
 
-Order of work: film (what is there), library "start" (the edit language; read it before your first edit), library "procedure" (from an idea to a finished film). Then plan, values and markers; stills; motion; sound; look and measure after each step; check; export.
+Order of work: film (what is there), library "start" (the edit language; read it before your first edit), library "procedure" (from an idea to a finished film). Then plan, values and markers; stills; motion; sound; look and measure after each step; check; export. Footage is cut on tracks: library "cutting".
 
 Times are milliseconds, "1.5s", "36f" or a marker such as "drop+200". Positions are film pixels from the middle of the frame, x to the right, y down.
 
@@ -99,11 +99,11 @@ class Call {
 
 /** Start and end of every layer in film time, cut to those around it. */
 function lives(film: Film): Map<string, { start: number; end: number; inside: string[] }> {
-  const all = new Map<string, { start: number; end: number; inside: string[] }>();
+  const all = new Map<string, { zero: number; start: number; end: number; inside: string[] }>();
   for (const { layer, parent } of walk(film.layers)) {
-    const outer = parent ? all.get(parent.id)! : { start: 0, end: film.length, inside: [] };
-    const start = outer.start + (layer.at ?? 0);
-    all.set(layer.id, { start: Math.max(outer.start, start), end: Math.min(outer.end, layer.length === undefined ? outer.end : start + layer.length), inside: parent ? [...outer.inside, parent.id] : [] });
+    const outer = parent ? all.get(parent.id)! : { zero: 0, start: 0, end: film.length, inside: [] };
+    const start = outer.zero + (layer.at ?? 0);
+    all.set(layer.id, { zero: start - (layer.type === 'group' ? skipOf(layer) : 0), start: Math.max(outer.start, start), end: Math.min(outer.end, layer.length === undefined ? outer.end : start + layer.length), inside: parent ? [...outer.inside, parent.id] : [] });
   }
   return all;
 }
@@ -122,7 +122,9 @@ function atRest(film: Film, id: string, all = lives(film)): number {
 async function whereNow(call: Call, ids: string[]): Promise<string[]> {
   const { film } = call;
   const all = lives(film);
-  const shown = ids.filter((id) => { const layer = call.layers([id])[0]!; const life = all.get(id)!; return !['sound', 'camera', 'adjust'].includes(layer.type) && !layer.hidden && life.end > life.start; }).slice(0, 12);
+  // Footage on a track that was not moved in the frame fills it: when it is seen says more than where.
+  const fills = (layer: Layer) => isTrack(layer) || (['video', 'image'].includes(layer.type) && all.get(layer.id)!.inside.length && !['x', 'y', 'scale', 'scaleX', 'scaleY', 'rotation', 'pin', 'along'].some((name) => layer[name] !== undefined));
+  const shown = ids.filter((id) => { const layer = call.layers([id])[0]!; const life = all.get(id)!; return !['sound', 'camera', 'adjust'].includes(layer.type) && !fills(layer) && !layer.hidden && life.end > life.start; }).slice(0, 12);
   if (!shown.length) return [];
   const left = new Map(shown.map((id) => [id, atRest(film, id, all)]));
   const lines: string[] = [];
@@ -189,10 +191,28 @@ function jobLine(job: Job, folder: string): string {
 const stepLine = (e: Step) => `  ${e.id}  ${e.agent ? e.who : e.who === 'You' ? 'the person' : e.who}${e.undone ? '  (taken back)' : ''}  ${e.what}${e.lines.length ? `: ${e.lines.slice(0, 4).join('; ')}${e.lines.length > 4 ? '; …' : ''}` : ''}`;
 const paletteText = ({ roles, notes }: Palette) => `${Object.entries(roles).map(([role, color]) => `  ${role.padEnd(9)}${color}  ${nameOf(color)}`).join('\n')}${notes.length ? `\nMind: ${notes.join('; ')}` : ''}\nTo use it: {"film": {"values": ${JSON.stringify(roles)}}}, then "$accent" and so on as colours.`;
 
+/** A film with nothing in it but one file, for looking at it. */
+function aloneOf(media: Media): Film {
+  const { width = 1000, height = 1000 } = media;
+  const k = Math.min(1, 1920 / Math.max(width, height));
+  return { ...newFilm('media', { width: Math.max(16, Math.round(width * k)), height: Math.max(16, Math.round(height * k)), length: media.length ?? 1000, fps: media.fps ?? 30, background: '#808080' }), media: [media], layers: [{ id: 'it', type: media.kind as 'image' | 'video', src: media.id, width: Math.round(width * k), height: Math.round(height * k), fit: 'fill' }] };
+}
+
 /** The picture of what a person points at, and what lies there. */
 async function pointed(call: Call, { id, about }: Say): Promise<Content[]> {
-  if (!about || (about.T === undefined && !about.region && !about.path && !about.layers)) return [];
+  if (!about) return [];
   const { film } = call;
+  if (about.files?.length) {
+    const [part] = about.files as [Part];
+    const media = film.media?.find((m) => m.id === part.id);
+    if (media?.kind !== 'video' && media?.kind !== 'image') return [];
+    const [from, to] = [part.from ?? 0, part.to ?? media.length ?? 0];
+    try {
+      const shot = await call.rig.shoot('look', { mode: 'frames', times: media.kind === 'image' ? [0] : [from, (from + to) / 2, Math.max(from, to - 1000 / (media.fps ?? 30))], width: media.kind === 'image' ? 768 : undefined } satisfies LookParams, { film: aloneOf(media), signal: call.signal });
+      return [...text(`Request ${id}, ${partInWords(part)}${media.kind === 'video' ? ': its first picture, the middle and the last' : ''}`), { type: 'image', data: shot.body.toString('base64'), mimeType: shot.type }];
+    } catch { return []; }
+  }
+  if (about.T === undefined && !about.region && !about.path && !about.layers) return [];
   const T = Math.min(about.T ?? (about.layers ? atRest(film, about.layers.find((l) => lives(film).has(l)) ?? film.layers[0]?.id ?? '') : call.desk.focus.T), film.length - 1000 / film.fps);
   try {
     const shot = await call.rig.shoot('look', { mode: 'frames', times: [T], width: 768, mark: { region: about.region, path: about.path } } satisfies LookParams, { film, signal: call.signal });
@@ -200,6 +220,14 @@ async function pointed(call: Call, { id, about }: Say): Promise<Content[]> {
     if (about.region) { const there = underneath(await call.rig.ask<Seen[]>('seen', { T }, { film, signal: call.signal }), about.region, film); lines.push(there.length ? `In the marked area, the topmost first:\n${there.slice(0, 8).map((w) => `  ${tellBox(w, film)}`).join('\n')}` : 'There is no layer in the marked area'); }
     return [...text(lines.join('\n')), { type: 'image', data: shot.body.toString('base64'), mimeType: shot.type }];
   } catch { return []; } // the words are enough to work with
+}
+
+/** The files a person looks through or has picked. */
+function filesInWords({ files = [] }: Focus): string {
+  if (!files.length) return '';
+  const [one] = files as [Part];
+  if (one.T === undefined) return `. Picked among the files: ${files.map(partInWords).join('; ')}`;
+  return `. They look through the file ${one.id}, at ${s(one.T)} of it${one.from === undefined && one.to === undefined ? '' : `, and have marked ${partInWords(one).slice(one.id.length + 2)}`}`;
 }
 
 async function filmReport(call: Call, { from, to, depth }: { from?: unknown; to?: unknown; depth?: number } = {}): Promise<string> {
@@ -216,7 +244,7 @@ async function filmReport(call: Call, { from, to, depth }: { from?: unknown; to?
     ...(desk.requests.length ? ['', 'Open requests of the person', ...desk.requests.map((r) => `  ${r.id}${r.about ? ` ${desk.whereabouts(r.about)}` : ''}: ${r.text}${r.task === 'doing' ? ` (${r.taken} is on it)` : ''}`)] : []),
     ...(recent.length ? ['', 'Latest steps', ...recent.map(stepLine)] : []),
     ...(others.length ? ['', `Also in this film: ${others.join('; ')}`] : []),
-    ...(call.workshop.shared && call.workshop.shown === call.place ? ['', `The person has it open, at ${when(desk.focus.T, film.fps)}${desk.focus.layers.length ? ` with ${desk.focus.layers.join(', ')} selected` : ''}`] : []),
+    ...(call.workshop.shared && call.workshop.shown === call.place ? ['', `The person has it open, at ${when(desk.focus.T, film.fps)}${desk.focus.layers.length ? ` with ${desk.focus.layers.join(', ')} selected` : ''}${filesInWords(desk.focus)}`] : []),
   ].join('\n');
 }
 
@@ -256,6 +284,7 @@ export const TOOLS = {
 {"add": {"id": "title", "type": "text", "text": "Hello", "size": 160, "y": -40}}  {"set": "title", "fill": "$accent", "opacity": [[0, 0], [300, 1]]}
 {"key": "title.x", "at": 500, "v": 40, "ease": "settle"}  {"move": "rise", "on": "title"}  {"look": "warm print"}  {"land": "title", "on": "drop"}
 {"film": {"length": 8000, "values": {"accent": "#e2472b"}}}  {"mark": "drop", "at": 3500}  {"remove": "title"}  {"fit": "title", "width": 1400}
+Footage on tracks: {"clip": "interview", "from": "12s", "to": "16s"}  {"trim": "interview", "to": 3600, "ripple": true}  {"cut": [2000, 2400]}  and roll, slip, slide, close: library "tracks".
 Also unkey, order, shift, trim, stagger, retime, copy, rename, group, ungroup, split, draw, undraw, unmark.
 Answers with what changed, where the layers are now, and what cannot be drawn.`,
     input: {
@@ -274,8 +303,8 @@ Answers with what changed, where the layers are now, and what cannot be drawn.`,
       if (dry) return text([lines.length ? 'It would work and change:' : 'It would work, but change nothing', ...lines.map((l) => `  ${l}`), ...said].join('\n'));
       if (!step) return text(['Nothing changed: the film was like that already', ...said].join('\n'));
       return call.during(`${step.what}`, null, async () => {
-        const [places, faults] = [await whereNow(call, touched), await call.problems()];
-        const out = text([`Step ${step.id}: ${step.what}`, ...lines.map((l) => `  ${l}`), ...said, ...(faults.length ? ['CANNOT BE DRAWN', ...faults.slice(0, 6).map((f) => `  ${f}`)] : []), ...places].join('\n'));
+        const [places, faults, clips] = [await whereNow(call, touched), await call.problems(), clipsAround(film, touched, before)];
+        const out = text([`Step ${step.id}: ${step.what}`, ...lines.map((l) => `  ${l}`), ...said, ...(faults.length ? ['CANNOT BE DRAWN', ...faults.slice(0, 6).map((f) => `  ${f}`)] : []), ...(clips.length ? [`The clips around it now, the film lasting ${film.length} ms`, ...clips.map((l) => `  ${l}`)] : []), ...places].join('\n'));
         if (see === undefined || see === false) return out;
         if (see !== true && (!Array.isArray(see) || see.length < 2)) return [...out, ...(await call.compare(before, call.time([see].flat()[0]!, 'see', film), film))];
         const all = lives(film);
@@ -474,7 +503,7 @@ palette: a whole set of colours, checked for contrast and colour blindness: {"ba
   }),
 
   media: tool({
-    description: `Files of the film: pictures, clips, sounds, fonts, LUTs. add copies one in and gives it an id to use as src (for fonts: the family to use). see shows one. Without anything: a list.
+    description: `Files of the film: pictures, clips, sounds, fonts, LUTs. add copies one in and gives it an id to use as src (for fonts: the family to use). see shows one. Without anything: a list, with what is known about each. Say what you saw or heard in one with edit {"file": "interview", "about": "12-16 s how it began"}.
 run starts a program in the film's folder, on files in it: {"program": "magick", "args": ["media/photo.jpg", "-resize", "1600x", "media/photo-small.png"]}. There are ${Object.entries(TOOLBOX).map(([name, about]) => `${name} (${about})`).join(', ')}. With add in the same call, what it made is added.`,
     input: {
       add: z.string().optional().describe('Path of the file: whole, from where you were started, or within the film’s folder'), id: z.string().optional(), note: z.string().optional().describe('Where it comes from, its licence'),
@@ -487,21 +516,18 @@ run starts a program in the film's folder, on files in it: {"program": "magick",
       if (run) out.push(await call.during(`running ${run.program}`, null, () => runTool(desk, run.program as keyof typeof TOOLBOX, run.args, signal)));
       if (add) {
         const { media, known } = await call.during(`adding ${add.split(/[\\/]/).at(-1)}`, null, () => addMedia(desk, guest, add, { id, note, cwd: call.member.cwd }));
-        out.push(`${known ? 'It is here already' : 'Added'}: ${media.id} (${media.kind}${media.width ? `, ${media.width}×${media.height}` : ''}${media.length ? `, ${s(media.length)}` : ''}${media.family ? `, family “${media.family}”` : ''}${media.alpha ? ', with transparency' : ''}${media.sound ? ', with sound' : ''}). ${media.kind === 'font' ? `Use it with "font": "${media.family}"` : media.kind === 'lut' ? `Use it with {"type": "lut", "src": "${media.id}"}` : `Use it with "src": "${media.id}"`}`);
+        out.push(`${known ? 'It is here already' : 'Added'}: ${media.id} (${media.kind}${media.width ? `, ${media.width}×${media.height}` : ''}${media.length ? `, ${s(media.length)}` : ''}${media.family ? `, family “${media.family}”` : ''}${media.alpha ? ', with transparency' : ''}${media.sound ? ', with sound' : ''}). ${media.kind === 'font' ? `Use it with "font": "${media.family}"` : media.kind === 'lut' ? `Use it with {"type": "lut", "src": "${media.id}"}` : `Use it with "src": "${media.id}", or put it on a track with {"clip": "${media.id}"}`}`);
       }
       if (see) {
         const media = call.film.media?.find((m) => m.id === see);
         if (!media || !['image', 'video'].includes(media.kind)) throw new EditError(`There is no picture or clip "${see}" among the media`);
-        const [width, height] = [media.width ?? 1000, media.height ?? 1000];
-        const k = Math.min(1, 1920 / Math.max(width, height));
-        const alone: Film = { ...newFilm('media', { width: Math.max(16, Math.round(width * k)), height: Math.max(16, Math.round(height * k)), length: media.length ?? 1000, fps: media.fps ?? 30, background: '#808080' }), media: [media], layers: [{ id: 'it', type: media.kind as 'image' | 'video', src: media.id, width: Math.round(width * k), height: Math.round(height * k), fit: 'fill' }] };
+        const alone = aloneOf(media);
         const times = media.kind === 'video' ? Array.from({ length: 9 }, (_, i) => (alone.length * (i + 0.5)) / 9) : [0];
         return [...(out.length ? text(out.join('\n')) : []), await call.picture(`Looked at ${see}`, { mode: 'frames', times, width: times.length > 1 ? undefined : Math.min(1024, alone.width) }, alone)];
       }
       if (out.length) return text(out.join('\n'));
-      const { media = [], layers } = call.film;
-      const users = (own: string) => [...walk(layers)].filter(({ layer }) => layer.src === own || layer.effects?.some((e) => e.src === own)).map(({ layer }) => layer.id);
-      return text(media.length ? media.map((m) => `  ${m.id}  ${m.kind}  ${m.file}${m.width ? `  ${m.width}×${m.height}` : ''}${m.length ? `  ${s(m.length)}` : ''}${m.family ? `  “${m.family}”` : ''}${m.source ? `  (${m.source})` : ''}  ${users(m.id).length ? `used by ${users(m.id).join(', ')}` : m.kind === 'font' ? '' : 'not used'}`).join('\n') : 'The film has no files yet. Add one with {"add": "path/to/photo.jpg"}');
+      const { media = [] } = call.film;
+      return text(media.length ? media.map((m) => `  ${m.id}${m.name ? `, called “${m.name}”` : ''}  ${m.kind}  ${m.file}${m.width ? `  ${m.width}×${m.height}` : ''}${m.length ? `  ${s(m.length)}` : ''}${m.family ? `  “${m.family}”` : ''}${m.source ? `  (${m.source})` : ''}  ${usersOf(call.film, m).length ? `used by ${usersOf(call.film, m).join(', ')}` : 'not used'}${m.about ? `\n      ${m.about.replace(/\s+/g, ' ')}` : ''}`).join('\n') : 'The film has no files yet. Add one with {"add": "path/to/photo.jpg"}');
     },
   }),
 

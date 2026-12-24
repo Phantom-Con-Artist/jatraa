@@ -16,6 +16,12 @@ export class Assets {
   onArrive: () => void = () => {};
   /** What could not be loaded, and why. */
   readonly problems = new Map<string, string>();
+  /** Whether the present drawing has to do without something that is still on its way. */
+  missed = false;
+  /** How many files may be on their way at once. */
+  most = Infinity;
+  #running = 0;
+  readonly #queue: Array<() => void> = [];
   #entries = new Map<string, Entry>();
   #waiting = new Map<string, Promise<void>>();
   #bytes = 0;
@@ -24,7 +30,7 @@ export class Assets {
   constructor(gl: Gl) { this.gl = gl; }
 
   /** Starts a new drawing: anything it uses will not be thrown away meanwhile. */
-  begin() { this.#clock++; this.#trim(); }
+  begin() { this.missed = false; this.#clock++; this.#trim(); }
   get pending(): boolean { return this.#waiting.size > 0; }
   async settle() { while (this.#waiting.size) await Promise.all(this.#waiting.values()); }
 
@@ -41,6 +47,7 @@ export class Assets {
   later(key: string, load: () => Promise<{ source: TexImageSource; width: number; height: number } | Loaded>): Loaded | null {
     const known = this.#entries.get(key);
     if (known) { known.used = this.#clock; return known.loaded; }
+    this.missed = true;
     if (!this.#waiting.has(key)) {
       this.#waiting.set(key, load().then((got) => {
         const loaded = 'texture' in got ? got : { texture: this.gl.upload(got.source, got.width, got.height, 'picture'), width: got.width, height: got.height };
@@ -78,9 +85,13 @@ export class Assets {
   }
 
   async #get(path: string): Promise<Response> {
-    const answer = await fetch(this.base + path);
-    if (!answer.ok) throw new Error((await answer.text()).slice(0, 300) || `the file cannot be read (${answer.status})`);
-    return answer;
+    if (this.#running >= this.most) await new Promise<void>((go) => { this.#queue.push(go); });
+    this.#running++;
+    try {
+      const answer = await fetch(this.base + path);
+      if (!answer.ok) throw new Error((await answer.text()).slice(0, 300) || `the file cannot be read (${answer.status})`);
+      return answer;
+    } finally { this.#running--; this.#queue.pop()?.(); } // what was asked for last is what is wanted most
   }
 
   /** A still picture from the film's media, no larger than needed. */
@@ -93,13 +104,19 @@ export class Assets {
     });
   }
 
-  /** One frame of a clip, or of a layer that another program draws. */
-  frame(path: string): Loaded | null {
+  /** Asks for something that will be needed soon. This drawing can do without it. */
+  soon(ask: () => unknown) { const { missed } = this; ask(); this.missed = missed; }
+
+  /** One frame of a clip, or of a layer that another program draws. `how` says how it is to be made. */
+  frame(path: string, how = ''): Loaded | null {
     return this.later(`frame:${path}`, async () => {
-      const source = await createImageBitmap(await (await this.#get(path)).blob(), { premultiplyAlpha: 'none' });
+      const source = await createImageBitmap(await (await this.#get(path + how)).blob(), { premultiplyAlpha: 'none' });
       return { source, width: source.width, height: source.height };
     });
   }
+
+  /** Where a frame is: here, on its way, or neither. */
+  whereIs(path: string): 'here' | 'coming' | null { return this.#entries.get(`frame:${path}`)?.loaded ? 'here' : this.#waiting.has(`frame:${path}`) ? 'coming' : null; }
 
   svg(code: string, scale: number): Loaded | null {
     return this.later(`svg:${scale}:${code}`, () => drawSvg(code, scale));

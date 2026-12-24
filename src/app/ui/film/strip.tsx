@@ -22,7 +22,7 @@ function same(a: Uint32Array, b: Uint32Array): boolean {
 export function Strip({ film, span, width, height }: { film: Film; span: Span; width: number; height: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const cells = useRef(new Map<number, Cell>());
-  const orders = useRef(new Map<number, () => void>());
+  const orders = useRef(new Map<number, { film: Film; cancel(): void }>());
   const asked = useRef(0);
   const playing = usePlaying();
   const frame = 1000 / film.fps;
@@ -75,17 +75,18 @@ export function Strip({ film, span, width, height }: { film: Film; span: Span; w
   useEffect(() => {
     ask();
     if (!width) return;
-    for (const [n, cancel] of orders.current) if (!visible.includes(n)) { cancel(); orders.current.delete(n); }
+    // Pictures of a film that is no longer the one shown, as of a drag that was taken back, must not arrive any more.
+    for (const [n, own] of orders.current) if (own.film !== film || !visible.includes(n)) { own.cancel(); orders.current.delete(n); }
     const { fresh } = studio.get();
     const about = Object.keys(fresh);
     const wait = setTimeout(() => {
       const { lookingFrom, lookingTo } = seenByAgent();
       for (const [i, n] of visible.entries()) {
         if (cells.current.get(n)?.film === film) continue;
-        orders.current.get(n)?.();
+        orders.current.get(n)?.cancel();
         const T = n * frame;
         const wanted = T >= lookingFrom && T <= lookingTo ? 0 : cells.current.has(n) ? 1 : 0.5;
-        orders.current.set(n, darkroom.order({
+        orders.current.set(n, { film, cancel: darkroom.order({
           film, T, height: Math.round(height * window.devicePixelRatio), rank: wanted * 1000 + (about.length ? i : Math.abs(T - player.T) / 1000),
           done: (picture) => {
             orders.current.delete(n);
@@ -99,12 +100,12 @@ export function Strip({ film, span, width, height }: { film: Film; span: Span; w
               ask();
             });
           },
-        }));
+        }) });
       }
     }, 90); // several changes in a row are one change here
     return () => clearTimeout(wait);
   }, [film, visible, height, width, playing]);
-  useEffect(() => () => { for (const cancel of orders.current.values()) cancel(); cancelAnimationFrame(asked.current); }, []);
+  useEffect(() => () => { for (const { cancel } of orders.current.values()) cancel(); cancelAnimationFrame(asked.current); }, []);
 
   return <canvas ref={canvas} className="strip" style={{ width, height }} aria-hidden="true" />;
 }

@@ -14,7 +14,12 @@ import { equal } from '../src/film/history.ts';
 import { assignRoles } from '../src/film/palette.ts';
 import { loadFilm, readFilm } from '../src/film/project.ts';
 
-const OWN = ['start', 'procedure', 'storyboard', 'brand-kit', 'drawing', 'rigs', 'person', 'checking'];
+const OWN = ['start', 'procedure', 'cutting', 'storyboard', 'brand-kit', 'drawing', 'rigs', 'person', 'checking'];
+/** The files that the guides speak of. */
+const media: Film['media'] = [
+  { id: 'interview', kind: 'video', file: 'media/a.mp4', width: 1920, height: 1080, length: 60_000, fps: 30, sound: true }, { id: 'street', kind: 'video', file: 'media/b.mp4', width: 3840, height: 2160, length: 12_345, fps: 25, sound: true },
+  { id: 'hands', kind: 'video', file: 'media/c.mp4', width: 1920, height: 1080, length: 8000, fps: 30, sound: false }, { id: 'photo', kind: 'image', file: 'media/d.jpg', width: 4000, height: 3000 }, { id: 'song', kind: 'sound', file: 'media/f.mp3', length: 95_000 },
+];
 /** The examples of a guide, one edit on each line. */
 function examples(name: string): Array<{ edit: unknown; line: string }> {
   return [...guide(name)!.matchAll(/```json\n([\s\S]*?)```/g)].flatMap(([, block]) => block!.trim().split('\n').map((line) => { const text = line.replace(/\s+\/\/ .*$/, ''); return { edit: JSON.parse(text) as unknown, line: text }; }));
@@ -23,13 +28,13 @@ function examples(name: string): Array<{ edit: unknown; line: string }> {
 test('every example in our own guides works, one after another', () => {
   const faults: string[] = [];
   for (const name of OWN) {
-    let film: Film = newFilm('guide', { length: 12_000 });
+    let film: Film = newFilm('guide', { length: 12_000, media });
     // The moves guide the reader to things of their own; "drop" is a marker the guides speak of.
     ({ film } = applyEdits(film, [{ mark: 'pause', at: 11_000 }]));
     for (const { edit, line } of examples(name)) {
       try { ({ film } = applyEdits(film, [edit])); } catch (error) { faults.push(`${name}: ${line.slice(0, 90)}: ${(error as Error).message}`); }
     }
-    if (['start', 'drawing', 'rigs'].includes(name)) assert.ok([...walk(film.layers)].length > 3, `${name} builds something`);
+    if (['start', 'cutting', 'drawing', 'rigs'].includes(name)) assert.ok([...walk(film.layers)].length > 3, `${name} builds something`);
     try { assert.ok(equal(readFilm(JSON.parse(JSON.stringify(film))), film), `${name}: another film after opening it again`); } catch (error) { faults.push(`${name}, opened again: ${(error as Error).message}`); }
   }
   assert.deepEqual(faults, []);

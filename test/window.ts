@@ -33,7 +33,7 @@ export async function openApp(...args: string[]) {
   /** What went wrong in the window. */
   const problems: string[] = [];
   window.on('pageerror', (error) => problems.push(String((error as Error).stack ?? error)));
-  window.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+  window.on('console', (message) => { if (message.type() === 'error') problems.push(`${message.text()} ${message.location().url ?? ''}`.trim()); });
 
   /** Waits until something is true in the window. */
   const until = async <A extends unknown[]>(what: string, check: (...args: A) => unknown, ...given: A) => {

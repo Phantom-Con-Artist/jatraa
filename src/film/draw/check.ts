@@ -1,7 +1,8 @@
+import { checkClips } from '../check-clips.ts';
 import { contrast, formatColor, luminance, parseColor, toLinear } from '../color.ts';
 import { FONTS } from '../fonts.ts';
 import { easesOf, happenings } from '../events.ts';
-import { isAnimated, walk, type Film, type Layer } from '../format.ts';
+import { isAnimated, isTrack, skipOf, walk, type Film, type Layer } from '../format.ts';
 import type { Paint } from '../track.ts';
 import { lookUp } from '../track.ts';
 import { seenAt, type Seen } from './measure.ts';
@@ -64,8 +65,7 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
   let blank: number[] = [];
   for (let n = 0; n < count; n += every) {
     const T = from + n * frame;
-    const picture = projector.pending || n === 0 ? await projector.exact({ T, scale: small, samples: 1 }) : projector.render({ T, scale: small, samples: 1 });
-    if (projector.pending) { projector.gl.release(picture); await projector.settle(); n -= every; continue; }
+    const picture = await projector.exact({ T, scale: small, samples: 1 });
     const bytes = projector.read(picture);
     const { width, height } = picture;
     projector.gl.release(picture);
@@ -120,6 +120,7 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
   }
   if (blank.includes(times[0]!) && from === 0) { const [first] = stretches(blank, frame * every); if (first![1] < end - frame * 2) findings.push({ level: first![1] > 500 ? 'warning' : 'note', rule: 'empty start', at: 0, until: first![1], say: `The first ${s(first![1] + frame)} are one flat colour. Players often show the first frame as the still picture`, fix: 'Begin with something already in the frame' }); }
   if (blank.length > times.length * 0.98) findings.push({ level: 'error', rule: 'empty film', say: 'Every frame is one flat colour' });
+  findings.push(...checkClips(film, { from, to: end, flat: stretches(blank, frame * every).map(([a, b]) => [a, b + frame]) }));
   const cutShort = to === undefined ? unfinished(film) : [];
   if (cutShort.length) findings.push({ level: 'note', rule: 'abrupt end', at: end, layers: [...new Set(cutShort.map((n) => n.split('.')[0]!))], say: `The film ends while ${cutShort.slice(0, 5).join(', ')} ${cutShort.length === 1 ? 'is' : 'are'} still on the way`, fix: 'Let the last movement settle, and hold for about a second' });
 
@@ -212,7 +213,7 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
   const visible = new Set([...paths.values()].filter((p) => p.some(({ seen }) => seen.opacity > 0.02 && seen.ink.right > -W / 2 && seen.ink.left < W / 2 && seen.ink.bottom > -H / 2 && seen.ink.top < H / 2)).map((p) => p[0]!.seen.id));
   const mattes = new Set([...walk(film.layers)].map(({ layer }) => layer.matte).filter(Boolean));
   if (from === 0 && to === undefined) for (const { layer, parent } of walk(film.layers)) {
-    if (['sound', 'camera', 'adjust'].includes(layer.type) || layer.hidden || mattes.has(layer.id) || visible.has(layer.id) || (layer.type === 'group' && layer.layers?.some((l) => visible.has(l.id)))) continue;
+    if (['sound', 'camera', 'adjust'].includes(layer.type) || layer.hidden || mattes.has(layer.id) || visible.has(layer.id) || (isTrack(layer) && !layer.layers.length) || (layer.type === 'group' && layer.layers?.some((l) => visible.has(l.id)))) continue;
     if (parent && !visible.has(parent.id) && parent.type === 'group') continue;
     findings.push({ level: 'warning', rule: 'never seen', layers: [layer.id], say: `${layer.id} is never visible`, fix: layer.type === 'group' && !layer.layers?.length ? 'It is an empty group' : 'Is it outside the frame, behind the end of the film, or transparent all the time?' });
   }
@@ -251,12 +252,12 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
 /** Movements with a key on either side of the film's last moment. */
 function unfinished(film: Film): string[] {
   const found: string[] = [];
-  const ends = new Map<string, { at: number; end: number }>();
+  const ends = new Map<string, { zero: number; end: number }>();
   for (const { layer, parent } of walk(film.layers)) {
-    const outer = parent ? ends.get(parent.id)! : { at: 0, end: Infinity };
-    const at = outer.at + (layer.at ?? 0);
+    const outer = parent ? ends.get(parent.id)! : { zero: 0, end: Infinity };
+    const at = outer.zero + (layer.at ?? 0);
     const end = Math.min(outer.end, layer.length === undefined ? Infinity : at + layer.length);
-    ends.set(layer.id, { at, end });
+    ends.set(layer.id, { zero: at - skipOf(layer), end });
     if (layer.type === 'sound' || layer.hidden || end < film.length) continue;
     for (const [name, value] of Object.entries(layer)) {
       const keys = isAnimated(value) ? value.keys ?? [] : [];

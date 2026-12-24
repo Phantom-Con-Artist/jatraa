@@ -1,5 +1,5 @@
 import { toOklab, type Rgba } from '../color.ts';
-import { EFFECTS, type Film, type Layer } from '../format.ts';
+import { EFFECTS, HAIR, type Film, type Layer, type Media } from '../format.ts';
 import { readGrade, MAX_CURVE } from '../grade.ts';
 import { IDENTITY, invertPlane, multiply, plane, project, scaleAt, type Mat4 } from '../matrix.ts';
 import { ellipsePath, pathBounds, polygonPath, rectPath, trimPath, wobblePath, type Path } from '../path.ts';
@@ -96,7 +96,21 @@ export class Projector {
 
   /** Waits until everything the last drawing was missing has arrived. */
   async settle() { while (this.pending) { await Promise.all(this.#waitingFonts); await this.assets.settle(); await this.sounds.settle(); } }
+  /** Whether anything at all is still on its way, needed or not. */
   get pending(): boolean { return this.assets.pending || this.#waitingFonts.size > 0 || this.sounds.pending; }
+  /** Whether the latest drawing lacked something that is still on its way. */
+  get lacks(): boolean { return this.assets.missed || this.sounds.pending; }
+  /** Whether it has a hole for that reason: a picture of which nothing is there yet. */
+  hole = false;
+  /** How pictures of clips are fetched: along with those that follow, each by itself, or by itself and no larger than needed. */
+  clips: 'ahead' | 'single' | 'small' = 'ahead';
+  /** Asks for one picture of a layer at a time. While someone drags the playhead, most of them would be out of date before they arrive. */
+  patient = false;
+  #asked = new Map<string, string>();
+  /** Where a small picture of a clip can be had at once, for while the right one is on its way. `t` says of which moment of the file it is. */
+  rough: ((media: Media, t: number) => { key: string; t: number; width: number; height: number; draw(): TexImageSource } | null) | null = null;
+  /** Of which moment of its file the last picture of a clip was. */
+  #lastAt = new Map<string, number>();
 
   #fontReady(props: Props): boolean {
     const text = String(props.text);
@@ -108,6 +122,7 @@ export class Projector {
       this.#fonts.set(key, loading);
       this.#waitingFonts.add(loading);
     }
+    this.assets.missed = true;
     return false;
   }
 
@@ -185,6 +200,7 @@ export class Projector {
     const { film } = scene;
     const { T: F, scale } = options;
     this.assets.begin();
+    this.hole = false;
     this.gl.tidy();
     const [width, height] = [Math.round(film.width * scale), Math.round(film.height * scale)];
     const { travel, still } = options.samples === undefined || options.samples > 1 ? this.motion(F) : { travel: 0, still: 0 };
@@ -449,14 +465,15 @@ export class Projector {
       case 'text': this.#text(node, target, matrix, opacity); return;
       case 'shape': this.#shape(node, target, matrix, opacity); return;
       case 'image': case 'video': {
-        const loaded = layer.type === 'video' ? this.#clip(node) : props.svg ? this.assets.svg(props.svg, step(Math.max(...scaleAt(matrix)) * 1.4)) : props.src ? this.assets.media(props.src, this.scene!.film.media?.find((m) => m.id === props.src)?.file) : null;
+        const loaded = layer.type === 'video' ? this.#clip(node, box, Math.max(...scaleAt(matrix))) : this.#pictureOf(node, matrix);
         if (loaded) this.#picture(target, matrix, box, loaded.texture, fit(props.fit, box, loaded.width, loaded.height), opacity, props.radius, node, props.fit === 'contain' ? containBox(box, loaded.width / loaded.height) : undefined);
+        else if (this.assets.missed) this.hole = true;
         return;
       }
       case 'cels': {
         const cels = (props.cels ?? []) as Array<{ at: number; svg?: string; use?: number }>;
         let i = -1;
-        while (i + 1 < cels.length && cels[i + 1]!.at <= node.inner + 1e-6) i++;
+        while (i + 1 < cels.length && cels[i + 1]!.at <= node.inner + HAIR) i++;
         if (i < 0) return;
         const cel = cels[i]!.svg === undefined && cels[i]!.use !== undefined ? cels[cels[i]!.use!] : cels[i];
         if (!cel?.svg) return;
@@ -474,20 +491,57 @@ export class Projector {
     }
   }
 
-  #moving(id: string, path: string): Loaded | null {
-    const loaded = this.assets.frame(path);
+  #moving(id: string, path: string, how = ''): Loaded | null {
+    const before = this.#asked.get(id);
+    if (this.patient && before !== undefined && before !== path && this.assets.whereIs(before) === 'coming' && this.assets.whereIs(path) === null) { this.assets.missed = true; return this.#lastFrame.get(id) ?? null; }
+    this.#asked.set(id, path);
+    const loaded = this.assets.frame(path, how);
     if (loaded) this.#lastFrame.set(id, loaded);
     return loaded ?? this.#lastFrame.get(id) ?? null;
   }
 
-  #clip(node: Drawn): Loaded | null {
+  #pictureOf({ props }: Drawn, matrix: Mat4): Loaded | null {
+    return props.svg ? this.assets.svg(props.svg, step(Math.max(...scaleAt(matrix)) * 1.4)) : props.src ? this.assets.media(props.src, this.scene!.film.media?.find((m) => m.id === props.src)?.file) : null;
+  }
+
+  /** The frame of its file that a clip shows, and how far those that follow go. */
+  #frameOf(node: Drawn): { media: Media; path: (later?: number) => string; rest: number } | null {
     const media = this.scene!.film.media?.find((m) => m.id === node.props.src);
     if (!media) return null;
     const fps = media.fps || this.scene!.film.fps;
     const last = media.length ? Math.max(0, Math.ceil((media.length * fps) / 1000) - 1) : Infinity;
-    const frame = Math.max(0, Math.min(last, Math.floor(((node.inner + node.props.skip) * fps) / 1000 + 1e-3)));
-    for (const next of [1, 2, 3]) if (frame + next <= last) this.assets.frame(`frame/${encodeURIComponent(media.id)}/${frame + next}`);
-    return this.#moving(node.id, `frame/${encodeURIComponent(media.id)}/${frame}`);
+    const frame = Math.max(0, Math.min(last, Math.floor((node.inner * fps) / 1000 + 1e-3)));
+    return { media, path: (later = 0) => `frame/${encodeURIComponent(media.id)}/${frame + later}`, rest: last - frame };
+  }
+  #clip(node: Drawn, box: Box, scale: number): Loaded | null {
+    const own = this.#frameOf(node);
+    if (!own) return null;
+    const id = `${node.id} ${own.media.id}`; // with another file, the last picture of the one before is of no use
+    const path = own.path();
+    if (this.clips === 'ahead') { this.#ahead(own, 1); const loaded = this.#moving(id, path); if (this.assets.whereIs(path) === 'here') this.#lastAt.set(id, node.inner); return loaded; }
+    const [wide, tall] = [own.media.width || 1, own.media.height || 1];
+    const needed = scale * Math.max(box.bottom - box.top, ((box.right - box.left) * tall) / wide);
+    const high = this.clips === 'small' ? [90, 180, 360, 720].find((h) => h >= needed && h < tall) : undefined;
+    const loaded = this.#moving(id, path, `?single${high ? `&high=${high}` : ''}`);
+    if (this.assets.whereIs(path) === 'here') { this.#lastAt.set(id, node.inner); return loaded; }
+    // The picture before is sharp, but of another moment. When that is far away, a rough one of this moment says more.
+    const away = Math.abs(node.inner - (this.#lastAt.get(id) ?? Infinity));
+    const rough = away > 400 ? this.rough?.(own.media, node.inner) : null;
+    if (!rough || Math.abs(rough.t - node.inner) >= away) return loaded;
+    return this.assets.now(`rough:${rough.key}`, () => ({ texture: this.gl.upload(rough.draw(), rough.width, rough.height, 'picture'), width: rough.width, height: rough.height }));
+  }
+  #ahead(own: { path: (later: number) => string; rest: number }, from: number) { this.assets.soon(() => { for (let n = from; n <= Math.min(3, own.rest); n++) this.assets.frame(own.path(n)); }); }
+  /** Fetches the pictures seen at a moment, and the frames that follow, so that playing can begin or go on there at once. */
+  prepare(T: number): void {
+    const visit = (nodes: Drawn[]) => {
+      for (const node of nodes) {
+        if (node.layer.type === 'image' && node.props.src) this.assets.soon(() => this.#pictureOf(node, node.matrix));
+        const own = node.layer.type === 'video' && this.#frameOf(node);
+        if (own) this.#ahead(own, 0);
+        if (node.children) visit(node.children);
+      }
+    };
+    visit(this.scene!.frame({ T, F: T }));
   }
 
   #shader(node: Drawn, target: Target, matrix: Mat4, opacity: number) {
@@ -633,7 +687,7 @@ export class Projector {
   async exact(options: RenderOptions): Promise<Surface> {
     for (let turn = 0; ; turn++) {
       const picture = this.render(options);
-      if (!this.pending || turn > 20) return picture;
+      if (!this.lacks || turn > 20) return picture;
       this.gl.release(picture);
       await this.settle();
     }

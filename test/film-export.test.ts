@@ -3,12 +3,13 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, before } from 'node:test';
+import './own-cache.ts';
 import { Desk } from '../src/film/desk.ts';
 import { exportFilm } from '../src/film/export.ts';
 import { newFilm } from '../src/film/format.ts';
 import { bringIn, examine } from '../src/film/host/media.ts';
-import { decode } from '../src/film/host/sound-files.ts';
 import { Rig } from '../src/film/host/rig.ts';
+import { Sounds } from '../src/film/host/sounds.ts';
 import { RATE } from '../src/film/sound/samples.ts';
 import { run } from '../src/programs.ts';
 
@@ -72,7 +73,7 @@ test('a film with a clip and sound becomes a file that holds exactly that', asyn
     const got = await grey(['-ss', Math.max(0, (n - 0.5) / 30).toFixed(4), '-i', file]);
     assert.ok(Math.abs(got - Math.round((want * 255) / 219)) <= 3, `frame ${n}: ${got} instead of ${Math.round((want * 255) / 219)}`);
   }
-  const { left } = await decode(file);
+  const { left } = await new Sounds().piece(file, 0, Infinity);
   const loud = (from: number, to: number) => Math.sqrt(left.slice(from * RATE, to * RATE).reduce((a, b) => a + b * b, 0) / ((to - from) * RATE));
   assert.ok(loud(0.1, 0.45) < 0.001 && loud(0.55, 0.95) > 0.05 && loud(1.05, 1.4) < 0.001, [loud(0.1, 0.45), loud(0.55, 0.95), loud(1.05, 1.4)].join(' '));
 });

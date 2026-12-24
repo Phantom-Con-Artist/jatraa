@@ -27,7 +27,7 @@ Never change rate twice. Speed ramps need motion blur and a source with enough f
 Order and tools: grade (library "grade").
 Match first, style second: exposure, then white balance, then contrast, then one shared grade at low strength. Keep skin believable. Add light grain last, over everything, to hide differences in sharpness and banding.
 
-## 5. Editing the track
+## 5. Editing the music
 - Map the song (`measure sound`); pick the section with a **rise and a landing**, not the first 30 seconds.
 - Join sections **on a beat, at the same place in the bar**, with a 10 to 30 ms crossfade. Listen for a jump in key or a cut voice.
 - Use the song's real ending, or let the last hit ring. A fade is the last choice.
@@ -41,7 +41,7 @@ The strongest titles belong to the shot: behind a ridge, a building or a person.
 - Check every few frames for chatter at the edge, and that **no letter needed for reading** is hidden for the whole hold.
 
 ## 7. Rendering without waiting all day
-- Conform each chosen shot once (trim, rate, size, grade) to a small set of working files, then assemble those.
+- Cut on tracks (library "cutting"): clips are played from the files as they are, so nothing has to be cut out beforehand.
 - Work at half size; re-render **only the shots that changed**, then join.
 - One full-size render at the end. A small budget still allows two review rounds: on stills, then on the low-fi film.
 

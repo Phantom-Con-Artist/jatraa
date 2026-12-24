@@ -6,7 +6,7 @@ import { seenAt } from '../src/film/draw/measure.ts';
 import type { Projector } from '../src/film/draw/projector.ts';
 import { Scene, type Drawn } from '../src/film/scene.ts';
 import { align, deeper, gripAt, grown, inside, linesOf, moved, turned, under, widened } from '../src/app/ui/film/handles.ts';
-import { clock, magnets, movingOf, rowsOf, rulerSteps, snap } from '../src/app/ui/film/rows.ts';
+import { clock, magnets, marksOf, matesOf, movingOf, rowsOf, rulerSteps, snap, TALL, ROW } from '../src/app/ui/film/rows.ts';
 import { changeKeys, groupsOf, keyEdits, keysOf, rawOf, readNumber, setEdit, stateOf } from '../src/app/ui/film/values.ts';
 
 /** What the window works out by itself, without a window. */
@@ -25,6 +25,35 @@ test('rows go from front to back, with sounds at the end and film times', () => 
   assert.deepEqual(rows[1]!.ramps, [{ from: 0, to: 600, kind: 'in', by: 'glyph' }]);
   assert.deepEqual(rowsOf(film, new Set()).find((r) => r.key === 'card')!.inner, [1200, 1700], 'a folded group shows when things happen in it');
   assert.deepEqual(rowsOf(film, new Set(['back'])).filter((r) => r.property).map((r) => r.key), ['back.y', 'back.glow.radius', 'back.copies.x']);
+});
+
+test('tracks are rows of their own, with their clips side by side', () => {
+  const media: Film['media'] = [{ id: 'red', kind: 'video', file: 'media/red.mp4', width: 1920, height: 1080, length: 20_000, fps: 30, sound: true }, { id: 'song', kind: 'sound', file: 'media/song.mp3', length: 60_000 }];
+  const cut = applyEdits(newFilm('t', { media }), [
+    { clip: 'red', to: 4000 }, { clip: 'red', from: 8000, to: 10_000 }, { clip: 'song' }, { clip: 'red', length: 1000, at: 5000, how: 'top' },
+    { add: { id: 'title', type: 'text', text: 'Hi' } }, { add: { id: 'hit', type: 'sound', make: 'impact', at: 500, length: 700 } }, { set: 'red2', x: [[0, 0], [500, 90]] },
+  ]).film;
+  const rows = (f: Film, ...open: string[]) => rowsOf(f, new Set(open));
+  const clips = (f: Film, ...open: string[]) => rows(f, ...open).map((r) => `${'  '.repeat(r.depth)}${r.key}${r.clips ? `: ${r.clips.map((c) => `${c.layer.id} ${c.start}–${c.end}`).join(' | ')}` : ''}`);
+  assert.deepEqual(clips(cut), ['title', 'V2: red3 5000–6000', 'V1: red 0–4000 | red2 4000–6000', 'A1: red_sound 0–4000 | red2_sound 4000–6000', 'A2: song 0–60000', 'A3: red3_sound 5000–6000', 'hit'], 'pictures from the front to the back, then tracks for sound in their order, then other sounds');
+  assert.deepEqual(clips(cut, 'V1', 'red2').slice(2, 6), ['V1: red 0–4000 | red2 4000–6000', '  red', '  red2', '    red2.x']);
+  assert.deepEqual(clips(cut, 'red2').slice(2, 5), ['V1: red 0–4000 | red2 4000–6000', '  red2', '    red2.x'], 'a closed track still shows a clip that is open itself');
+
+  // Each row lies right below the one before, and tracks can have heights of their own.
+  const placed = rowsOf(cut, new Set(), { V1: 90 });
+  assert.deepEqual(placed.map((r) => r.height), [ROW, TALL.picture, 90, TALL.sound, TALL.sound, TALL.sound, ROW]);
+  assert.deepEqual(placed.map((r) => r.top), placed.map((_, i) => placed.slice(0, i).reduce((sum, r) => sum + r.height, 0)));
+
+  assert.deepEqual([[...matesOf(cut, ['red'])], [...matesOf(cut, ['red', 'red_sound'])], [...matesOf(cut, ['song', 'title'])]], [['red_sound'], [], []]);
+  const targets = magnets(cut, rows(cut), new Set(['red2']), 777);
+  assert.ok([0, 777, 4000, 5000, 6000].every((T) => targets.includes(T)), targets.join());
+
+  // Clips in one: what is inside is told by marks, and opens into tracks of its own.
+  const one = applyEdits(cut, [{ group: ['red', 'red2'], as: 'opening' }, { trim: 'opening', from: 3000, ripple: true }]).film;
+  const [clip] = rows(one).find((r) => r.key === 'V1')!.clips!;
+  assert.deepEqual([clip!.layer.id, clip!.start, clip!.end, marksOf(clip!)], ['opening', 0, 3000, [1000, 1500]]);
+  assert.deepEqual([...matesOf(one, ['red2'])], ['red2_sound'], 'also inside of it');
+  assert.deepEqual(clips(one, 'V1', 'opening').slice(2, 6), ['V1: opening 0–3000', '  opening', '    opening_V1: red -3000–1000 | red2 1000–3000', '    opening_A1: red_sound -3000–1000 | red2_sound 1000–3000']);
 });
 
 test('every address of something that moves is one that edits understand', () => {

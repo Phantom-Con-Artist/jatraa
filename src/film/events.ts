@@ -1,5 +1,5 @@
 import { easeAt, isSpring, type Ease } from './ease.ts';
-import { isAnimated, walk, type Film, type Layer, type Unit } from './format.ts';
+import { isAnimated, skipOf, walk, type Film, type Layer, type Unit } from './format.ts';
 import { unitTiming } from './scene.ts';
 
 /** Something that begins or arrives, in film time. */
@@ -22,14 +22,15 @@ const RANKS = [/^(x|y|z|progress)$/, /^(scale|rotation|skew)/, /^(trim|width|hei
 
 /** When the eye sees a layer arrive, in film time: its first movement across the frame, else its growing or turning, else its appearing. */
 export function arrivalOf(film: Film, id: string): number | null {
-  const starts = new Map<string, { at: number; end: number }>();
+  const starts = new Map<string, { zero: number; end: number }>();
   let own: Layer | null = null;
   const found: Array<{ mine: boolean; rank: number; from: number; T: number }> = [];
   for (const { layer, parent } of walk(film.layers)) {
-    const outer = parent ? starts.get(parent.id)! : { at: 0, end: film.length };
-    const at = outer.at + (layer.at ?? 0);
+    const outer = parent ? starts.get(parent.id)! : { zero: 0, end: film.length };
+    const at = outer.zero + (layer.at ?? 0);
     const end = Math.min(outer.end, layer.length === undefined ? outer.end : at + layer.length);
-    starts.set(layer.id, { at, end });
+    const zero = at - skipOf(layer);
+    starts.set(layer.id, { zero, end });
     if (layer.id === id) own = layer;
     if (!own || (layer !== own && ![...walk(own.layers ?? [])].some(({ layer: l }) => l === layer))) continue;
     const rankOf = (name: string) => { const i = RANKS.findIndex((r) => r.test(name)); return i < 0 ? RANKS.length : i; };
@@ -43,8 +44,9 @@ export function arrivalOf(film: Film, id: string): number | null {
     }
     for (const unit of layer.units ?? []) {
       if (!unit.from) continue;
-      const timing = unitTiming(unit, partCount(layer, unit), end - at);
-      found.push({ mine: layer === own, rank: Math.min(...Object.keys(unit.from).map(rankOf)), from: at + timing.at, T: at + timing.end - timing.length * (1 - lookedDone(unit.ease ?? 'settle', timing.length / 1000)) });
+      const begin = unit.by === 'child' ? zero : at;
+      const timing = unitTiming(unit, partCount(layer, unit), end - begin);
+      found.push({ mine: layer === own, rank: Math.min(...Object.keys(unit.from).map(rankOf)), from: begin + timing.at, T: begin + timing.end - timing.length * (1 - lookedDone(unit.ease ?? 'settle', timing.length / 1000)) });
     }
   }
   const mine = found.some((f) => f.mine) ? found.filter((f) => f.mine) : found;
@@ -58,12 +60,13 @@ export function arrivalOf(film: Film, id: string): number | null {
 /** Everything that happens in a film, in order. Bent time inside groups is ignored. */
 export function happenings(film: Film): Happening[] {
   const list: Happening[] = [];
-  const starts = new Map<string | null, { at: number; end: number }>([[null, { at: 0, end: film.length }]]);
+  const starts = new Map<string | null, { zero: number; end: number }>([[null, { zero: 0, end: film.length }]]);
   for (const { layer, parent } of walk(film.layers)) {
     const outer = starts.get(parent?.id ?? null)!;
-    const at = outer.at + (layer.at ?? 0);
+    const at = outer.zero + (layer.at ?? 0);
     const end = Math.min(outer.end, layer.length === undefined ? outer.end : at + layer.length);
-    starts.set(layer.id, { at, end });
+    const zero = at - skipOf(layer);
+    starts.set(layer.id, { zero, end });
     if (layer.type === 'sound' || layer.hidden) continue;
     const add = (T: number, kind: Happening['kind'], what = '') => { if (T >= -1 && T <= film.length + 1) list.push({ T: Number(T.toFixed(1)), layer: layer.id, kind, what }); };
     if (layer.type !== 'camera' && layer.type !== 'adjust') {
@@ -82,9 +85,10 @@ export function happenings(film: Film): Happening[] {
       }
     }
     for (const unit of layer.units ?? []) {
-      const timing = unitTiming(unit, partCount(layer, unit), end - at);
-      add(at + timing.at, 'parts begin', unit.by);
-      add(at + timing.end, 'parts done', unit.by);
+      const begin = unit.by === 'child' ? zero : at;
+      const timing = unitTiming(unit, partCount(layer, unit), end - begin);
+      add(begin + timing.at, 'parts begin', unit.by);
+      add(begin + timing.end, 'parts done', unit.by);
     }
   }
   return list.sort((a, b) => a.T - b.T);

@@ -8,8 +8,10 @@ import { Button, Icon, Item, Menu } from './bits.tsx';
 import { align, around, deeper, gripAt, grown, inside, linesOf, moved, turned, under, widened, type Grip, type Guide, type Point } from './handles.ts';
 import { player, useFrame, usePlaying } from './player.ts';
 import { screen } from './screen.ts';
-import { ask, attempt, draft, edit, findLayer, select, studio, toggle, useFilm, view } from './store.ts';
-import { outermost } from './timeline.tsx';
+import { Shows, Source } from './source.tsx';
+import { deck } from './source.ts';
+import { ask, attempt, draft, edit, findLayer, select, showTalk, studio, toggle, useFilm, view } from './store.ts';
+import { outermost } from './deeds.ts';
 import { rawIn, setEdit } from './values.ts';
 
 const REACH = 7;
@@ -20,7 +22,13 @@ const tenth = (n: number) => Number(n.toFixed(1));
 /** What is shown while something is dragged on the frame. */
 interface Doing { guides: Guide[]; text: string; at: Point; area?: Box; path?: string }
 
+/** The middle of the window: the film, or a file by itself. */
 export function Preview() {
+  const shows = view.use((s) => s.shows);
+  return <main className="preview" aria-label="Preview">{shows === 'source' ? <Source /> : <Picture />}</main>;
+}
+
+function Picture() {
   const film = useFilm();
   const [ground, size] = useSize<HTMLDivElement>();
   const frame = useRef<HTMLDivElement>(null);
@@ -60,14 +68,14 @@ export function Preview() {
   const twice = (event: React.MouseEvent) => {
     const { selected } = view.get();
     const one = selected.length === 1 ? selected[0]! : null;
-    if (tool !== 'select' || !one) return;
+    if (tool === 'point' || !one) return;
     const next = deeper(spot(event), screen.seen(), one);
     if (next) select([next]);
     else if (findLayer(film, one)?.type === 'text') { view.set({ tab: 'layer' }); setTimeout(() => document.querySelector<HTMLTextAreaElement>('.inspector textarea[data-name="text"]')?.select(), 0); }
   };
 
   return (
-    <main className="preview" aria-label="Preview">
+    <>
       <Tools scale={scale} />
       <div className="ground" ref={ground} data-zoomed={zoom !== null || undefined}>
         <div className="table">
@@ -78,7 +86,7 @@ export function Preview() {
           </div>
         </div>
       </div>
-    </main>
+    </>
   );
 }
 
@@ -90,7 +98,8 @@ function Tools({ scale }: { scale: number }) {
   const guide = (name: 'safe' | 'grid') => view.set({ guides: guides.includes(name) ? guides.filter((g) => g !== name) : [...guides, name] });
   return (
     <div className="head">
-      <Button icon="select" label="Select and move" hint="V" on={tool === 'select'} className="human" onClick={() => view.set({ tool: 'select' })} />
+      <Shows />
+      <Button icon="select" label="Select and move" hint="V" on={tool !== 'point'} className="human" onClick={() => view.set({ tool: 'select', about: {} })} />
       <Button icon="point" label="Point at something for the agent" hint="N" on={tool === 'point'} className="human" onClick={startPointing} />
       <i className="rule" />
       <Button icon="safe" label="Safe area" on={guides.includes('safe')} onClick={() => guide('safe')} />
@@ -101,7 +110,7 @@ function Tools({ scale }: { scale: number }) {
         {ZOOMS.map((z) => <Item key={z} on={zoom === z} onClick={() => view.set({ zoom: z })}>{z * 100}%</Item>)}
       </Menu>
       <i className="rule" />
-      <Button icon="compare" disabled={last === null} title="Hold to see the film without the latest step (B)" {...holding(() => last)}>Before</Button>
+      <Button icon="compare" disabled={last === null} title="Hold to see the film without the latest step (C)" {...holding(() => last)}>Before</Button>
     </div>
   );
 }
@@ -129,9 +138,15 @@ window.addEventListener('pointerup', letGo);
 export function startPointing() {
   if (view.get().tool === 'point') { view.set({ tool: 'select', about: {} }); return; }
   player.pause();
+  // In a file, what is meant is the file, or the part of it that is marked.
+  const { source, shows } = view.get();
+  if (shows === 'source' && source) { deck.pause(); showTalk(); view.set({ about: { files: [{ id: source.id, ...(source.from === null ? {} : { from: source.from }), ...(source.to === null ? {} : { to: source.to }) }] } }); write(); return; }
+  showTalk();
   view.set({ tool: 'point', about: { T: Math.round(player.shown), ...(view.get().selected.length ? { layers: view.get().selected } : {}) } });
-  document.getElementById('composer')?.focus();
+  write();
 }
+/** Puts the cursor into the field for requests, also where it comes into view only now. */
+function write() { document.getElementById('composer')?.focus(); setTimeout(() => document.getElementById('composer')?.focus(), 0); }
 
 /** What a drag on the frame means while pointing: a box, a line with Shift, or a layer when it is only a click. */
 function pointAt(event: Press<HTMLDivElement>, start: Point, spot: (e: PointerEvent) => Point, setDoing: (doing: Doing | null) => void) {
@@ -304,7 +319,7 @@ function Marks({ film, scale, doing, guides }: { film: Film; scale: number; doin
   const px = 1 / scale;
   const outline = (s: Seen) => s.corners.map((c) => c.join()).join(' ');
   const chosen = all.filter((s) => selected.includes(s.id));
-  const main = tool === 'select' && selected.length === 1 ? chosen.find((s) => s.copy === 0) : undefined;
+  const main = tool !== 'point' && selected.length === 1 ? chosen.find((s) => s.copy === 0) : undefined;
   // A group that is new stands for what is in it.
   const lit = all.filter((s) => fresh[s.id] && !selected.includes(s.id) && !s.loose && !s.path.some((id) => fresh[id]));
   const pointed = hover !== null && !selected.includes(hover) ? all.filter((s) => s.id === hover) : [];
@@ -319,7 +334,7 @@ function Marks({ film, scale, doing, guides }: { film: Film; scale: number; doin
         {guides.includes('safe') && <g className="guides"><rect x={-width * 0.465} y={-height * 0.465} width={width * 0.93} height={height * 0.93} /><rect x={-width * 0.45} y={-height * 0.45} width={width * 0.9} height={height * 0.9} strokeDasharray="4 3" /><path d={`M${-width / 2} 0h${width * 0.02}M${width / 2} 0h${-width * 0.02}M0 ${-height / 2}v${height * 0.03}M0 ${height / 2}v${-height * 0.03}`} /></g>}
         {pointed.map((s, i) => <polygon key={i} className="pointed" points={outline(s)} />)}
         {lit.map((s, i) => <polygon key={i} className="fresh" points={outline(s)} />)}
-        {tool === 'select' && chosen.map((s, i) => <polygon key={i} className="chosen" points={outline(s)} />)}
+        {tool !== 'point' && chosen.map((s, i) => <polygon key={i} className="chosen" points={outline(s)} />)}
         {tool === 'point' && all.filter((s) => about.layers?.includes(s.id)).map((s, i) => <polygon key={i} className="chosen dashed" points={outline(s)} />)}
         {doing?.guides.map((g) => <line key={`${g.axis}${g.at}`} className="met" {...(g.axis === 'x' ? { x1: g.at, x2: g.at, y1: -height, y2: height } : { y1: g.at, y2: g.at, x1: -width, x2: width })} />)}
         {main && top && away && !doing && (
@@ -330,14 +345,14 @@ function Marks({ film, scale, doing, guides }: { film: Film; scale: number; doin
             <path className="pivot" d={`M${main.x - 7 * px} ${main.y}h${14 * px}M${main.x} ${main.y - 7 * px}v${14 * px}`} />
           </g>
         )}
-        {region && <rect className={tool === 'select' ? 'lasso' : 'region'} x={region.left} y={region.top} width={region.right - region.left} height={region.bottom - region.top} />}
+        {region && <rect className={tool === 'point' ? 'region' : 'lasso'} x={region.left} y={region.top} width={region.right - region.left} height={region.bottom - region.top} />}
         {(doing?.path ?? about.path) && <path className="region line" d={doing?.path ?? about.path} />}
         {pins.map((e) => e.kind === 'say' && e.about?.region && <rect key={e.id} className="asked" x={e.about.region[0]} y={e.about.region[1]} width={e.about.region[2]} height={e.about.region[3]} />)}
         {pins.map((e) => e.kind === 'say' && e.about?.path && <path key={e.id} className="asked" d={e.about.path} />)}
       </svg>
       {lit.length <= MOST_TAGS && lit.map((s, i) => <span key={`${s.id}${i}`} className="name-tag" style={{ left: `max(0px, ${((s.box.left + width / 2) / width) * 100}%)`, top: `clamp(0px, ${((s.box.bottom + height / 2) / height) * 100}%, 100% - 18px)` }}>{s.id}</span>)}
       {doing?.text && <span className="reading" style={{ left: (doing.at[0] + width / 2) * scale + 14, top: (doing.at[1] + height / 2) * scale + 16 }}>{doing.text}</span>}
-      {pins.map((e, i) => { const spot = pinSpot(e as { about?: unknown }, all, width, height, i, px); return <button key={e.id} type="button" className="pin" data-state={e.kind === 'say' ? e.task : undefined} title={e.kind === 'say' ? e.text : ''} style={{ left: (spot[0] + width / 2) * scale, top: (spot[1] + height / 2) * scale }} onClick={() => view.set({ focus: e.id })}>{e.id}</button>; })}
+      {pins.map((e, i) => { const spot = pinSpot(e as { about?: unknown }, all, width, height, i, px); return <button key={e.id} type="button" className="pin" data-state={e.kind === 'say' ? e.task : undefined} title={e.kind === 'say' ? e.text : ''} style={{ left: (spot[0] + width / 2) * scale, top: (spot[1] + height / 2) * scale }} onClick={() => showTalk(e.id)}>{e.id}</button>; })}
       {tool === 'point' && !doing && <p className="advice"><Icon name="point" />Drag a box, hold Shift to draw a line, or click a layer</p>}
     </>
   );

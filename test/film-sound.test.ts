@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import './own-cache.ts';
 import { applyEdits } from '../src/film/edit.ts';
 import { newFilm } from '../src/film/format.ts';
 import { listen } from '../src/film/sound/listen.ts';
@@ -10,7 +11,8 @@ import { hold, loudness, master } from '../src/film/sound/loudness.ts';
 import { makeSound } from '../src/film/sound/make.ts';
 import { mix } from '../src/film/sound/mix.ts';
 import { RATE, type Samples } from '../src/film/sound/samples.ts';
-import { decode, wav } from '../src/film/host/sound-files.ts';
+import { wav } from '../src/film/host/sound-files.ts';
+import { Sounds } from '../src/film/host/sounds.ts';
 import { run } from '../src/programs.ts';
 
 const tone = (hz: number, seconds: number, loud: number): Samples => { const x = Float32Array.from({ length: seconds * RATE }, (_, i) => Math.sin((2 * Math.PI * hz * i) / RATE) * loud); return { left: x, right: x }; };
@@ -26,7 +28,7 @@ test('loudness agrees with ffmpeg, which follows the same standard', async () =>
   const { stderr } = await run('ffmpeg', ['-hide_banner', '-nostats', '-i', file, '-af', 'ebur128=peak=true', '-f', 'null', '-']);
   const theirs = Number(/I:\s+(-?[\d.]+) LUFS/.exec(stderr.slice(stderr.lastIndexOf('Summary')))![1]);
   assert.ok(Math.abs(loudness({ left: x, right: x }).lufs - theirs) < 0.15, `${loudness({ left: x, right: x }).lufs} against ${theirs}`);
-  const back = await decode(file);
+  const back = await new Sounds().piece(file, 0, Infinity);
   assert.equal(back.left.length, x.length);
   assert.ok(Math.abs(back.left[100_000]! - x[100_000]!) < 1e-6);
 });

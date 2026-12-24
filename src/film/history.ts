@@ -151,6 +151,7 @@ export function applyChanges(film: Film, changes: Change[]): { film: Film; clash
       layers.set(change.id, { layer: change.layer, own: change.layer });
       if (change.layer.type === 'group') inside.set(change.id, []);
     } else if (change.kind === 'remove') gone.add(change.id);
+    else if (change.kind === 'inside' && change.parent !== null && layers.has(change.parent) && !inside.has(change.parent)) inside.set(change.parent, []); // it becomes a group again
   }
   rearrange(flat, layers, gone, changes, clashes);
 
@@ -166,7 +167,7 @@ export function applyChanges(film: Film, changes: Change[]): { film: Film; clash
   const build = (parent: string | null, before: Layer[] | undefined): Layer[] => {
     const list = (inside.get(parent) ?? []).map((id) => {
       const { layer, own } = layers.get(id)!;
-      if (own.type !== 'group') return own;
+      if (own.type !== 'group') { if (!own.layers) return own; const { layers: _, ...rest } = own; return rest as Layer; }
       const kids = build(id, layer.layers);
       return own === layer && kids === layer.layers ? layer : { ...own, layers: kids };
     });
@@ -195,7 +196,14 @@ function ofFilm({ name, from, to }: Change & { kind: 'film' }): string[] {
   const key = name === 'markers' ? 'name' : 'id';
   const [a, b] = [from, to].map((list) => new Map(((list ?? []) as Array<Record<string, unknown>>).map((m) => [String(m[key]), m]))) as [Map<string, Record<string, unknown>>, Map<string, Record<string, unknown>>];
   const word = name === 'markers' ? 'marker' : 'file';
-  return [...[...b].filter(([id, m]) => !equal(a.get(id), m)).map(([id, m]) => (word === 'marker' ? `marker ${id} at ${String(m.at)}` : `${a.has(id) ? 'changed' : 'added'} the ${String(m.kind)} ${id}`)), ...[...a.keys()].filter((id) => !b.has(id)).map((id) => `removed the ${word} ${id}`)];
+  const told = (id: string, m: Record<string, unknown>): string => {
+    const old = a.get(id);
+    if (word === 'marker') return `marker ${id} at ${String(m.at)}`;
+    if (!old) return `added the ${String(m.kind)} ${id}`;
+    const words = { name: `the file ${id} is called ${value(m.name ?? id)}`, about: `about the file ${id}: ${value(m.about ?? '')}`, source: `the file ${id} comes from: ${value(m.source ?? '')}` };
+    return (['name', 'about', 'source'] as const).filter((name) => !equal(old[name], m[name])).map((name) => words[name]).join(', ') || `changed the ${String(m.kind)} ${id}`;
+  };
+  return [...[...b].filter(([id, m]) => !equal(a.get(id), m)).map(([id, m]) => told(id, m)), ...[...a.keys()].filter((id) => !b.has(id)).map((id) => `removed the ${word} ${id}`)];
 }
 
 /** What changed, in one line each. */
@@ -218,6 +226,10 @@ export function describe(changes: Change[], most = 12): string[] {
       lines.push(`${c.kind === 'add' ? 'added' : 'removed'} ${c.id}${inner ? ` with ${inner} ${inner === 1 ? 'layer' : 'layers'}` : c.kind === 'add' ? ` (${c.layer.type})` : ''}`);
     }
   }
+  // Many layers that move by the same time are told as one.
+  const along = new Map<number, string[]>();
+  for (const [id, list] of sets) { const [{ name, from, to }] = list as [Change & { kind: 'set' }]; if (list.length === 1 && name === 'at') { const by = Number((Number(to ?? 0) - Number(from ?? 0)).toFixed(3)); along.set(by, [...(along.get(by) ?? []), id]); } }
+  for (const [by, ids] of along) if (ids.length > 2) { for (const id of ids) sets.delete(id); lines.push(`${ids.slice(0, 3).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''} moved by ${by > 0 ? '+' : '−'}${Math.abs(by)} ms`); }
   for (const [id, list] of sets) lines.push(`${id}: ${list.slice(0, 5).map((c) => `${c.name} ${value(c.to)}`).join('; ')}${list.length > 5 ? `; and ${list.length - 5} more` : ''}`);
   return lines.length > most ? [...lines.slice(0, most), `and ${lines.length - most} more changes`] : lines;
 }

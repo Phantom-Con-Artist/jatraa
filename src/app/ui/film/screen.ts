@@ -1,13 +1,18 @@
-import type { Film } from '../../../film/format.ts';
+import { isTrack, walk, type Film } from '../../../film/format.ts';
 import { Projector } from '../../../film/draw/projector.ts';
 import { seenAt, type Seen } from '../../../film/draw/measure.ts';
 import type { Scene } from '../../../film/scene.ts';
-import { player } from './player.ts';
+import { onFootage, roughOf } from './footage.ts';
+import { player, type Player } from './player.ts';
 import { studio, view } from './store.ts';
 
-/** Draws the film in the window, with the same code that makes the files. */
-class Screen {
+/** How long the picture before stays while the first one of a clip is on its way, and how far ahead of a cut it is asked for. */
+const [HOLD, AHEAD] = [1000, 1500];
+
+/** Draws a film in the window, with the same code that makes the files, at the moment its player is at. */
+export class Screen {
   readonly canvas = document.createElement('canvas');
+  readonly #player: Player;
   /** Why nothing can be drawn at all. */
   broken: string | null = null;
   #projector: Projector | null = null;
@@ -19,9 +24,19 @@ class Screen {
   /** Drawn smaller while playing when the graphics card cannot keep up. */
   #quality = 1;
   #pace = { at: 0, late: 0, count: 0 };
+  /** Since when a picture is missing of which nothing is there yet, or 0. */
+  #hole = 0;
+  #wait = 0;
+  #rest = 0;
+  /** When clips and pictures begin, in film time. */
+  #cuts: number[] = [];
+  #turn = 0;
   #listeners = new Set<() => void>();
 
-  constructor() {
+  constructor(player: Player) {
+    this.#player = player;
+    player.subscribe(() => this.follow());
+    onFootage(() => { if (!player.playing && this.#projector?.lacks) this.redraw(); });
     this.canvas.addEventListener('webglcontextlost', (event) => event.preventDefault());
     this.canvas.addEventListener('webglcontextrestored', () => { this.#projector = null; const film = this.#film; this.#film = null; if (film) this.show(film); });
   }
@@ -34,19 +49,24 @@ class Screen {
     try {
       this.#projector = new Projector(this.canvas);
       this.#projector.assets.onArrive = () => this.redraw();
+      this.#projector.rough = (media, t) => roughOf(studio.get().url, media, t);
     } catch (error) { this.broken = (error as Error).message; }
     return this.#projector;
   }
   get scene(): Scene | null { return this.#projector?.scene ?? null; }
   get film(): Film | null { return this.#film; }
 
-  show(film: Film | null) {
+  /** `other` tells that it has nothing to do with what is seen now. */
+  show(film: Film | null, other = false) {
     if (film === this.#film) return;
     this.#film = film;
+    if (!film) return;
     const { projector } = this;
-    if (!projector || !film) return;
+    if (!projector) return;
+    if (other || projector.assets.base !== studio.get().url) this.#hole = -Infinity;
     projector.assets.base = studio.get().url;
-    projector.load(film);
+    const scene = projector.load(film);
+    this.#cuts = [...new Set([...scene.places.values()].flatMap((p) => (['video', 'image'].includes(p.layer.type) && !p.layer.hidden ? [Math.max(0, scene.filmTime(p, 0))] : [])))].sort((a, b) => a - b);
     this.redraw();
   }
   /** How many device pixels there are for the picture. */
@@ -54,7 +74,7 @@ class Screen {
   redraw() { this.#stale = true; this.#ask(); }
   #ask() { this.#asked ||= requestAnimationFrame(this.#draw); }
   /** The playhead moved. */
-  follow() { if (this.#stale || player.shown !== this.#last || (!player.playing && this.#pace.at)) this.#ask(); }
+  follow() { if (this.#film && (this.#stale || this.#player.shown !== this.#last || (!this.#player.playing && this.#pace.at))) this.#ask(); }
 
   #draw = () => {
     this.#asked = 0;
@@ -62,6 +82,7 @@ class Screen {
     const film = this.#film;
     const [width, height] = this.#room;
     if (!film || !projector?.scene || !width) return;
+    const player = this.#player;
     const { playing } = player;
     const T = player.shown;
     if (playing) this.#watch(film);
@@ -71,17 +92,37 @@ class Screen {
     const scale = Math.max(16 / Math.min(film.width, film.height), full * (playing ? this.#quality : 1));
     this.#stale = false;
     this.#last = T;
+    projector.clips = playing ? 'ahead' : 'single';
+    projector.patient = !playing;
     const picture = projector.render({ T, scale, most: playing ? 6 : 24 });
+    clearTimeout(this.#rest);
+    if (playing) this.#comingUp(projector, T); else this.#rest = window.setTimeout(() => { if (!player.playing && this.#last === player.shown) projector.prepare(player.shown); }, 250);
+    // While the first picture of a clip is on its way, what was seen before stays, but not for long.
+    if (projector.hole) {
+      this.#hole ||= performance.now();
+      const left = this.#hole + (playing ? HOLD / 4 : HOLD) - performance.now();
+      if (left > 0) { projector.gl.release(picture); clearTimeout(this.#wait); this.#wait = window.setTimeout(() => this.redraw(), left); return; }
+    } else this.#hole = 0;
     if (this.canvas.width !== picture.width || this.canvas.height !== picture.height) { this.canvas.width = picture.width; this.canvas.height = picture.height; }
     projector.present(picture);
     projector.gl.release(picture);
     for (const listener of this.#listeners) listener();
   };
 
+  /** Fetches the first pictures of clips that begin soon, so that nobody waits for them at a cut. */
+  #comingUp(projector: Projector, T: number) {
+    if (this.#turn++ % 8) return;
+    const player = this.#player;
+    const [from, to] = player.bounds;
+    const until = T + AHEAD * player.speed;
+    for (const cut of this.#cuts) if (cut > T && cut <= Math.min(until, to - 1)) projector.prepare(cut);
+    if (player.loop && until > to) projector.prepare(from);
+  }
+
   /** Notices when playing falls behind. */
   #watch(film: Film) {
     const now = performance.now();
-    const wanted = Math.max(1000 / film.fps / player.speed, 16);
+    const wanted = Math.max(1000 / film.fps / this.#player.speed, 16);
     const pace = this.#pace;
     if (pace.at) { pace.count++; if (now - pace.at > wanted * 1.7) pace.late++; }
     pace.at = now;
@@ -91,26 +132,20 @@ class Screen {
     pace.late = pace.count = 0;
   }
 
-  /** Where every layer is at a moment. */
-  seen(T = player.shown): Seen[] { return this.#projector?.scene ? seenAt(this.#projector, T) : []; }
-
-  /** A small picture of a moment. Complete is false while a file is still on its way. */
-  small(T: number, height: number): { picture: ImageData; complete: boolean } | null {
-    const film = this.#film;
-    if (!film || !this.#projector?.scene) return null;
-    const drawn = this.#projector.render({ T, scale: height / film.height, samples: 1 });
-    const complete = !this.#projector.pending;
-    const picture = new ImageData(new Uint8ClampedArray(this.#projector.read(drawn).buffer as ArrayBuffer), drawn.width, drawn.height);
-    this.#projector.gl.release(drawn);
-    return { picture, complete };
+  /** Where every layer is at a moment. A track is only a place for clips: it is nothing to point at, and clips on it are not inside of something. */
+  seen(T = this.#player.shown): Seen[] {
+    if (!this.#projector?.scene) return [];
+    const tracks = new Set([...walk(this.#film?.layers ?? [])].flatMap(({ layer }) => (isTrack(layer) ? [layer.id] : [])));
+    const all = seenAt(this.#projector, T);
+    return tracks.size ? all.filter((s) => !tracks.has(s.id)).map((s) => (s.path.some((id) => tracks.has(id)) ? { ...s, path: s.path.filter((id) => !tracks.has(id)) } : s)) : all;
   }
 
   /** What cannot be drawn, by layer and property. */
   get problems(): Map<string, string> { const p = this.#projector; return new Map([...(p?.scene?.problems ?? []), ...(p?.problems ?? []), ...(p?.assets.problems ?? [])]); }
 }
 
-export const screen = new Screen();
+/** The film in the middle of the window. */
+export const screen = new Screen(player);
 const show = () => screen.show(view.get().before?.film ?? studio.get().film);
 studio.subscribe(show);
 view.subscribe(show);
-player.subscribe(() => screen.follow());

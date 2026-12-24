@@ -39,9 +39,10 @@ function typePage(type: LayerType): string {
     text: 'Fonts: library "fonts". Letters, words and lines one after another: library "units". A line of text is only wrapped when width is set.',
     shape: 'A path is drawn around its own 0,0. Keys on path morph it: keep the number and order of the points. To draw a line on: {"move": "draw", "on": id}.',
     image: 'Give width or height to size it. {"add": {"type": "image", "svg": "<svg …>", "split": true, …}} brings an SVG in as a group whose parts are layers with the names they have in the SVG.',
-    group: 'at and length count within the parent. When a camera is inside, the group is filmed on its own and shown as a flat picture of its width and height, or of the whole frame.',
+    group: 'With track it holds clips that follow one another: library "tracks". Otherwise at and length count within the parent. When a camera is inside, the group is filmed on its own and shown as a flat picture of its width and height, or of the whole frame.',
     adjust: 'Put it on top. With a matte it changes only a part of the picture; opacity says how much.',
     camera: 'x, y and zoom frame the picture; z, rotationX and rotationY need layers at different z to show. One camera for the film, one for each group.',
+    video: 'To cut footage, put it on tracks with {"clip": …}: library "cutting". skip is where in the file it begins.',
     cels: 'Add drawings with {"draw": id, "at": time, "svg": "<svg …>"}. library "drawing" shows how.',
     sound: 'A made sound lands with its loudest moment on lands, so {"add": {"type": "sound", "make": "impact", "lands": "drop"}} sits exactly on the marker. role decides who gives way: music ducks under voice.',
     shader: 'Write vec4 paint(vec2 p, vec2 uv, float t). p is film pixels from the middle, uv 0 to 1 from the top left, t seconds. Return linear light and alpha; the colour is not multiplied by alpha. Entries of values arrive as uniforms of the same name: numbers as float, colours as vec3. Helpers: rand(p), noise(p) and fbm(p), 0 to 1, for vec2 or vec3; fbm(vec3, octaves); turn(angle) is a mat2; mixColor(a, b, share) mixes as the eye sees; edge(d) is 1 inside and 0 outside of a distance in pixels, with a smooth border; uScale is output pixels per film pixel.',
@@ -60,6 +61,35 @@ export const DECORATED: Record<string, string> = {
 const PAGES: Record<string, { about: string; text(): string }> = {
   layers: { about: 'the layer types', text: () => `Layer types\n${Object.entries(TYPE_NOTES).map(([type, about]) => `  ${type}  ${about}`).join('\n')}\n\nlibrary "text", "shape" and so on list what each can do; library "common" what all of them share.` },
   common: { about: 'what every layer that can be seen has', text: () => `Every layer that can be seen has:\n${table(COMMON)}\n\nand at and length (when it starts and how long it stays, in ms, within its parent), effects, units.\n${KEYS}` },
+  tracks: {
+    about: 'clips on tracks: every edit for cutting footage',
+    text: () => `Tracks: groups that hold clips, which lie on whole frames, follow one another and never overlap
+A track is {"type": "group", "track": "picture"} or "sound". V1, V2 … and A1, A2 … are made when they are named or needed. A clip is any layer; its at counts in the film, or in the group the tracks are in.
+Picture and sound of one file have the same link and are edited together, unless "alone": true. Times are times of the film, except from and to of a new clip, which count in the file.
+
+{"clip": …}  puts something on the tracks: a file by its media id, a new layer {"type": "text", …}, or a list of them
+    from, to or length  the part of the file      at  where, in the film; without it after what is there
+    how  append | insert (makes room) | overwrite (cuts away what is there) | top (on a track above)      on  "V2" or ["V2", "A3"]
+    sound  false or "only"      as  its name      in  a group with tracks of its own      other properties go to the clip
+    instead  a clip whose place, length and effects it takes; ripple when the new file is shorter
+{"trim": id, "from": 1200, "to": 4000}  new start or end      ripple  what comes later keeps close      alone
+{"roll": id, "by": 200}  moves the cut before it, or with "edge": "end" the one after it; also "to": time      alone
+{"slip": id, "by": 300}  shows a later part of the file in the same place      alone
+{"slide": id, "by": -400}  moves it between its neighbours, which get longer and shorter      alone
+{"split": id, "T": 5000}  cuts in two; a track or a list works too      as  name of the second part      alone
+{"remove": id}  leaves a gap; ripple closes it      alone
+{"cut": [from, to]}  takes a stretch of time out of all tracks      gap: true leaves it empty      on  only these tracks      in
+{"close": true}  closes gaps where nothing else is; "V1" those of one track, with "at" the one there
+{"shift": id, "by": 500}  moves clips, where there is room      on  another track      how: "overwrite"      ripple  moves all that comes later as well      alone
+{"order": id, "before": other}  or after: clips on one track change places
+{"copy": id}  another one right after it; or at a time with "at" and "how", on another track with "on"
+{"group": [ids], "as": "opening"}  makes one clip of several, with tracks inside; {"ungroup": "opening"} opens it
+{"land": id, "on": "drop"}  its cut, or what moves in it, arrives there
+{"file": id, "about": "12-16 s how it began"}  what is in a file, for everyone who works with it      name  what people call it      note  its origin and licence      remove: true  takes it out when nothing uses it
+
+Of a track: {"set": "A2", "steady": true} lets it stay as it is when time is put in or taken out elsewhere, as music does by itself; locked keeps everyone away from it; hidden switches it off.
+With a ripple, layers beside the tracks and markers follow too; beats stay with the music. The film ends with its clips, unless its length was set.`,
+  },
   copies: { about: 'one layer many times', text: () => `copies: {…} repeats a layer\n${table(COPIES)}\n\nunits with "by": "copy" move the copies one after another. In rules, i is the number of a copy and n the count.` },
   units: {
     about: 'letters, words, lines, copies and children that move one after another',

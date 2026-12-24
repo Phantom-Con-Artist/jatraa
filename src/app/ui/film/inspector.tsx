@@ -2,11 +2,12 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { formatColor, type Rgba } from '../../../film/color.ts';
 import type { Edit } from '../../../film/edit.ts';
 import type { Ease } from '../../../film/ease.ts';
-import { EFFECTS, isAnimated, specsOf, type Effect, type Film, type Key, type Layer, type Unit } from '../../../film/format.ts';
+import { EFFECTS, isAnimated, isTrack, skipOf, specsOf, type Effect, type Film, type Key, type Layer, type Unit } from '../../../film/format.ts';
 import { formatPath, type Path } from '../../../film/path.ts';
 import { lookUp } from '../../../film/track.ts';
 import { Button, Icon, Item, kindIcon, Menu, type IconName } from './bits.tsx';
 import { EaseField } from './curves.tsx';
+import { alone, clipsOf, deeds, rippling, type On } from './deeds.ts';
 import { Choice, Flag, FontField, NumberField, PaintField, scrub, TextField } from './fields.tsx';
 import { FilmPanel } from './film-panel.tsx';
 import { Looks, Moves } from './library.tsx';
@@ -56,12 +57,13 @@ function LayerPane() {
   if (!layer) return <p className="empty">Select a layer in the preview or in the timeline to see and change its values.</p>;
   const groups = groupsOf(layer);
   const time = groups.find((g) => g.id === 'time');
+  const clip = clipsOf(film).get(layer.id);
   return (
     <div className="layer-pane" key={layer.id}>
       <Name layer={layer} count={layers.length} />
       <KeyPane film={film} />
       {groups.filter((g) => g.id !== 'time').map((g) => <Group key={g.id} id={g.id} title={g.title} items={g.items} film={film} layers={layers} T={T} />)}
-      <Fold id="time" title="Time"><Timing layer={layer} film={film} />{time?.items.filter((i) => MAIN.has(i.name) || i.raw !== undefined || i.name === 'hold').map((i) => <Row key={i.address} item={i} film={film} layers={layers} T={T} />)}</Fold>
+      {!isTrack(layer) && <Fold id="time" title="Time">{clip ? <ClipTiming own={clip} /> : <Timing layer={layer} film={film} />}{time?.items.filter((i) => (MAIN.has(i.name) || i.raw !== undefined || i.name === 'hold') && !(clip && i.name === 'skip')).map((i) => <Row key={i.address} item={i} film={film} layers={layers} T={T} />)}</Fold>}
       {(layer.type === 'text' || layer.type === 'group' || layer.units) && <Parts layer={layer} />}
       {layer.type !== 'sound' && layer.type !== 'camera' && <Effects layer={layer} layers={layers} film={film} T={T} />}
       {'copies' in specsOf(layer.type) && <Copies layer={layer} layers={layers} film={film} T={T} />}
@@ -86,28 +88,20 @@ function Name({ layer, count }: { layer: Layer; count: number }) {
   );
 }
 
-/** What can be done with whole layers. The same list serves the panel and the keyboard. */
-export const layerDeeds = {
-  copy: (ids: string[]) => void edit(ids.map((id) => ({ copy: id })), `Copied ${ids.join(', ')}`).then((made) => { if (made) select(made); }),
-  remove: (ids: string[]) => { select([]); void edit(ids.map((id) => ({ remove: id })), `Took away ${ids.join(', ')}`); },
-  group: (ids: string[]) => void edit([{ group: ids }], `Grouped ${ids.join(', ')}`).then((made) => { if (made?.length) select([made.at(-1)!]); }),
-  ungroup: (id: string) => { const inside = findLayer(studio.get().film, id)?.layers?.map((l) => l.id) ?? []; void edit([{ ungroup: id }], `Took the group ${id} apart`).then((done) => { if (done) select(inside); }); },
-  split: (ids: string[]) => void edit(ids.map((id) => ({ split: id, T: player.shown })), `Split ${ids.join(', ')}`),
-  start: (ids: string[]) => void edit(ids.map((id) => ({ trim: id, from: player.shown })), `${ids.join(', ')} starts here`),
-  end: (ids: string[]) => void edit(ids.map((id) => ({ trim: id, to: player.shown })), `${ids.join(', ')} ends here`),
-};
 function LayerMenu({ layer, ids }: { layer: Layer; ids: string[] }) {
   return (
     <>
-      <Item icon="copy" note="Ctrl D" onClick={() => layerDeeds.copy(ids)}>Copy</Item>
-      <Item icon="folder" note="Ctrl G" onClick={() => layerDeeds.group(ids)}>Group</Item>
-      {layer.type === 'group' && <Item note="Ctrl Shift G" onClick={() => layerDeeds.ungroup(layer.id)}>Take the group apart</Item>}
+      <Item icon="copy" note="Ctrl D" onClick={() => deeds.copy(ids)}>Copy</Item>
+      <Item icon="folder" note="Ctrl G" onClick={() => deeds.group(ids)}>Group</Item>
+      {layer.type === 'group' && <Item note="Ctrl Shift G" onClick={() => deeds.ungroup(layer.id)}>Take the group apart</Item>}
+      {!isTrack(layer) && <>
+        <hr />
+        <Item icon="from" note="[" onClick={() => deeds.trim(ids, 'from')}>Start at the playhead</Item>
+        <Item icon="until" note="]" onClick={() => deeds.trim(ids, 'to')}>End at the playhead</Item>
+        <Item note="Ctrl K" onClick={() => deeds.split(ids)}>Split at the playhead</Item>
+      </>}
       <hr />
-      <Item icon="from" note="[" onClick={() => layerDeeds.start(ids)}>Start at the playhead</Item>
-      <Item icon="until" note="]" onClick={() => layerDeeds.end(ids)}>End at the playhead</Item>
-      <Item note="Ctrl K" onClick={() => layerDeeds.split(ids)}>Split at the playhead</Item>
-      <hr />
-      <Item icon="trash" note="Delete" onClick={() => layerDeeds.remove(ids)}>Take away</Item>
+      <Item icon="trash" note="Delete" onClick={() => deeds.remove(ids, true)}>Take away</Item>
     </>
   );
 }
@@ -211,6 +205,25 @@ function Timing({ layer, film }: { layer: Layer; film: Film }) {
   );
 }
 
+/** A clip follows the rules of its track: it takes its sound along, and nothing goes on past the end of its file. */
+function ClipTiming({ own: { clip, start, end } }: { own: On }) {
+  const { id } = clip;
+  const at = clip.at ?? 0;
+  const plays = (clip.type === 'video' || clip.type === 'sound') && !clip.make;
+  const ripple = rippling() ? { ripple: true } : {};
+  const shift = (T: number): Edit[] => [{ shift: id, by: T - at, how: 'overwrite', ...alone() }];
+  const long = (n: number): Edit[] => [{ trim: id, to: start + n, ...ripple, ...alone() }];
+  const slip = (from: number): Edit[] => [{ slip: id, by: from - skipOf(clip), ...alone() }];
+  const field = (label: string, about: string, value: number, make: (n: number) => Edit[], words: (n: number) => string) => <div className="property"><label data-pull title={about} onPointerDown={scrub(value, { ...MS, step: player.frame }, (n) => draft(make(n)), (n) => void edit(make(n), words(n)), () => draft(null))}>{label}</label><NumberField label={label[0]!.toUpperCase() + label.slice(1)} value={value} spec={{ ...MS, step: player.frame }} onTry={() => {}} onSet={(n, nudged) => void edit(make(n), words(n), nudged ? `${label} ${id}` : undefined)} /></div>;
+  return (
+    <>
+      {field('start', 'When it starts. What it lands on makes room', at, shift, (T) => `${id} starts at ${T} ms`)}
+      {field('length', 'How long it is there', end - start, long, (n) => `${id} lasts ${n} ms`)}
+      {plays && field('from', 'Where in its file it begins', skipOf(clip), slip, (n) => `${id} shows its file from ${n} ms on`)}
+    </>
+  );
+}
+
 /** The ease and time of the keys that are selected in the timeline. */
 function KeyPane({ film }: { film: Film }) {
   const keys = view.use((s) => s.keys);
@@ -298,6 +311,3 @@ function Copies({ layer, layers, film, T }: { layer: Layer; layers: Layer[]; fil
     </Fold>
   );
 }
-
-/** Adds files and hands back their ids. */
-export const addMedia = async (): Promise<string[]> => { const paths = await window.desktop.chooseMedia(); if (!paths.length) return []; return (await attempt('add', { paths }))?.map((m) => m.id) ?? []; };

@@ -1,12 +1,12 @@
 import { readdirSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run, type Program } from '../../programs.ts';
 import type { Desk, Guest } from '../desk.ts';
 import { EditError } from '../edit.ts';
 import type { Media } from '../format.ts';
 import { FILE, OWN } from '../project.ts';
-import { bringIn } from './media.ts';
+import { bringIn, isUsable } from './media.ts';
 
 /** Programs an agent may run itself, with what they are for. */
 export const TOOLBOX = {
@@ -71,14 +71,40 @@ export async function addMedia(desk: Desk, by: Guest | null, source: string, { i
   const inside = resolve(desk.folder, source);
   const path = exists(inside) ? inside : resolve(cwd, source);
   const { media, known } = await bringIn(desk.folder, desk.film, path, { id, name, note });
-  if (known) return { media, known };
-  // Copying takes time, and the film may have moved on.
+  return known ? { media, known } : { media: enter(desk, by, [media])[0]!, known };
+}
+/** Copying takes time, and the film may have moved on: names that were taken meanwhile get a number. */
+function enter(desk: Desk, by: Guest | null, found: Media[]): Media[] {
   const { film } = desk;
   const taken = new Set((film.media ?? []).map((m) => m.id));
-  let own = media.id;
-  for (let n = 2; taken.has(own); n++) own = `${media.id}-${n}`;
-  const added: Media = { ...media, id: own };
-  desk.change(by, `Added ${added.kind === 'font' ? `the font ${added.family}` : added.id}`, { ...film, media: [...(film.media ?? []), added] });
-  return { media: added, known };
+  const added = found.map((media): Media => { let id = media.id; for (let n = 2; taken.has(id); n++) id = `${media.id}-${n}`; taken.add(id); return { ...media, id }; });
+  desk.change(by, `Added ${added.length > 3 ? `${added.length} files` : added.map((m) => (m.kind === 'font' ? `the font ${m.family}` : m.id)).join(', ')}`, { ...film, media: [...(film.media ?? []), ...added] });
+  return added;
+}
+
+const MANY = 400;
+/** Adds several files as one step. A folder stands for all in it that a film can use. What cannot be read is left out, and told. */
+export async function addAll(desk: Desk, by: Guest | null, sources: string[], onNext: (done: number, of: number, name: string) => void = () => {}): Promise<{ media: Media[]; failed: string[] }> {
+  const [paths, failed, media, fresh] = [[] as string[], [] as string[], [] as Media[], [] as Media[]];
+  for (const source of sources) {
+    if (!statSync(source, { throwIfNoEntry: false })?.isDirectory()) { paths.push(source); continue; }
+    const inside = readdirSync(source, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && !f.name.startsWith('.') && isUsable(f.name)).map((f) => join(f.parentPath, f.name)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+    if (!inside.length) failed.push(`There is nothing in ${basename(source)} that a film can use`);
+    paths.push(...inside);
+  }
+  if (paths.length > MANY) throw new EditError(`These are ${paths.length} files. Add at most ${MANY} at a time`);
+  let { film } = desk;
+  for (const [i, path] of paths.entries()) {
+    onNext(i, paths.length, basename(path));
+    try {
+      const one = await bringIn(desk.folder, film, path);
+      ({ film } = one);
+      if (!media.some((m) => m.id === one.media.id)) media.push(one.media);
+      if (!one.known) fresh.push(one.media);
+    } catch (error) { failed.push((error as Error).message.split('\n')[0]!); }
+  }
+  if (!fresh.length) return { media, failed };
+  const names = new Map(enter(desk, by, fresh).map((m, i) => [fresh[i]!.id, m]));
+  return { media: media.map((m) => names.get(m.id) ?? m), failed };
 }
 const exists = (path: string) => { try { return statSync(path).isFile(); } catch { return false; } };

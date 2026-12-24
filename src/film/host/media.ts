@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { constants, createReadStream } from 'node:fs';
+import { copyFile, link, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { run } from '../../programs.ts';
 import { svgSize } from '../draw/assets.ts';
 import { EditError } from '../edit.ts';
-import type { Film, Media } from '../format.ts';
+import { exactRate, type Film, type Media } from '../format.ts';
 import { readCube, writeCube } from '../cube.ts';
 import { convertLut, developPicture, OTHER_LUTS } from './colour.ts';
 import { fontInfo } from './font-info.ts';
@@ -15,14 +15,29 @@ const PICTURES = ['.png', '.jpg', '.jpeg', '.webp', '.avif', '.bmp'];
 const OTHER_PICTURES = ['.tif', '.tiff', '.psd', '.heic', '.heif', '.exr', '.hdr', '.tga', '.dds', '.jxl', '.jp2', '.ico', '.dng', '.cr2', '.nef', '.arw', '.xcf', '.pcx', '.ppm', '.pgm'];
 const LINEAR = ['.exr', '.hdr'];
 const FONTS = ['.ttf', '.otf', '.ttc', '.woff', '.woff2'];
+const MOVING = ['.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.mts', '.m2ts', '.ts', '.mpg', '.mpeg', '.mxf', '.wmv', '.flv', '.ogv', '.3gp', '.gif', '.apng', '.y4m'];
+const HEARD = ['.wav', '.mp3', '.flac', '.ogg', '.oga', '.opus', '.m4a', '.aac', '.aif', '.aiff', '.wma', '.caf'];
+/** Whether a film can use a file of this name. */
+export const isUsable = (name: string): boolean => { const kind = extname(name).toLowerCase(); return [...PICTURES, '.svg', ...OTHER_PICTURES, ...FONTS, ...MOVING, ...HEARD, '.cube', ...OTHER_LUTS].includes(kind); };
 
-interface Stream { codec_type: string; codec_name: string; width?: number; height?: number; pix_fmt?: string; avg_frame_rate?: string; r_frame_rate?: string; duration?: string; nb_frames?: string; sample_aspect_ratio?: string; color_space?: string; color_transfer?: string; color_range?: string; disposition?: { attached_pic?: number }; side_data_list?: Array<{ rotation?: number }>; channels?: number; sample_rate?: string }
+export interface Stream { codec_type: string; codec_name: string; width?: number; height?: number; pix_fmt?: string; avg_frame_rate?: string; r_frame_rate?: string; duration?: string; nb_frames?: string; sample_aspect_ratio?: string; color_space?: string; color_transfer?: string; color_range?: string; disposition?: { attached_pic?: number }; side_data_list?: Array<{ rotation?: number }>; channels?: number; sample_rate?: string }
 export interface Probe { streams: Stream[]; format: { duration?: string; format_name?: string; size?: string; bit_rate?: string } }
 export const probe = async (path: string): Promise<Probe> => JSON.parse((await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', path], { seconds: 60 })).stdout.toString()) as Probe;
 
 const rate = (text: string | undefined) => { const [a, b = 1] = (text ?? '').split('/').map(Number); return a && b ? a / b : 0; };
-/** The usual frame rates, written exactly. */
-const steady = (fps: number) => [24000 / 1001, 24, 25, 30000 / 1001, 30, 48, 50, 60000 / 1001, 60, 120].find((usual) => Math.abs(usual - fps) < 0.02) ?? Number(fps.toFixed(3));
+/** Whether the frames of a clip all last equally long. Phones, screen recorders and browsers drop some, or wait for something to change. */
+export const evenly = ({ avg_frame_rate, r_frame_rate }: Stream): boolean => { const [mean, least] = [rate(avg_frame_rate), rate(r_frame_rate)]; return mean > 0 && mean <= 300 && Math.abs(mean - least) < 0.02 * Math.max(1, mean / 30); };
+/** The rate at which most frames of an uneven clip come. */
+async function usualRate(path: string, mean: number): Promise<number> {
+  const { stdout } = await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', '%+30', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', path], { seconds: 120 });
+  const times = stdout.toString().split('\n').map(parseFloat).filter(Number.isFinite).sort((a, b) => a - b);
+  const gaps = times.slice(1).map((t, i) => t - times[i]!).filter((g) => g > 0.0005).sort((a, b) => a - b);
+  const middle = gaps[gaps.length >> 1];
+  if (!middle) return mean > 0 && mean <= 300 ? mean : 30;
+  // Times are often rounded to thousandths, so the mean of the usual gaps says more than any one of them.
+  const usual = gaps.filter((g) => Math.abs(g - middle) < middle * 0.35);
+  return Math.min(1000, usual.length / usual.reduce((n, g) => n + g, 0));
+}
 
 /** Finds out what a file is and how large or long. */
 export async function examine(path: string): Promise<Omit<Media, 'id' | 'file'>> {
@@ -46,7 +61,7 @@ export async function examine(path: string): Promise<Omit<Media, 'id' | 'file'>>
     if (kind.startsWith('.jp')) { const { stdout } = await run('magick', ['identify', '-format', '%[orientation]', `${path}[0]`], { seconds: 30 }).catch(() => ({ stdout: Buffer.from('') })); if (/^(Left|Right)/.test(stdout.toString())) [width, height] = [height, width]; }
     return { kind: 'image', width, height, ...(alpha ? { alpha } : {}) };
   }
-  return { kind: 'video', width, height, length: Math.round(seconds * 1000), fps: steady(rate(video.avg_frame_rate) || rate(video.r_frame_rate) || 30), ...(audio ? { sound: true } : {}), ...(alpha ? { alpha } : {}) };
+  return { kind: 'video', width, height, length: Math.round(seconds * 1000), fps: exactRate(evenly(video) ? rate(video.avg_frame_rate) : await usualRate(path, rate(video.avg_frame_rate))), ...(audio ? { sound: true } : {}), ...(alpha ? { alpha } : {}) };
 }
 
 const slug = (name: string) => name.normalize('NFKD').replace(/[^\w-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 60) || 'file';
@@ -72,9 +87,9 @@ export async function bringIn(folder: string, film: Film, source: string, { id, 
     await writeFile(join(folder, file), writeCube(cube, basename(path, extname(path))));
   } else if (!file) {
     // The same file twice is kept once.
-    for (const m of film.media ?? []) { const own = await stat(join(folder, m.file)).catch(() => null); if (own?.size === info.size && (id === undefined || id === m.id) && (await fingerprint(join(folder, m.file))) === (await fingerprint(path))) return { film, media: m, known: true }; }
+    for (const m of film.media ?? []) { const own = await stat(join(folder, m.file)).catch(() => null); if (own?.size === info.size && (id === undefined || id === m.id) && ((own.ino === info.ino && own.dev === info.dev) || (await fingerprint(join(folder, m.file))) === (await fingerprint(path)))) return { film, media: m, known: true }; }
     file = `media/${await free(folder, slug(basename(path, extname(path))), kind)}`;
-    await copyFile(path, join(folder, file));
+    await take(path, join(folder, file), info.size);
   } else { const same = film.media?.find((m) => m.file === file); if (same && id === undefined) return { film, media: same, known: true }; }
   const found = await examine(join(folder, file));
   const taken = new Set((film.media ?? []).map((m) => m.id));
@@ -83,6 +98,12 @@ export async function bringIn(folder: string, film: Film, source: string, { id, 
   for (let n = 2; id === undefined && taken.has(own); n++) own = `${base}-${n}`;
   const media: Media = { id: own, ...found, file, ...(name ? { name } : {}), ...(note ? { source: note } : {}) };
   return { film: { ...film, media: [...(film.media ?? []), media] }, media, known: false };
+}
+
+/** Brings a file into the film's folder. A large one on the same disk is linked: that takes neither time nor room, and it stays when the other one is deleted. */
+async function take(from: string, to: string, size: number) {
+  if (size > 32e6) try { await link(await realpath(from), to); return; } catch { /* another disk, or one without links */ }
+  await copyFile(from, to, constants.COPYFILE_FICLONE);
 }
 
 async function free(folder: string, base: string, ending: string): Promise<string> {
