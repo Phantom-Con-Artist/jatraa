@@ -13,8 +13,8 @@ import { deck } from './source.ts';
 import { MaskMarks, pullMask } from './masks.tsx';
 import { Scopes } from './scopes.tsx';
 import { ask, attempt, draft, edit, findLayer, measure, select, showTalk, studio, toggle, useFilm, view } from './store.ts';
-import { ADVICE, take } from './taking.ts';
-import { outermost } from './deeds.ts';
+import { ADVICE, splitEffect, take } from './taking.ts';
+import { outermost, pageAround } from './deeds.ts';
 import { rawIn, setEdit } from './values.ts';
 
 const REACH = 7;
@@ -318,6 +318,24 @@ const columns = (size: number, share = 1): number[] => { const n = Math.max(2, M
 /** More names than this would only hide the film. */
 const MOST_TAGS = 8;
 
+/** What lies in a page, so that somebody can click the thing they mean instead of writing down what finds it. */
+function PageParts({ film, what, T }: { film: Film; what: string; T: number }) {
+  const [id, name] = splitEffect(what);
+  const page = pageAround(film, id)?.id;
+  const [parts, setParts] = useState<Awaited<ReturnType<typeof screen.parts>>>([]);
+  useEffect(() => { let on = true; if (page) void screen.parts(page, T).then((list) => { if (on) setParts(list); }); return () => { on = false; }; }, [page, T, film]);
+  const size = ({ box: b }: { box: Box }) => (b.right - b.left) * (b.bottom - b.top);
+  const choose = (part: (typeof parts)[number]) => {
+    view.set({ taking: null });
+    const found = name === 'select' ? part.select : part.known ?? part.select;
+    void edit([{ set: id, [name]: found }], `${id}: ${part.name || found}`);
+  };
+  // Small things lie on top of large ones.
+  return <g className="page-parts">{parts.filter((p) => !p.away && !p.covered && p.known !== id).sort((a, b) => size(b) - size(a)).map((p, i) => (
+    <rect key={`${p.select}${i}`} x={p.box.left} y={p.box.top} width={p.box.right - p.box.left} height={p.box.bottom - p.box.top} data-part={p.select} onPointerDown={(e) => { e.stopPropagation(); choose(p); }}><title>{`${p.kind}${p.name ? ` “${p.name}”` : ''}`}</title></rect>
+  ))}</g>;
+}
+
 /** Everything drawn over the film: what is selected, what an agent has just changed, guides, and what requests point at. */
 function Marks({ film, scale, doing, guides }: { film: Film; scale: number; doing: Doing | null; guides: string[] }) {
   const { part, taking } = { part: view.use((s) => s.part), taking: view.use((s) => s.taking) };
@@ -362,13 +380,14 @@ function Marks({ film, scale, doing, guides }: { film: Film; scale: number; doin
         {part && <MaskMarks film={film} all={all} px={px} T={T} still={!!doing} />}
         {region && <rect className={tool === 'point' ? 'region' : 'lasso'} x={region.left} y={region.top} width={region.right - region.left} height={region.bottom - region.top} />}
         {(doing?.path ?? about.path) && <path className={taking ? 'taken' : 'region line'} d={doing?.path ?? about.path} />}
+        {taking?.what === 'part' && <PageParts film={film} what={taking.effect} T={T} />}
         {pins.map((e) => e.kind === 'say' && e.about?.region && <rect key={e.id} className="asked" x={e.about.region[0]} y={e.about.region[1]} width={e.about.region[2]} height={e.about.region[3]} />)}
         {pins.map((e) => e.kind === 'say' && e.about?.path && <path key={e.id} className="asked" d={e.about.path} />)}
       </svg>
       {lit.length <= MOST_TAGS && lit.map((s, i) => <span key={`${s.id}${i}`} className="name-tag" style={{ left: `max(0px, ${((s.box.left + width / 2) / width) * 100}%)`, top: `clamp(0px, ${((s.box.bottom + height / 2) / height) * 100}%, 100% - 18px)` }}>{s.id}</span>)}
       {doing?.text && <span className="reading" style={{ left: (doing.at[0] + width / 2) * scale + 14, top: (doing.at[1] + height / 2) * scale + 16 }}>{doing.text}</span>}
       {pins.map((e, i) => { const spot = pinSpot(e as { about?: unknown }, all, width, height, i, px); return <button key={e.id} type="button" className="pin" data-state={e.kind === 'say' ? e.task : undefined} title={e.kind === 'say' ? e.text : ''} style={{ left: (spot[0] + width / 2) * scale, top: (spot[1] + height / 2) * scale }} onClick={() => showTalk(e.id)}>{e.id}</button>; })}
-      {taking && !doing && <p className="advice"><Icon name={taking.what === 'outline' ? 'draw' : 'pipette'} />{ADVICE[taking.what]}</p>}
+      {taking && !doing && <p className="advice"><Icon name={taking.what === 'outline' ? 'draw' : taking.what === 'part' ? 'point' : 'pipette'} />{ADVICE[taking.what]}</p>}
       {tool === 'point' && !doing && <p className="advice"><Icon name="point" />Drag a box, hold Shift to draw a line, or click a layer</p>}
     </>
   );

@@ -1,8 +1,9 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Edit } from '../../../film/edit.ts';
 import type { Ease } from '../../../film/ease.ts';
-import { EFFECTS, effectNote, effectsFor, isAnimated, isHeard, isTrack, skipOf, specsOf, type Effect, type Film, type Key, type Layer, type Unit } from '../../../film/format.ts';
+import { EFFECTS, effectNote, effectsFor, isAnimated, isHeard, isTrack, isWebsite, skipOf, specsOf, type Effect, type Film, type Key, type Layer, type Unit } from '../../../film/format.ts';
 import { isBent } from '../../../film/pace.ts';
+import { tellRemarks } from '../../../film/tell.ts';
 import { Button, Icon, Item, kindIcon, Menu, type IconName } from './bits.tsx';
 import { EaseField } from './curves.tsx';
 import { alone, clipsOf, deeds, jointNow, paceEdits, plays, rippling, type On } from './deeds.ts';
@@ -17,6 +18,7 @@ import { PartOf } from './masks.tsx';
 import { player, useRest } from './player.ts';
 import { screen } from './screen.ts';
 import { Compressor, Equalizer, Treatments } from './sounding.tsx';
+import { startTaking } from './taking.ts';
 import { attempt, draft, edit, findLayer, select, studio, useFilm, view } from './store.ts';
 import { changeKeys, copyItems, effectItems, effectName, groupsOf, keysOf, rawIn, wordsFor, type Property } from './values.ts';
 
@@ -50,7 +52,7 @@ export function Fold({ id, title, extra, children, start = true }: { id: string;
 }
 
 /** What is always shown. The rest appears once it is used, or with "More". */
-const MAIN = new Set(['text', 'font', 'weight', 'size', 'tracking', 'leading', 'align', 'shape', 'width', 'height', 'radius', 'src', 'path', 'zoom', 'fov', 'shake', 'make', 'gain', 'pan', 'role', 'fadeIn', 'fadeOut', 'x', 'y', 'z', 'scale', 'rotation', 'opacity', 'fill', 'stroke', 'strokeWidth', 'blur', 'blend', 'trimStart', 'trimEnd', 'motionBlur', 'exposure', 'temperature', 'tint', 'contrast', 'saturation', 'black', 'white', 'count', 'arrange', 'component', 'code', 'html', 'cels', 'boil']);
+const MAIN = new Set(['do', 'on', 'to', 'key', 'select', 'look', 'html', 'text', 'font', 'weight', 'size', 'tracking', 'leading', 'align', 'shape', 'width', 'height', 'radius', 'src', 'path', 'zoom', 'fov', 'shake', 'make', 'gain', 'pan', 'role', 'fadeIn', 'fadeOut', 'x', 'y', 'z', 'scale', 'rotation', 'opacity', 'fill', 'stroke', 'strokeWidth', 'blur', 'blend', 'trimStart', 'trimEnd', 'motionBlur', 'exposure', 'temperature', 'tint', 'contrast', 'saturation', 'black', 'white', 'count', 'arrange', 'component', 'code', 'html', 'cels', 'boil']);
 
 function LayerPane() {
   const film = useFilm();
@@ -69,16 +71,28 @@ function LayerPane() {
   return (
     <div className="layer-pane" key={layer.id}>
       <Name layer={layer} count={layers.length} />
+      <Faults layer={layer} />
       <KeyPane film={film} />
       {groups.filter((g) => g.id !== 'time').map((g) => <Group key={g.id} id={g.id} title={g.title} items={g.items} film={film} layers={layers} T={T} />)}
       {!isTrack(layer) && <Fold id="time" title="Time">{clip ? <ClipTiming own={clip} /> : <Timing layer={layer} film={film} />}{time?.items.filter((i) => timely(i, layer, !!clip)).map((i) => <Row key={i.address} item={i} film={film} layers={layers} T={T} {...(i.name === 'speed' && !isAnimated(i.raw) ? { how: (by) => paceEdits(layers.map((l) => l.id), { by }) } : {})} />)}</Fold>}
       {!heard && (layer.type === 'text' || layer.type === 'group' || layer.units) && <Parts layer={layer} />}
       {heard && <Treatments {...{ layer, layers, film }} />}
-      {layer.type !== 'camera' && <Effects layer={layer} layers={layers} film={film} T={T} />}
+      {layer.type !== 'camera' && layer.type !== 'act' && <Effects layer={layer} layers={layers} film={film} T={T} />}
       {!heard && 'copies' in specsOf(layer.type) && <Copies layer={layer} layers={layers} film={film} T={T} />}
       <Fold id="note" title="Note"><TextField label="Note" lines value={typeof layer.note === 'string' ? layer.note : ''} onTry={() => {}} onSet={(note) => void edit([{ set: layer.id, note: note || null }], `Note on ${layer.id}`)} /></Fold>
     </div>
   );
+}
+
+/** Why a layer cannot be shown, and what did not work in a page. */
+function Faults({ layer }: { layer: Layer }) {
+  const [, again] = useState(0);
+  useEffect(() => screen.onDraw(() => { if (!player.playing) again((n) => n + 1); }), []);
+  const broken = [...screen.problems].flatMap(([key, why]) => (key === layer.id || key.startsWith(`${layer.id}.`) ? [why] : []));
+  const remarks = layer.type === 'act' ? [...screen.remarks.values()].flat().filter((r) => r.where === layer.id).map((r) => r.text) : tellRemarks(screen.remarks.get(layer.id) ?? [], isWebsite(layer));
+  const all = [...broken, ...remarks];
+  if (!all.length) return null;
+  return <div className="problem">{all.slice(0, 4).map((line) => <p key={line}>{line.slice(0, 400)}</p>)}{all.length > 4 && <p>and {all.length - 4} more</p>}</div>;
 }
 
 /** What belongs to the time of a layer: how fast it plays wherever that means something, and the rest once it is used. */
@@ -140,6 +154,8 @@ export function Row({ item, film, layers, T, how, beside }: { item: Property; fi
   const own = handle(item, { film, layers, T }, how);
   const { layer, now, state, t, mixed, words, rule, onTry, onSet, onRule } = own;
   const { spec, name, label } = item;
+  const inPage = (layer.type === 'element' && name === 'select') || (layer.type === 'act' && (name === 'on' || name === 'to'));
+  const pointing = view.use((s) => s.taking?.what === 'part' && s.taking.effect === item.address);
 
   let field: ReactNode;
   switch (spec.kind) {
@@ -153,7 +169,7 @@ export function Row({ item, film, layers, T, how, beside }: { item: Property; fi
     default:
       if (name === 'font') field = <FontField film={film} value={String(now)} onTry={(family) => { if (family === null) draft(null); else onTry(family); }} onSet={onSet} />;
       else if (name === 'matte') field = <Choice label={label} value={String(now)} options={[['', 'none'], ...film.layers.filter((l) => l.id !== layer.id && l.type !== 'sound' && l.type !== 'camera').map((l) => l.id)]} onSet={(id) => onSet(id)} />;
-      else field = <TextField label={label} name={name} lines={name === 'text' || spec.kind !== 'text'} value={String(now ?? '')} mixed={mixed} onTry={onTry} onSet={onSet} />;
+      else field = <TextField label={label} name={name} lines={name === 'text' || spec.kind !== 'text'} value={String(now ?? '')} mixed={mixed} onTry={onTry} onSet={(v) => { if (pointing) view.set({ taking: null }); onSet(v); }} />;
   }
   const stacked = name === 'text' || spec.kind === 'code' || spec.kind === 'path';
   const pull = spec.kind === 'number' && !rule ? scrub(Number(now), spec, onTry, (v) => onSet(v), () => draft(null)) : undefined;
@@ -162,7 +178,7 @@ export function Row({ item, film, layers, T, how, beside }: { item: Property; fi
     <div className="property" data-name={name} data-stacked={stacked || undefined} data-state={state}>
       <label title={spec.about || label} data-pull={pull ? true : undefined} onPointerDown={pull} onDoubleClick={own.reset}>{label}</label>
       {field}
-      {beside}
+      {beside ?? (inPage && <Button icon="point" label="Click on it in the page" className="human" on={pointing} onClick={() => startTaking({ effect: item.address, what: 'part' })} />)}
       {!spec.still && (
         <span className="keying">
           {(before || after) && <button type="button" className="jump" aria-label="Key before" disabled={!before} onClick={() => { player.pause(); player.seek(T + before!.t - t); }}><Icon name="right" /></button>}

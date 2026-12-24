@@ -2,7 +2,7 @@ import { checkClips } from '../check-clips.ts';
 import { contrast, formatColor, luminance, parseColor, toLinear } from '../color.ts';
 import { FONTS } from '../fonts.ts';
 import { easesOf, happenings } from '../events.ts';
-import { isAnimated, isTrack, walk, type Film, type Layer } from '../format.ts';
+import { isAnimated, isTrack, isWebsite, walk, type Film, type Layer } from '../format.ts';
 import { filmTime, innerOf, type Inner } from '../pace.ts';
 import type { Paint } from '../track.ts';
 import { lookUp } from '../track.ts';
@@ -129,6 +129,7 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
   const step = Math.max(frame, (end - from) / 600);
   const paths = new Map<string, Array<{ T: number; seen: Seen }>>();
   const together: Array<{ T: number; list: Seen[] }> = [];
+  await projector.scout(Array.from({ length: Math.ceil((end - 0.5 - from) / step) }, (_, i) => from + i * step));
   for (let T = from; T < end - 0.5; T += step) {
     const list = seenAt(projector, T);
     together.push({ T, list });
@@ -211,14 +212,25 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
   }
 
   // 3. The film as written.
+  // Parts of a page that no selector has ever found.
+  const lost = new Map([...scene.places.values()].filter(({ layer }) => layer.type === 'element' && !layer.hidden && ![...paths.values()].some((p) => p[0]!.seen.id === layer.id) && !projector.live.problems.size).map(({ layer }) => [layer.id, String(layer.select ?? '')] as const));
   const visible = new Set([...paths.values()].filter((p) => p.some(({ seen }) => seen.opacity > 0.02 && seen.ink.right > -W / 2 && seen.ink.left < W / 2 && seen.ink.bottom > -H / 2 && seen.ink.top < H / 2)).map((p) => p[0]!.seen.id));
   const mattes = new Set([...walk(film.layers)].map(({ layer }) => layer.matte).filter(Boolean));
   if (from === 0 && to === undefined) for (const { layer, parent } of walk(film.layers)) {
-    if (['sound', 'camera', 'adjust'].includes(layer.type) || layer.hidden || mattes.has(layer.id) || visible.has(layer.id) || (isTrack(layer) && !layer.layers.length) || (layer.type === 'group' && layer.layers?.some((l) => visible.has(l.id)))) continue;
+    if (['sound', 'camera', 'adjust', 'act', 'pointer'].includes(layer.type) || layer.hidden || lost.has(layer.id) || mattes.has(layer.id) || visible.has(layer.id) || (isTrack(layer) && !layer.layers.length) || (layer.type === 'group' && layer.layers?.some((l) => visible.has(l.id)))) continue;
     if (parent && !visible.has(parent.id) && parent.type === 'group') continue;
     findings.push({ level: 'warning', rule: 'never seen', layers: [layer.id], say: `${layer.id} is never visible`, fix: layer.type === 'group' && !layer.layers?.length ? 'It is an empty group' : 'Is it outside the frame, behind the end of the film, or transparent all the time?' });
   }
-  for (const [key, why] of [...scene.problems, ...projector.problems]) findings.push({ level: 'error', rule: 'broken', layers: [key.split('.')[0]!], say: `${key}: ${why}` });
+  for (const [id, select] of lost) findings.push({ level: 'error', rule: 'never found', layers: [id], say: `${id} finds nothing in its page with ${select}`, fix: 'measure "page" lists what is in it, with what finds each' });
+  const broken = projector.live.problems;
+  for (const [id, list] of projector.live.remarks) {
+    if (broken.has(id)) continue;
+    const website = isWebsite(scene.places.get(id)?.layer);
+    const [own, noise] = [list.filter((r) => !website || r.kind === 'act' || r.kind === 'note'), list.filter((r) => website && r.kind !== 'act' && r.kind !== 'note')];
+    for (const { kind, text, where } of own) findings.push({ level: kind === 'act' || kind === 'error' ? 'error' : kind === 'missing' ? 'warning' : 'note', rule: kind === 'act' ? 'did not work' : kind === 'note' || kind === 'blocked' ? 'in the page' : `page ${kind}`, layers: [where && scene.places.has(where) ? where : id], say: `${id}${where ? `, ${where}` : ''}: ${text}` });
+    if (noise.length) findings.push({ level: 'note', rule: 'in the page', layers: [id], say: `${id} has ${noise.length} small faults of its own, the first: ${noise[0]!.text.slice(0, 160)}`, fix: 'Look whether anything is missing in the picture; if not, nothing has to be done' });
+  }
+  for (const [key, why] of [...scene.problems, ...projector.problems, ...broken]) findings.push({ level: 'error', rule: 'broken', layers: [key.split('.')[0]!], say: `${key}: ${why}` });
   for (const [key, why] of projector.assets.problems) findings.push({ level: 'error', rule: 'file', say: `${key.replace(/^(\w+):.*?([^:/]{1,60}).*$/s, '$1 $2')}: ${why}` });
   for (const family of new Set([...walk(film.layers)].filter(({ layer }) => layer.type === 'text').map(({ layer }) => (layer.font as string) ?? 'Archivo'))) {
     const known = FONTS.some((f) => f.family === family) || film.media?.some((m) => m.kind === 'font' && m.family === family);

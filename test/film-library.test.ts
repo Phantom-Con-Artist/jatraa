@@ -14,7 +14,7 @@ import { equal } from '../src/film/history.ts';
 import { assignRoles } from '../src/film/palette.ts';
 import { loadFilm, readFilm } from '../src/film/project.ts';
 
-const OWN = ['start', 'procedure', 'cutting', 'storyboard', 'brand-kit', 'drawing', 'rigs', 'person', 'checking'];
+const OWN = ['start', 'procedure', 'cutting', 'storyboard', 'brand-kit', 'drawing', 'rigs', 'person', 'checking', 'web-pages'];
 /** The files that the guides speak of. */
 const media: Film['media'] = [
   { id: 'interview', kind: 'video', file: 'media/a.mp4', width: 1920, height: 1080, length: 60_000, fps: 30, sound: true }, { id: 'street', kind: 'video', file: 'media/b.mp4', width: 3840, height: 2160, length: 12_345, fps: 25, sound: true },

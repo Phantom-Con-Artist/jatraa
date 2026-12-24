@@ -17,6 +17,8 @@ All fonts come through [Fontsource](https://fontsource.org) under the SIL Open F
 | puppeteer-core, @puppeteer/browsers | Apache-2.0 |
 | Electron | MIT, with Chromium and Node.js under their own licences |
 
+React and esbuild also turn components in web layers into pages. Packages that a page of yours uses, such as GSAP, Lottie, Three.js or Remotion, do not come with Jatraa. They are fetched for your film and keep their own licences; Remotion asks larger companies for a paid one.
+
 ## Programs
 Jatraa starts these as separate programs. It does not contain their code.
 | Program | Licence |

@@ -43,8 +43,10 @@ function whatItIs(layer: Layer, media: Map<string, Media>): string {
     case 'image': case 'video': return `${layer.type} ${layer.src ? String(layer.src) : 'drawn as SVG'}${from}${size()}`;
     case 'cels': return `${(layer.cels as unknown[] | undefined)?.length ?? 0} drawings${size()}`;
     case 'sound': return `sound ${layer.src ? String(layer.src) : String(layer.make ?? '')}${from}${layer.role ? `, ${String(layer.role)}` : ''}${still(layer.gain) ? `, ${still(layer.gain)} dB` : ''}`;
-    case 'web': return `web ${layer.component ? String(layer.component) : 'page'}${from}${size()}`;
+    case 'web': return `web ${layer.src ? cut(String(layer.src), 60) : layer.code ? 'component' : 'page'}${from}${size()}`;
     case 'group': return `${layer.layers?.some(isTrack) ? `clips in one, with ${layer.layers.length} ${layer.layers.length === 1 ? 'track' : 'tracks'}` : `group of ${layer.layers?.length ?? 0}`}${from}${size()}`;
+    case 'element': return `part of the page, ${cut(String(layer.select ?? ''), 60)}`;
+    case 'act': { const what = String(layer.do ?? 'click'); const more = layer[({ type: 'text', press: 'key', scroll: 'to', drag: 'to', choose: 'to' } as Record<string, string>)[what] ?? '']; return `${what}${layer.on ? ` ${cut(String(layer.on), 40)}` : ''}${more ? ` ${what === 'type' ? `“${cut(String(more), 40)}”` : `→ ${cut(String(more), 40)}`}` : ''}`; }
     default: return layer.type;
   }
 }

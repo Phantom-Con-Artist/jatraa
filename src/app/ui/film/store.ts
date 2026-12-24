@@ -45,7 +45,7 @@ export interface Wanted { id: string; from: number | null; to: number | null; so
 export interface Passing { id: string; side: 'transition' | 'ending' }
 
 /** A colour or a line is being taken from the frame: for the colours an effect works on, for what should be grey, for a curve, or as an outline drawn by hand. */
-export interface Taking { effect: string; what: 'pick' | 'grey' | 'outline' | 'curve'; /** The curve it is for. */ curve?: string }
+export interface Taking { /** What it is for, such as sky.grade or cta.select. */ effect: string; what: 'pick' | 'grey' | 'outline' | 'curve' | 'part'; /** The curve it is for. */ curve?: string }
 const kept = (): { measuring?: boolean; scopes?: ScopeKind[] } => { try { return JSON.parse(localStorage.getItem('scopes') ?? '{}'); } catch { return {}; } };
 
 /** What only this window cares about. */

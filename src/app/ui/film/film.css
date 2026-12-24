@@ -284,6 +284,8 @@
   .marks .mask rect { cursor: nwse-resize; }
   .marks .taken { stroke: #fff; stroke-width: 2; filter: drop-shadow(0 0 1px #000); }
   .frame[data-taking] { cursor: crosshair; }
+  .marks .page-parts rect { fill: transparent; stroke: #ffffff90; outline: 1px dashed #00000050; pointer-events: all; cursor: pointer; }
+  .marks .page-parts rect:hover { fill: #ed590930; stroke: var(--orange); stroke-width: 2; }
   .marks .chosen, .marks .grips > * { stroke: var(--orange); }
   .marks .dashed { stroke-dasharray: 5 3; }
   .marks .grips :is(rect, circle) { fill: #fff; stroke: var(--human); }
@@ -768,7 +770,7 @@
   .toast { position: fixed; left: 50%; top: 88px; transform: translateX(-50%); z-index: 60; pointer-events: none; display: flex; align-items: center; gap: 8px; max-width: min(680px, 80vw); background: var(--ink); color: #fff; border-radius: 6px; padding: 7px 7px 7px 14px; box-shadow: 0 8px 30px #0004; }
   .toast .button { pointer-events: auto; }
   .toast .button:hover { background: #ffffff26; }
-  .problem { padding: 8px 14px; background: #fbe6e5; color: var(--bad); border-bottom: 1px solid #efc4c2; }
+  .problem { padding: 8px 14px; background: #fbe6e5; color: var(--bad); border-bottom: 1px solid #efc4c2; overflow-wrap: anywhere; }
 }
 @keyframes turn { to { transform: rotate(1turn); } }
 @media (max-width: 1280px) { .studio .people small { display: none; } }

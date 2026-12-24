@@ -1,4 +1,5 @@
 import type { Ease } from './ease.ts';
+import { ACTS } from './web/acts.ts';
 
 /**
  * What a film is made of. Times are milliseconds and may have decimals. A layer's keys count
@@ -25,7 +26,7 @@ export type Animated<T = unknown> = T | { keys?: Array<Key<T>>; expr?: string; v
 
 export interface Effect { type: string; id?: string; off?: boolean; [param: string]: unknown }
 
-/** Values one glyph, word, line, child or copy differs by. Positions add, scale and opacity multiply. */
+/** Values one glyph, word, line, child, copy or match differs by. Positions add, scale and opacity multiply. */
 export interface Delta {
   x?: number | string; y?: number | string; z?: number | string;
   rotation?: number | string; rotationX?: number | string; rotationY?: number | string;
@@ -35,7 +36,7 @@ export interface Delta {
 
 /** Moves the parts of a layer one after another. */
 export interface Unit {
-  by: 'glyph' | 'word' | 'line' | 'child' | 'copy';
+  by: 'glyph' | 'word' | 'line' | 'child' | 'copy' | 'match';
   order?: 'forward' | 'backward' | 'center' | 'edges' | 'random';
   seed?: number;
   /** When the first part starts, how long after it the next one follows, and how long each takes. */
@@ -301,11 +302,47 @@ export const TYPES = {
     skip: SKIP('its t begins this far in'), ...SPEED,
   },
   web: {
-    ...SIZED(0, 0),
-    html: { kind: 'code', rest: '', about: 'HTML and CSS. CSS animations follow the film’s time', still: true, group: 'shape' },
-    component: { kind: 'text', rest: '', about: 'instead of html: a .tsx or .ts file in the film’s code folder, React or Remotion', still: true, group: 'shape' },
-    values: { kind: 'object', rest: {}, about: 'props for the component; they can be animated', still: true, group: 'shape' },
-    skip: SKIP('starts this far into its animation'), ...SPEED,
+    width: number(0, 'px', 'of the page, in its own CSS pixels; 0 is as wide as the film. Keys change its layout as when a window is resized; use scale to make it larger', { min: 0, group: 'shape', zero: 'film' }),
+    height: number(0, 'px', 'of the page', { min: 0, group: 'shape', zero: 'film' }),
+    src: { kind: 'text', rest: '', about: 'instead of html and code, and before them: a file in the film’s folder such as code/card.tsx or code/site/index.html, or the address of a website', still: true, group: 'shape' },
+    html: { kind: 'code', rest: '', about: 'the page: HTML with its CSS and scripts. All of it runs by the film’s time', still: true, group: 'shape' },
+    code: { kind: 'code', rest: '', about: 'instead of html: a React component in TSX, export default function Card({ title }) { … }', still: true, group: 'shape' },
+    css: { kind: 'code', rest: '', about: 'rules added to the page', still: true, group: 'shape' },
+    fill: { kind: 'color', rest: '#00000000', about: 'behind the page. Websites have white here unless this is set', group: 'look' },
+    radius: number(0, 'px', 'of the corners', { min: 0, group: 'shape' }),
+    scheme: choice('light', ['light', 'dark'], 'for pages that have both: which of them it shows', { group: 'look' }),
+    values: { kind: 'object', rest: {}, about: 'what the page is told: props of the component, jatraa.values in scripts, var(--name) in CSS. They can be animated', still: true, group: 'shape' },
+    sort: choice('order', ['order', 'depth'], 'of the elements lifted out of it: depth draws far ones first', { group: 'layer' }),
+    skip: SKIP('starts this far into its content'), ...SPEED,
+  },
+  element: {
+    select: { kind: 'text', rest: '', about: 'which part of the page: CSS such as .card, or text=Get started for the smallest element with these words, or role=button[name=Save]. It can find several', still: true, group: 'shape' },
+    text: { kind: 'text', rest: '', about: 'other words in it. {expression} is worked out, as in a text layer. The page lays itself out around them', group: 'text' },
+    value: number(0, '', 'a number to count with: key it and write {round(value)} in the text', { group: 'text' }),
+    style: { kind: 'object', rest: {}, about: 'CSS that is changed inside the page, such as {"width": {"keys": [[0, 240], [400, 64]]}}. Whatever is around it makes room', still: true, group: 'shape' },
+    lift: { kind: 'flag', rest: true, about: 'once anything about it differs from the page it is drawn apart, with depth, motion blur, effects and blending. false keeps it in the page, under whatever covers it there', still: true, group: 'shape' },
+    skip: SKIP('its own animations start this far in'), ...SPEED,
+  },
+  act: {
+    do: choice('click', ACTS, 'what a person does there, as with a mouse and a keyboard. It happens at the layer’s start, and the pointer comes there before', { group: 'act' }),
+    on: { kind: 'text', rest: '', about: 'where: an element by its id in the film, or a selector as in element: ".menu button", "text=Get started", "role=textbox[name=Email]". Without it: where the pointer is, or what has the focus', still: true, group: 'act' },
+    x: number(0, 'px', 'right of the middle of that. Without on it counts from the middle of the page', { still: true, group: 'act' }), y: number(0, 'px', 'below it', { still: true, group: 'act' }),
+    text: { kind: 'text', rest: '', about: 'for type: the words. A line break is Enter. length is how long it takes; without it as long as a person needs', still: true, group: 'act' },
+    key: { kind: 'text', rest: '', about: 'for press: Enter, Escape, Tab, ArrowDown, Backspace, Meta+K, …', still: true, group: 'act' },
+    to: { kind: 'text', rest: '', about: 'for scroll: an element, "end", "start", "600" from the top, "+400" or "-400" from here, "50%". For drag: an element, or "120,0" from where it begins. For choose: the entry of a list', still: true, group: 'act' },
+    count: number(1, '', 'so many clicks, or strokes of the key', { min: 1, max: 20, step: 1, still: true, group: 'act' }),
+    go: number(-1, 'ms', 'how long the pointer is on its way there. -1: as long as it needs for the distance', { min: -1, still: true, group: 'act' }),
+    ease: { kind: 'text', rest: 'travel', about: 'of a scroll or a drag', still: true, group: 'act' },
+  },
+  pointer: {
+    look: choice('auto', ['auto', 'arrow', 'hand', 'text', 'touch'], 'auto is a hand on links and a caret on text, as in a browser. touch is a finger, which is only seen while it touches', { group: 'shape' }),
+    size: number(28, 'px', 'height of the arrow, in the page’s pixels', { min: 1, group: 'shape' }),
+    color: { kind: 'color', rest: '#111111', about: 'colour', group: 'look' },
+    edge: { kind: 'color', rest: '#ffffff', about: 'the line around it', group: 'look' },
+    ring: { kind: 'color', rest: '#00000000', about: 'a ring of this colour spreads from every click', group: 'look' },
+    startX: share(0.7, 'where in the page it is before the first act: 0 left, 1 right', { still: true, group: 'place' }), startY: share(0.8, '0 top, 1 bottom', { still: true, group: 'place' }),
+    pace: number(1, '×', 'how quickly it goes from place to place', { min: 0.1, max: 10, step: 0.05, still: true, group: 'time' }),
+    bend: number(0.06, '', 'how far its way bends to the side: 0 is straight', { min: -1, max: 1, step: 0.01, still: true, group: 'place' }),
   },
   adjust: {},
   camera: {
@@ -455,11 +492,17 @@ export const isLocal = (effect: Record<string, unknown>): boolean => (effect.mas
 /** The properties a layer of this type can have. */
 export function specsOf(type: LayerType): Record<string, Spec> {
   if (type === 'sound') return { ...pick('hidden', 'locked', 'note', 'link', 'transition', 'ending'), ...TYPES.sound };
+  if (type === 'act') return { ...TYPES.act, ...pick('hidden', 'locked', 'note') };
+  if (type === 'pointer') return { ...pick('x', 'y', 'z', 'scale', 'scaleX', 'scaleY', 'rotation', 'rotationX', 'rotationY', 'skew', 'opacity', 'blur', 'blend', 'motionBlur', 'matte', 'matteBy', 'hidden', 'locked', 'note'), ...TYPES.pointer };
   if (type === 'camera') return { ...pick('x', 'y', 'z', 'rotation', 'rotationX', 'rotationY', 'hidden', 'locked', 'note'), ...TYPES.camera };
+  if (type === 'element') return whole.get('element') ?? (whole.set('element', { ...Object.fromEntries(Object.entries(COMMON).filter(([name]) => !['pin', 'link', 'transition', 'ending'].includes(name)).map(([name, spec]) => [name, name === 'x' || name === 'y' ? { ...spec, about: name === 'x' ? 'right of where the page has it' : 'below where the page has it' } : spec])), ...TYPES.element }), whole.get('element')!);
   if (type === 'adjust') return pick('opacity', 'matte', 'matteBy', 'hidden', 'locked', 'note', 'link', 'transition', 'ending');
   return { ...COMMON, ...TYPES[type] };
 }
 const pick = (...names: string[]) => Object.fromEntries(names.map((n) => [n, COMMON[n]!]));
+
+/** Layers that others can lie in. In a page they are its named elements and whatever is laid on it; what lies in an element moves with it. */
+export const holds = (layer: Pick<Layer, 'type'>): boolean => layer.type === 'group' || layer.type === 'web' || layer.type === 'element';
 
 /** Structure rather than properties: handled by the editor itself. */
 export const STRUCTURE = ['id', 'type', 'at', 'length', 'layers', 'effects', 'units'];
@@ -470,6 +513,8 @@ export const isAnimated = (value: unknown): value is { keys?: Key[]; expr?: stri
   typeof value === 'object' && value !== null && !Array.isArray(value) && (Array.isArray((value as { keys?: unknown }).keys) || typeof (value as { expr?: unknown }).expr === 'string');
 
 /** A group whose layers are clips one after another. */
+/** A page that somebody else has made. */
+export const isWebsite = (layer: Layer | undefined): boolean => layer?.type === 'web' && /^https?:/.test(String(layer.src ?? ''));
 export const isTrack = (layer: Layer | null | undefined): layer is Layer & { track: 'picture' | 'sound'; layers: Layer[] } => layer?.type === 'group' && (layer.track === 'picture' || layer.track === 'sound');
 /** A sound, or a group with nothing but sounds in it. */
 export const isHeard = (layer: Layer): boolean => layer.type === 'sound' || (layer.type === 'group' && (layer.track === 'sound' || (!!layer.layers?.length && layer.layers.every(isHeard))));
@@ -481,7 +526,10 @@ export function newFilm(name: string, more: Partial<Film> = {}): Film {
 }
 
 /** The layers that need a file: they show it, are written in it, or have an effect that uses it. */
-export const usersOf = (film: Film, { id, kind, family }: Media): string[] => [...walk(film.layers)].filter(({ layer }) => (kind === 'font' ? layer.font === family : layer.src === id || layer.effects?.some((e) => e.src === id))).map(({ layer }) => layer.id);
+export const usersOf = (film: Film, { id, kind, family, file }: Media): string[] => [...walk(film.layers)].filter(({ layer }) => {
+  if (layer.type === 'web') { const text = ['html', 'code', 'css', 'values'].map((name) => (typeof layer[name] === 'object' ? JSON.stringify(layer[name]) : String(layer[name] ?? ''))).join('\n'); if (kind === 'font' ? !!family && text.includes(family) : text.includes(file) || text.includes(`media/${id}`)) return true; }
+  return kind === 'font' ? layer.font === family : layer.src === id || layer.effects?.some((e) => e.src === id);
+}).map(({ layer }) => layer.id);
 
 /** Every layer with its parent, back to front. */
 export function* walk(layers: Layer[], parent: Layer | null = null): Generator<{ layer: Layer; parent: Layer | null; index: number }> {

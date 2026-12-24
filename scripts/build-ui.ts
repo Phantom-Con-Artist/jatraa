@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { build, type BuildOptions } from 'esbuild';
 import { FONTS } from '../src/film/fonts.ts';
 
-/** Bundles the app's window, the page that films, and the fonts into build/. */
+/** Bundles the app's window, the page that films, what live pages need, and the fonts into build/. */
 const root = fileURLToPath(new URL('../', import.meta.url));
 const ui = join(root, 'src/app/ui/');
 const out = join(root, 'build/');
@@ -49,6 +49,7 @@ async function fonts() {
 await Promise.all([
   build({ ...common, entryPoints: [{ in: `${ui}main.tsx`, out: 'ui' }, { in: `${ui}style.css`, out: 'ui' }] }),
   build({ ...common, entryPoints: [{ in: join(root, 'src/film/host/camera-page.ts'), out: 'camera' }] }),
+  build({ ...common, entryPoints: ['stage', 'page', 'keeper'].map((name) => ({ in: join(root, `src/film/web/${name}.ts`), out: `web/${name}` })), format: 'iife', sourcemap: false }),
   fonts(),
   copyFile(`${ui}index.html`, `${out}index.html`),
   copyFile(join(root, 'src/film/host/camera.html'), `${out}camera.html`),

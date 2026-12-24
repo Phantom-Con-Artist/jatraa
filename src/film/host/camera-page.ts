@@ -3,7 +3,7 @@ import { expect, type Claimed } from '../draw/expect.ts';
 import { colorsIn, energyOf, pictureColors } from '../draw/pixels.ts';
 import { compared, drawn, look, type LookParams } from '../draw/look.ts';
 import { seenAt, trackOf } from '../draw/measure.ts';
-import { Projector } from '../draw/projector.ts';
+import { Projector, type PageThen } from '../draw/projector.ts';
 import { valuesAt } from '../values.ts';
 import type { Film } from '../format.ts';
 
@@ -41,7 +41,9 @@ const works: Record<string, (params: any) => Promise<Answer>> = {
     return { share, picture: await dataUrl(canvas) };
   },
   async seen({ T, parts }: { T: number; parts?: boolean }) { await ready(T); return seenAt(projector, T, { parts }); },
-  async tracks({ layers, times }: { layers: string[]; times: number[] }) { await ready(times[0] ?? 0); return trackOf(projector, layers, times); },
+  /** What is in pages at a moment. */
+  async page({ T, layers, within }: { T: number; layers: string[]; within?: string }) { await ready(T); const all: PageThen[] = []; for (const id of layers) { const page = await projector.pageAt(T, id, within); if (page) all.push(page); } return all; },
+  async tracks({ layers, times }: { layers: string[]; times: number[] }) { await ready(times[0] ?? 0); await projector.scout(times); return trackOf(projector, layers, times); },
   async check(params) { return check(projector, params); },
   async expect({ list }: { list: Claimed[] }) { return expect(projector, list); },
   async colors(params) { return colorsIn(projector, params); },
@@ -49,15 +51,15 @@ const works: Record<string, (params: any) => Promise<Answer>> = {
   async energy(params) { return energyOf(projector, params); },
   async values({ T, layers }: { T: number; layers: string[] }) { return valuesAt(projector.scene!, T, layers); },
   /** One frame as raw bytes for the encoder. */
-  async frame({ T, scale, samples, most, pixels, reveal, bare = pixels.startsWith('rgba') }: { T: number; scale: number; samples?: number; most?: number; reveal?: string; pixels: 'yuv420p' | 'yuv420p10le' | 'rgba' | 'rgba64le'; bare?: boolean }) {
+  async frame({ T, scale, samples, most, pixels, reveal, next, bare = pixels.startsWith('rgba') }: { T: number; scale: number; samples?: number; most?: number; reveal?: string; next?: number[]; pixels: 'yuv420p' | 'yuv420p10le' | 'rgba' | 'rgba64le'; bare?: boolean }) {
     const alpha = pixels.startsWith('rgba');
-    const picture = await projector.exact({ T, scale, samples, most, bare, reveal });
+    const picture = await projector.exact({ T, scale, samples, most, bare, reveal, next });
     const bytes = alpha ? projector.read(picture, { deep: pixels === 'rgba64le', alpha }) : projector.readVideo(picture, pixels === 'yuv420p10le');
     projector.gl.release(picture);
     return bytes;
   },
   /** What went wrong while drawing since the film was loaded. */
-  async problems() { return { problems: Object.fromEntries([...projector.scene!.problems, ...projector.problems, ...[...projector.assets.problems].map(([key, why]) => [key.slice(0, 60), why] as const)]) }; },
+  async problems() { return { problems: Object.fromEntries([...projector.scene!.problems, ...projector.problems, ...projector.live.problems, ...[...projector.assets.problems].map(([key, why]) => [key.slice(0, 60), why] as const)]), remarks: Object.fromEntries(projector.live.remarks) }; },
   async about() {
     const { gl } = projector.gl;
     const info = gl.getExtension('WEBGL_debug_renderer_info');
@@ -77,6 +79,7 @@ async function run() {
     const work = (await (await fetch(`${base}next-${key}`)).json()) as Work;
     let answer: Answer | Error;
     try {
+      if (work.what !== 'frame' && work.what !== 'load') await projector.live.refresh(); // someone may have changed a file
       answer = await works[work.what]!(work.params);
       if (projector.gl.gl.isContextLost()) throw new Error('The graphics card stopped responding');
     } catch (error) { answer = error as Error; }

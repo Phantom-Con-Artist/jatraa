@@ -1,7 +1,7 @@
 import { parseColor } from './color.ts';
 import { canonicalEase, CURVES, SPECIAL, type Ease } from './ease.ts';
 import { compile } from './expr.ts';
-import { COPIES, EFFECTS, effectsFor, effectSpecs, isAnimated, isHeard, SOUND_EFFECTS, specsOf, STRUCTURE, TRANSITION, TYPES, walk, type Effect, type Film, type Key, type Layer, type LayerType, type Spec } from './format.ts';
+import { COPIES, EFFECTS, effectsFor, effectSpecs, holds, isAnimated, isHeard, SOUND_EFFECTS, specsOf, STRUCTURE, TRANSITION, TYPES, walk, type Effect, type Film, type Key, type Layer, type LayerType, type Spec } from './format.ts';
 import { parsePath } from './path.ts';
 import { lookUp, parsePaint } from './track.ts';
 
@@ -154,7 +154,7 @@ export function readUnits(list: unknown, layer: { id: string; type: string }, fi
     if (typeof raw !== 'object' || raw === null) throw new EditError(`${what} must be an object such as {"by": "glyph", "step": 30, "from": {"y": 40, "opacity": 0}}`);
     const unit = { ...(raw as Record<string, unknown>) };
     for (const name of Object.keys(unit)) if (!UNIT.includes(name)) throw new EditError(`${what} has no "${name}".${meant(name, UNIT)} It has ${UNIT.join(', ')}`);
-    const allowed = layer.type === 'text' ? ['glyph', 'word', 'line', 'copy'] : layer.type === 'group' ? ['child', 'copy'] : ['copy'];
+    const allowed = layer.type === 'text' ? ['glyph', 'word', 'line', 'copy'] : layer.type === 'element' ? ['match', 'glyph', 'word', 'line', 'copy'] : layer.type === 'group' || layer.type === 'web' ? ['child', 'copy'] : ['copy'];
     if (!allowed.includes(unit.by as string)) throw new EditError(`${what}.by must be ${allowed.join(', ')} on a ${layer.type} layer, not ${short(unit.by)}`);
     if (unit.order !== undefined && !['forward', 'backward', 'center', 'edges', 'random'].includes(unit.order as string)) throw new EditError(`${what}.order must be forward, backward, center, edges or random`);
     for (const name of ['at', 'step', 'length', 'within']) if (unit[name] !== undefined) unit[name] = readTime(film, unit[name], `${what}.${name}`);
@@ -241,6 +241,17 @@ function readCels(value: unknown, what: string, film: Film): unknown {
   return cels.sort((a, b) => a.at - b.at);
 }
 
+/** Where a page comes from: a file of the film, or a website. */
+function readPlace(value: unknown, what: string): string {
+  if (typeof value !== 'string') throw new EditError(`${what} must be a file such as code/card.tsx, or an address such as https://example.com, not ${short(value)}`);
+  const text = value.trim();
+  if (/^https?:\/\//i.test(text)) { try { return new URL(text).href; } catch { throw new EditError(`${what}: ${short(text)} is not an address`); } }
+  if (/^[a-z][\w+.-]*:/i.test(text)) throw new EditError(`${what}: a page comes from a file in the film’s folder or from an address that starts with https://, not from ${short(text)}`);
+  const file = text.replace(/^\.\//, '').replace(/\\/g, '/');
+  if (file.startsWith('/') || file.split('/').includes('..')) throw new EditError(`${what}: "${text}" is outside the film’s folder. Put the file into its code/ folder and write code/…`);
+  return /^[^/]+\.(tsx?|jsx?|mjs|html?)(#.*)?$/i.test(file) ? `code/${file}` : file;
+}
+
 const ID = /^[A-Za-z][\w-]*$/;
 export function checkId(id: unknown, taken: { has(id: string): boolean }): string {
   if (typeof id !== 'string' || !ID.test(id)) throw new EditError(`${short(id)} cannot be a layer’s id. Start with a letter, then letters, digits, _ or -`);
@@ -266,11 +277,28 @@ export function readProperty(layer: Bearer, name: string, value: unknown, film: 
     throw new EditError(`${/^[aeiou]/.test(layer.type) ? 'An' : 'A'} ${layer.type} layer has no "${name}".${near} It has at, length, effects, ${Object.keys(specs).join(', ')}`);
   }
   if (name === 'values') {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new EditError(`${what} must be an object of numbers and colours`);
-    return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, looksLikeKeys(v) || (typeof v === 'object' && v !== null && ('keys' in v || 'expr' in v)) ? readValue({ kind: 'object', rest: 0, about: '' }, looseKeys(v, film, `${what}.${key}`), film, `${what}.${key}`) : v]));
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new EditError(`${what} must be an object of ${layer.type === 'web' ? 'named values, such as {"title": "Hello", "progress": {"keys": [[0, 0], [800, 1]]}}' : 'numbers and colours'}`);
+    return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, readTold(layer, v, film, `${what}.${key}`)]));
   }
+  if (name === 'style' && layer.type === 'element') {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new EditError(`${what} must be an object of CSS, such as {"borderRadius": 24, "--accent": "$accent", "width": {"keys": [[0, 240], [400, 64]]}}`);
+    return Object.fromEntries(Object.entries(value).map(([key, v]) => {
+      if (!/^(--[\w-]+|-?[a-zA-Z][\w-]*)$/.test(key)) throw new EditError(`${what}: ${short(key)} is not the name of a CSS property`);
+      if (/^(animation|transition)/.test(key)) throw new EditError(`${what}.${key}: the film moves its values itself. Give them keys, or change the page's own css`);
+      return [key, readTold({ type: 'shader' }, v, film, `${what}.${key}`)];
+    }));
+  }
+  if (name === 'select') { if (typeof value !== 'string' || !value.trim()) throw new EditError(`${what} must say which part of the page: ".card", "text=Get started" or "role=button[name=Save]"`); return value.trim(); }
+  if (layer.type === 'web' && name === 'src') return readPlace(value, what);
   if (name === 'matte' && value === layer.id) throw new EditError(`${what}: a layer cannot be its own matte`);
   return readValue(spec, value, film, what);
+}
+
+/** One of the values that a shader or a page is told. A page can take lists, such as the points of a chart: there a movement is {"keys": …}, or a list of keys with an ease. */
+export function readTold(layer: Pick<Layer, 'type'>, value: unknown, film: Film, what: string): unknown {
+  if (typeof value !== 'object' || value === null) return value;
+  const moves = Array.isArray(value) ? looksLikeKeys(value) && (layer.type !== 'web' || (value as unknown[]).some((k) => (Array.isArray(k) ? k.length === 3 && canonicalEase(k[2]) !== null : (k as Key).ease !== undefined))) : 'keys' in value ? looksLikeKeys(value.keys) : typeof (value as { expr?: unknown }).expr === 'string';
+  return moves ? readValue({ kind: 'object', rest: 0, about: '' }, looseKeys(value, film, what), film, what) : value;
 }
 
 /** Keys for values whose kind only shows from what they hold. */
@@ -300,16 +328,54 @@ export function faultsIn(film: Film): Fault[] {
   attempt('the background', faults, () => readValue({ kind: 'color', rest: '#000000', about: '' }, film.background, film, 'film.background'));
   for (const [name, value] of Object.entries(film.values ?? {})) if (isAnimated(value)) attempt(`$${name}`, faults, () => looseKeys(value, film, `$${name}`));
   for (const { layer } of walk(film.layers)) for (const [name, value] of Object.entries(layer)) if (!['id', 'type', 'layers'].includes(name)) attempt(`${layer.id}.${name}`, faults, () => readProperty(layer, name, value, film));
+  return [...faults, ...misplaced(film)];
+}
+
+/** What only works in a page and lies somewhere else. */
+function misplaced(film: Film): Fault[] {
+  const faults: Fault[] = [];
+  const pages = new Map<string, string | null>();
+  const visit = (layers: Layer[], page: Layer | null, inside: Layer | null) => {
+    for (const layer of layers) {
+      const { id } = layer;
+      pages.set(id, page && !inside && layer.type === 'element' ? page.id : null);
+      if (layer.type === 'element') {
+        if (!page || inside) faults.push({ where: id, why: `${id} is a part of a page, so it has to lie in a web layer${inside ? `, beside ${inside.id} and not in it: elements follow those that they lie in by themselves` : `. Add it with "in" and the id of one`}` });
+        if (!layer.select) faults.push({ where: `${id}.select`, why: `${id} needs select, which says what part of the page it is: ".card" or "text=Get started"` });
+        const depth = ['z', 'rotationX', 'rotationY', 'matte'].filter((name) => layer[name]);
+        if (layer.lift === false && (depth.length || layer.effects?.length)) faults.push({ where: `${id}.lift`, why: `${id} stays in the page with lift: false, so it cannot have ${[...depth, ...(layer.effects?.length ? ['effects'] : [])].join(', ')}` });
+      }
+      if ((layer.type === 'act' || layer.type === 'pointer') && (!page || inside || !page.layers?.includes(layer))) faults.push({ where: id, why: `${id} belongs to a page, so it has to lie directly in a web layer. Its times count in the page` });
+      if (layer.type === 'pointer' && page?.layers?.some((other) => other !== layer && other.type === 'pointer' && page.layers!.indexOf(other) < page.layers!.indexOf(layer))) faults.push({ where: id, why: `${page.id} has a pointer already, and all its acts are done by that` });
+      if (layer.type === 'act') {
+        const what = String(layer.do ?? 'click');
+        for (const [name, those, say] of [['on', ['drag', 'choose'], 'on, which says where'], ['text', ['type'], 'text, which says what is typed'], ['key', ['press'], 'key, such as "Enter" or "Meta+K"'], ['to', ['scroll', 'drag', 'choose'], what === 'choose' ? 'to, the entry of the list' : 'to, which says where it goes: an element, or "+400"']] as const) if ((those as readonly string[]).includes(what) && (layer[name] === undefined || layer[name] === '')) faults.push({ where: `${id}.${name}`, why: `${id}: ${what} needs ${say}` });
+      }
+      if (layer.layers) visit(layer.layers, layer.type === 'web' ? layer : page, layer.type === 'web' ? null : layer.type === 'element' ? layer : inside);
+    }
+  };
+  visit(film.layers, null, null);
+  const mattes = (layers: Layer[], page: string | null) => {
+    for (const layer of layers) {
+      const of = typeof layer.matte === 'string' ? pages.get(layer.matte) : null;
+      if (of && of !== page) faults.push({ where: `${layer.id}.matte`, why: `${layer.matte} is a part of the page ${of}, so it can only cut layers that lie in ${of} too` });
+      if (layer.layers) mattes(layer.layers, layer.type === 'web' ? layer.id : page);
+    }
+  };
+  mattes(film.layers, null);
   return faults;
 }
 
-/** What a change would leave behind that cannot be used any more. */
-export function brokenBy(before: Film, after: Film): Fault[] {
-  const faults = faultsIn(after);
+const added = (find: (film: Film) => Fault[]) => (before: Film, after: Film): Fault[] => {
+  const faults = find(after);
   if (!faults.length) return faults;
-  const known = new Set(faultsIn(before).map((f) => f.where));
+  const known = new Set(find(before).map((f) => f.where));
   return faults.filter((f) => !known.has(f.where));
-}
+};
+/** What a change would leave behind that cannot be used any more. */
+export const brokenBy = added(faultsIn);
+/** The same for parts of pages that would lie outside of one. */
+export const strayBy = added(misplaced);
 
 /** Checks a whole layer with everything inside it and writes it the way films store it. With a list for faults, what cannot be used is left out. */
 export function readLayer(raw: unknown, film: Film, taken: Set<string>, faults?: Fault[]): Layer {
@@ -323,7 +389,7 @@ export function readLayer(raw: unknown, film: Film, taken: Set<string>, faults?:
   for (const [name, value] of Object.entries(properties)) if (value !== null && value !== undefined && !isEffect(name)) attempt(`${id}.${name}`, faults, () => { layer[name] = readProperty(layer, name, value, film); });
   if (type === 'shape' && layer.path !== undefined) layer.shape ??= 'path'; // whoever gives a path wants to see it
   if (layers !== undefined) {
-    if (type !== 'group') throw new EditError(`${id}: only a group can hold layers`);
+    if (!holds(layer)) throw new EditError(`${id}: only a group, a web page or an element of one can hold layers`);
     if (!Array.isArray(layers)) throw new EditError(`${id}.layers must be a list`);
     layer.layers = layers.flatMap((child) => attempt(String((child as Layer | null)?.id ?? `a layer in ${id}`), faults, () => readLayer(child, film, taken, faults)) ?? []);
   } else if (type === 'group') layer.layers = [];
@@ -336,7 +402,8 @@ export function readLayer(raw: unknown, film: Film, taken: Set<string>, faults?:
 
 /** A readable id for a layer that came without one. */
 export function nameFor(type: string, properties: Record<string, unknown>, taken: { has(id: string): boolean }): string {
-  const words = typeof properties.text === 'string' ? properties.text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^[_\d]+|_+$/g, '').slice(0, 20).replace(/_+$/, '') : '';
+  const what = type === 'act' ? `${properties.do ?? 'click'} ${properties.on ?? properties.key ?? properties.to ?? ''}` : type === 'element' ? properties.select : properties.text;
+  const words = typeof what === 'string' ? what.toLowerCase().replace(/\b(text|role|name)=/g, ' ').replace(/[^a-z0-9]+/g, '_').replace(/^[_\d]+|_+$/g, '').slice(0, 20).replace(/_+$/, '') : '';
   const base = words || (type === 'shape' && typeof properties.shape === 'string' ? properties.shape : type);
   let id = base;
   for (let n = 2; taken.has(id); n++) id = `${base}${n}`;

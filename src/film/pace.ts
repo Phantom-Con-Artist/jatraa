@@ -1,5 +1,6 @@
 import { isAnimated, isTrack, skipOf, type Film, type Layer, type Spec } from './format.ts';
 import { keyedValue, readProperty } from './track.ts';
+import { lastsFor } from './web/acts.ts';
 
 /**
  * How time runs inside a layer: which moment of its content belongs to which moment of its own.
@@ -181,10 +182,12 @@ export interface Inner {
 /** The time of the film itself. */
 export const filmTime = (length: number): Inner => ({ film: (t) => t, span: (from, to) => [from, to], end: length, open: [0, length], zero: 0 });
 
+/** The length a layer has of its own. What a person does in a page takes as long as it takes, unless the film says so. */
+export const ownLength = (layer: Layer): number | undefined => layer.length ?? (layer.type === 'act' ? lastsFor(layer) : undefined);
 /** How long a layer is there, in the time of what it lies in. */
-export const lastsIn = (outer: Inner, layer: Layer): number => layer.length ?? Math.max(0, outer.end - (layer.at ?? 0));
+export const lastsIn = (outer: Inner, layer: Layer): number => ownLength(layer) ?? Math.max(0, outer.end - (layer.at ?? 0));
 /** From when to when in the film a layer is there, as far as it goes by itself. */
-export const lifeIn = (outer: Inner, layer: Layer): [from: number, to: number] => outer.span(layer.at ?? 0, layer.length === undefined ? Math.max(layer.at ?? 0, outer.end) : (layer.at ?? 0) + layer.length);
+export const lifeIn = (outer: Inner, layer: Layer): [from: number, to: number] => { const long = ownLength(layer); return outer.span(layer.at ?? 0, long === undefined ? Math.max(layer.at ?? 0, outer.end) : (layer.at ?? 0) + long); };
 /** The time inside a group that lies in another one, or in the film. During a transition a clip goes on for a little before its start or after its end: `lead` and `tail` say for how long. */
 export function innerOf(outer: Inner, layer: Layer, lead = 0, tail = 0): Inner {
   const [at, long, skip] = [layer.at ?? 0, lastsIn(outer, layer), skipOf(layer)];

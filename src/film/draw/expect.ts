@@ -78,13 +78,20 @@ export async function expect(projector: Projector, list: Claimed[]): Promise<Out
     memory: (_, make) => make(),
   });
   const show = (n: number) => Number(n.toFixed(2));
+  const timesOf = (promise: Claimed): number[] => {
+    const [from, to] = promise.at !== undefined ? [promise.at, promise.at] : [promise.from ?? 0, Math.min(promise.to ?? film.length, film.length - frame)];
+    const times: number[] = [];
+    for (let T = from; T <= to + 0.01; T += Math.max(frame, (to - from) / 2400)) times.push(T);
+    return times;
+  };
+  // What lies in a page has to be asked for beforehand.
+  await projector.scout(new Set(list.flatMap((promise) => timesOf(promise).flatMap((T) => (promise.that.includes('.speed') ? [T - frame, T] : [T])))));
   return list.map((promise): Outcome => {
     const { that, within = 0.5 } = promise;
     try {
       const claims = claimsOf(that).map((c) => ({ ...c, a: compile(c.left), b: compile(c.right) }));
-      const [from, to] = promise.at !== undefined ? [promise.at, promise.at] : [promise.from ?? 0, Math.min(promise.to ?? film.length, film.length - frame)];
-      const times: number[] = [];
-      for (let T = from; T <= to + 0.01; T += Math.max(frame, (to - from) / 2400)) times.push(T);
+      const times = timesOf(promise);
+      const from = promise.at ?? promise.from ?? 0;
       if (!times.length) throw new Error('there is no frame in that stretch');
       let first: number | null = null;
       let last = 0;

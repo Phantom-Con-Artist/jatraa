@@ -1,22 +1,27 @@
-import { toOklab, type Rgba } from '../color.ts';
+import { formatColor, toOklab, type Rgba } from '../color.ts';
 import { EFFECTS, HAIR, type Film, type Layer, type Media } from '../format.ts';
 import { STEPS, type Curves } from '../curve.ts';
 import { readGrade, MAX_CURVE } from '../grade.ts';
 import { IDENTITY, invertPlane, multiply, place as placed, plane, project, scaleAt, type Mat4 } from '../matrix.ts';
 import { ellipsePath, pathBounds, polygonPath, rectPath, trimPath, wobblePath, type Path } from '../path.ts';
-import { boxOf, cover, join, Scene, shapeGeometry, type Box, type Drawn, type DrawnEffect, type Geometry, type Measure, type Moment, type Props, type Sounds } from '../scene.ts';
+import { boxOf, cover, join, Scene, shapeGeometry, type Box, type Drawn, type DrawnEffect, type Geometry, type Measure, type Moment, type Props, type Sounds, type TextPart } from '../scene.ts';
 import { standsStill, type Gradient, type Paint } from '../track.ts';
 import { Assets, svgSize, type Loaded } from './assets.ts';
 import { Gl, type Surface, type Uniform } from './gl.ts';
 import { HeardSounds } from './heard.ts';
+import type { Cell, Item, Outline } from '../web/talk.ts';
+import { Live, type Shot, type Sight } from './live.ts';
 import { fontOf, forgetText, measureText, pathMask, textKey, textMask, type Drawing, type Mask, type Parts, type TextGeometry } from './raster.ts';
-import { ADD, BELL, BOX, COMPOSITE, EFFECT_CODE, GROW, HALF, INSTANCE, LAYOUT, LEAF, LEAF_VERTEX, MASKS, MAX_STOPS, OUTPUT, PARTLY, PASSAGE_CODE, PICK, shaderLayer, TRANSITION, VIDEO } from './shaders.ts';
+import { ADD, BELL, BOX, COMPOSITE, EFFECT_CODE, GROW, HALF, INSTANCE, LAYOUT, LEAF, LEAF_VERTEX, MASKS, MAX_STOPS, OUTPUT, PARTLY, PASSAGE_CODE, PICK, RECODE, shaderLayer, TRANSITION, VIDEO } from './shaders.ts';
 
-/** A picture being drawn, and where its corner lies in the frame. */
-interface Target { surface: Surface; x: number; y: number }
+/** A picture being drawn, and where its corner lies in the frame. `coded` is a page: on it colours are mixed as a browser does it, and not as light. */
+interface Target { surface: Surface; x: number; y: number; coded?: boolean }
 type Area = [x: number, y: number, width: number, height: number];
 /** The pictures of a file that a clip shows now and next. `how` tells the host in which way they are read. */
 interface Footage { media: Media; n: number; part: number; later: number[]; how: string; path(n: number): string }
+/** What is in a page at a moment, with places in the frame. */
+export interface PageThen extends Omit<Outline, 'items'> { id: string; t: number; width: number; height: number; items: Array<Item & { box: Box }> }
+
 export interface RenderOptions {
   /** The moment in milliseconds. */
   T: number;
@@ -32,7 +37,13 @@ export interface RenderOptions {
   bare?: boolean;
   /** Shows on which part of the picture an effect works, such as "sky.grade": the rest is grey. */
   reveal?: string;
+  /** Which frames after this one are drawn next, so that pages can get ready for them meanwhile. */
+  next?: number[];
 }
+/** How something of a page lies in the picture. */
+interface Use { matrix: Mat4; still: boolean; more: number; target: Target }
+/** A page in the picture, and those of its elements that are drawn apart from it. */
+interface View { node: Drawn; uses: Use[]; elements: Array<Use & { node: Drawn; apart: boolean; seen: boolean }> }
 
 const MODES = ['normal', 'add', 'screen', 'multiply', 'overlay', 'soft-light', 'hard-light', 'lighten', 'darken', 'difference', 'color', 'luminosity'];
 const MATTES = ['', 'alpha', 'luma', 'alpha-inverted', 'luma-inverted'];
@@ -43,6 +54,7 @@ const step = (x: number) => 2 ** (Math.ceil(Math.log2(Math.max(1e-3, x)) * 2 - 1
 export class Projector {
   readonly gl: Gl;
   readonly assets: Assets;
+  readonly live: Live;
   readonly sounds = new HeardSounds();
   /** What went wrong while drawing, by layer. */
   readonly problems = new Map<string, string>();
@@ -58,10 +70,19 @@ export class Projector {
   #reveal: string | undefined;
   /** Which earlier frame of a clip to show while the right one is on its way. */
   #lastFrame = new Map<string, Loaded>();
+  /** What the present drawing needs of each page. */
+  #sights = new Map<string, Sight>();
+  /** The pictures of the pages in the present drawing. */
+  #shots = new WeakMap<Drawn, Shot | null>();
+  #hasPages = false;
+  #hasElements = false;
+  #scale = 1;
 
   constructor(canvas: HTMLCanvasElement | OffscreenCanvas) {
     this.gl = new Gl(canvas);
     this.assets = new Assets(this.gl);
+    this.live = new Live(this.gl);
+    this.live.onArrive = () => this.assets.onArrive();
     const { gl } = this.gl;
     this.#vertices = gl.createVertexArray()!;
     this.#buffer = gl.createBuffer()!;
@@ -81,7 +102,10 @@ export class Projector {
     this.assets.forgive();
     this.problems.clear();
     this.#loadFonts(film);
-    this.scene = new Scene(film, this.measure, sounds ?? this.sounds);
+    this.scene = new Scene(film, this.measure, sounds ?? this.sounds, this.live.spots);
+    this.#hasPages = [...this.scene.places.values()].some((p) => p.layer.type === 'web');
+    this.#hasElements = [...this.scene.places.values()].some((p) => p.layer.type === 'element' || p.layer.type === 'pointer');
+    this.live.load(this.scene, this.assets.base);
     this.sounds.base = this.assets.base;
     this.sounds.onArrive = () => this.assets.onArrive();
     this.sounds.listenTo(this.scene);
@@ -101,11 +125,11 @@ export class Projector {
   }
 
   /** Waits until everything the last drawing was missing has arrived. */
-  async settle() { while (this.pending) { await Promise.all(this.#waitingFonts); await this.assets.settle(); await this.sounds.settle(); } }
+  async settle() { while (this.pending) { await Promise.all(this.#waitingFonts); await this.assets.settle(); await this.live.settle(); await this.sounds.settle(); } }
   /** Whether anything at all is still on its way, needed or not. */
-  get pending(): boolean { return this.assets.pending || this.#waitingFonts.size > 0 || this.sounds.pending; }
+  get pending(): boolean { return this.assets.pending || this.live.pending || this.#waitingFonts.size > 0 || this.sounds.pending; }
   /** Whether the latest drawing lacked something that is still on its way. */
-  get lacks(): boolean { return this.assets.missed || this.sounds.pending; }
+  get lacks(): boolean { return this.assets.missed || this.live.missed || this.sounds.pending; }
   /** Whether it has a hole for that reason: a picture of which nothing is there yet. */
   hole = false;
   /** How pictures of clips are fetched: along with those that follow, each by itself, or by itself and no larger than needed. */
@@ -180,7 +204,7 @@ export class Projector {
         // A picture that is pushed out moves although its layer does not. Others smear by themselves.
         if (m.passing && n.passing && ['push', 'slide', 'reveal'].includes(m.passing.how.type as string)) { const turn = (Number(m.passing.how.angle) * Math.PI) / 180; most = Math.max(most, Math.abs(n.passing.share - m.passing.share) * Math.max(Math.abs(Math.cos(turn)) * m.passing.frame[0], Math.abs(Math.sin(turn)) * m.passing.frame[1])); }
         const [p, q] = [m.geometry.box, n.geometry.box];
-        if (m.children && !m.picture && !m.props.width) continue;
+        if (m.layer.type === 'group' && !m.picture && !m.props.width) continue;
         for (const corner of [0, 1, 2, 3]) {
           const [px, py] = project(m.matrix, corner & 1 ? p.right : p.left, corner & 2 ? p.bottom : p.top);
           const [qx, qy] = project(n.matrix, corner & 1 ? q.right : q.left, corner & 2 ? q.bottom : q.top);
@@ -216,6 +240,7 @@ export class Projector {
     this.#reveal = options.reveal;
     this.gl.tidy();
     const [width, height] = [Math.round(film.width * scale), Math.round(film.height * scale)];
+    if (this.#hasPages) this.#lookAtPages(options, width, height);
     const { travel, still } = options.samples === undefined || options.samples > 1 ? this.motion(F) : { travel: 0, still: 0 };
     const samples = options.samples ?? (travel * scale < 0.4 ? 1 : Math.min(options.most ?? 32, Math.max(2, Math.ceil((travel * scale) / 1.25))));
     if (samples <= 1) return this.#still({ T: F, F }, options, this.#blank(F, options, width, height));
@@ -267,6 +292,7 @@ export class Projector {
     const matte = this.scene!.matteOf(node, this.#moment);
     if (layer.type === 'adjust') { this.#adjust(node, target, toFrame, matte); return; }
     const group = !!node.children && !node.picture;
+    if (layer.type === 'element' && !group && !this.#shotOf(node.page!)?.cells.some((c) => c.id === node.id)) return; // it is seen in the page
     const alone = node.effects.length > 0 || !!matte || mode > 1 || node.blur > 0.02 || (group && (node.opacity < 0.9999 || mode > 0 || props.clip || node.tint > 0));
     if (!alone) {
       this.gl.blend(mode === 1 ? 'add' : 'over');
@@ -293,7 +319,16 @@ export class Projector {
   /** What is in a group. On a track where one clip becomes the next, each is drawn by itself, and then the two are put together. */
   #inside(node: Drawn, target: Target, toFrame: Mat4, only: ReadonlySet<string> | null) {
     const { passing, children = [] } = node;
+    if (node.layer.type === 'web') { this.#sheet(node, target, toFrame, only); return; }
+    if (node.layer.type === 'element' && !only) this.#self(node, target, toFrame);
     if (!passing) { this.#nodes(children, target, toFrame, only); return; }
+    if (target.coded) {
+      const own = this.gl.surface(target.surface.width, target.surface.height);
+      this.#inside(node, { ...target, surface: own, coded: false }, toFrame, only);
+      this.#onto(own, [target.x, target.y, own.width, own.height], target, 1, 0, {});
+      this.gl.release(own);
+      return;
+    }
     const { how, share, rush, sides, frame } = passing;
     const { surface, x, y } = target;
     const { width, height } = surface;
@@ -328,13 +363,53 @@ export class Projector {
     this.gl.release(a, b);
   }
 
+  /** What a layer that others lie in shows itself. */
+  #self(node: Drawn, target: Target, toFrame: Mat4) {
+    const matrix = multiply(toFrame, node.matrix);
+    const alone = { ...node, tint: 0, color: null };
+    this.gl.blend('over');
+    if (!node.unsharp) { this.#leaf(alone, target, matrix, 1, null); return; }
+    const size = Math.max(...scaleAt(matrix, 0, 0)) || toFrame[0]!;
+    const pad = Math.ceil(node.unsharp * size * 1.6) + 2;
+    const room: Box = { left: target.x - pad, top: target.y - pad, right: target.x + target.surface.width + pad, bottom: target.y + target.surface.height + pad };
+    const area = areaOf(cover(matrix, this.inkOf(node), room), pad, room);
+    if (!area) return;
+    const own = this.gl.surface(area[2], area[3]);
+    this.#leaf(alone, { surface: own, x: area[0], y: area[1] }, matrix, 1, null);
+    const soft = this.#soft(own, (node.unsharp * size) / 2);
+    this.#onto(soft, area, target, 1, 0, {});
+    this.gl.release(own, soft);
+  }
+
+  /** A page and what was lifted out of it or laid on it. They are put together as a browser would, so that nothing jumps when an element comes back to its place. */
+  #sheet(node: Drawn, target: Target, toFrame: Mat4, only: ReadonlySet<string> | null) {
+    const shot = this.#shotOf(node);
+    const lies = (nodes: Drawn[]): boolean => nodes.some((n) => n.opacity > 1e-4 && (n.layer.type !== 'element' || !!shot?.cells.some((c) => c.id === n.id) || (!!n.children && lies(n.children))));
+    const alone = !lies(node.children!);
+    if (alone || target.coded) {
+      if (!only) this.#self(node, target, toFrame);
+      if (!alone) this.#nodes(node.children!, target, toFrame, only);
+      return;
+    }
+    const room: Box = { left: target.x, top: target.y, right: target.x + target.surface.width, bottom: target.y + target.surface.height };
+    const area = areaOf(this.#bounds(node, toFrame, room), 2, room);
+    if (!area) return;
+    const paper = this.gl.surface(area[2], area[3]);
+    const inner: Target = { surface: paper, x: area[0], y: area[1], coded: true };
+    if (!only) this.#self(node, inner, toFrame);
+    this.#nodes(node.children!, inner, toFrame, only);
+    this.gl.blend('over');
+    this.gl.pass(RECODE, { uSrc: paper }, target.surface, [area[0] - target.x, area[1] - target.y, area[2], area[3]]);
+    this.gl.release(paper);
+  }
+
   #onto(own: Surface, area: Area, target: Target, opacity: number, mode: number, { tint, matte, replace }: { tint?: number[] | null; matte?: { nodes: Drawn[]; by: number; toFrame: Mat4 } | null; replace?: Surface }) {
     let back: Surface | null = replace ?? null;
     let cover: Surface | null = null;
     if (matte) { cover = this.gl.surface(area[2], area[3]); const moment = this.#moment; this.#nodes(matte.nodes, { surface: cover, x: area[0], y: area[1] }, matte.toFrame, null); this.#moment = moment; }
     if (mode > 1 && !replace) { back = this.gl.surface(area[2], area[3]); this.gl.copy(target.surface, area[0] - target.x, area[1] - target.y, back, 0, 0, area[2], area[3]); }
     this.gl.blend(replace || mode > 1 ? 'none' : mode === 1 ? 'add' : 'over');
-    this.gl.pass(COMPOSITE, { uSrc: own, uBack: back, uMatte: cover, uOpacity: opacity, uMode: mode, uMatteBy: matte ? Math.max(1, matte.by) : 0, uTint: tint ?? [0, 0, 0, 0], uReplace: !!replace }, target.surface, [area[0] - target.x, area[1] - target.y, area[2], area[3]]);
+    this.gl.pass(COMPOSITE, { uSrc: own, uBack: back, uMatte: cover, uOpacity: opacity, uMode: mode, uMatteBy: matte ? Math.max(1, matte.by) : 0, uTint: tint ?? [0, 0, 0, 0], uReplace: !!replace, uCoded: !!target.coded }, target.surface, [area[0] - target.x, area[1] - target.y, area[2], area[3]]);
     this.gl.release(cover, replace ? null : back);
   }
 
@@ -344,7 +419,8 @@ export class Projector {
     const before = this.gl.surface(surface.width, surface.height, false);
     this.gl.copy(surface, 0, 0, before, 0, 0, surface.width, surface.height);
     const work = this.gl.surface(surface.width, surface.height, false);
-    this.gl.copy(surface, 0, 0, work, 0, 0, surface.width, surface.height);
+    this.gl.blend('none');
+    if (target.coded) this.gl.pass(RECODE, { uSrc: surface }, work); else this.gl.copy(surface, 0, 0, work, 0, 0, surface.width, surface.height);
     const { film } = this.scene!;
     const area: Area = [target.x, target.y, surface.width, surface.height];
     const after = this.#effects(work, area, node.effects, { matrix: toFrame, box: boxOf(film.width, film.height), size: toFrame[0]!, seconds: node.t / 1000, id: node.id });
@@ -375,7 +451,8 @@ export class Projector {
   #bounds(node: Drawn, toFrame: Mat4, all: Box): Box | null {
     const matrix = multiply(toFrame, node.matrix);
     if (node.children && !node.picture) {
-      let sum: Box | null = null;
+      let sum: Box | null = node.layer.type === 'group' ? null : this.#bounds({ ...node, children: undefined }, toFrame, all);
+      if (sum && node.unsharp) { const more = node.unsharp * 1.6 * Math.max(...scaleAt(matrix, 0, 0)); sum = { left: sum.left - more, top: sum.top - more, right: sum.right + more, bottom: sum.bottom + more }; }
       for (const child of node.children) {
         if (child.layer.type === 'adjust') continue;
         const box = this.#bounds(child, toFrame, all);
@@ -387,11 +464,11 @@ export class Projector {
     }
     const drawn = this.inkOf(node);
     if (!node.parts) return cover(matrix, drawn, all);
-    let sum: Box | null = null;
+    let sum: Box | null = node.spot?.boxed ? cover(matrix, drawn, all) : null;
     for (const part of node.parts) {
       if (part.opacity <= 1e-4) continue;
       const { box } = node.geometry[`${part.kind}s`]![part.index]!;
-      const more = 0.3 * (node.props.size ?? 0) + (node.props.strokeWidth ?? 0) + part.blur * 1.6;
+      const more = (node.spot ? 0.4 * (box.bottom - box.top) : 0.3 * (node.props.size ?? 0) + (node.props.strokeWidth ?? 0)) + part.blur * 1.6;
       sum = join(sum, cover(part.matrix ? multiply(matrix, part.matrix) : matrix, { left: box.left - more, top: box.top - more, right: box.right + more, bottom: box.bottom + more }, all));
     }
     return sum;
@@ -402,13 +479,14 @@ export class Projector {
     const { layer, props, geometry } = node;
     let { box } = geometry;
     let more = 0;
+    if (layer.type === 'element') for (const { rect } of this.#pieces(node)) box = join(box, rect)!;
     if (layer.type === 'text') { box = (geometry as TextGeometry).ink ?? box; more = props.strokeWidth / 2; }
     if (layer.type === 'shape') more = (props.strokeWidth * (props.join === 'miter' ? 2 : 1)) / 2 + (props.wobble ?? 0) + (props.cap === 'square' ? props.strokeWidth : 0);
     return more ? { left: box.left - more, top: box.top - more, right: box.right + more, bottom: box.bottom + more } : box;
   }
 
   #groupBox(node: Drawn): Box {
-    if (node.props.width && node.props.height) return node.geometry.box;
+    if (node.layer.type !== 'group' || (node.props.width && node.props.height)) return node.geometry.box;
     const back = this.#boxIn(node, IDENTITY);
     return back ?? boxOf(1, 1);
   }
@@ -540,16 +618,23 @@ export class Projector {
     return this.assets.now(`curves\u0001${key}`, () => ({ texture: this.gl.table(rows, STEPS, rows.length / 4 / STEPS), width: STEPS, height: 3 })).texture;
   }
 
+  /** How a group with a camera of its own is filmed: from its pixels to those of its picture, and how many of these there are for each. */
+  #filmed(node: Drawn, matrix: Mat4): [Mat4, number, [width: number, height: number]] {
+    const { box } = node.geometry;
+    const { width, height } = node.picture!;
+    const by = Math.min(4, Math.max(0.1, ...[[0, 0], [box.left, box.top], [box.right, box.bottom]].map(([x, y]) => Math.max(...scaleAt(matrix, x, y)))), this.gl.maxSize / Math.max(width, height));
+    return [[by, 0, 0, 0, 0, by, 0, 0, 0, 0, 1, 0, (width * by) / 2, (height * by) / 2, 0, 1], by, [width, height]];
+  }
+
   #leaf(node: Drawn, target: Target, matrix: Mat4, opacity: number, only: ReadonlySet<string> | null) {
     const { layer, props, geometry } = node;
     const { box } = geometry;
     switch (layer.type) {
       case 'group': {
         // Filmed by its own camera, then shown as a flat picture.
-        const { width, height } = node.picture!;
-        const by = Math.min(4, Math.max(0.1, ...[[0, 0], [box.left, box.top], [box.right, box.bottom]].map(([x, y]) => Math.max(...scaleAt(matrix, x, y)))), this.gl.maxSize / Math.max(width, height));
+        const [inner, by, [width, height]] = this.#filmed(node, matrix);
         const picture = this.gl.surface(width * by, height * by);
-        this.#nodes(node.children!, { surface: picture, x: 0, y: 0 }, [by, 0, 0, 0, 0, by, 0, 0, 0, 0, 1, 0, (width * by) / 2, (height * by) / 2, 0, 1], only);
+        this.#nodes(node.children!, { surface: picture, x: 0, y: 0 }, inner, only);
         this.gl.blend(props.blend === 'add' && opacity === node.opacity ? 'add' : 'over');
         this.#picture(target, matrix, box, picture.texture, [0.5, 0.5, by / picture.width, by / picture.height], opacity, props.clip ? props.radius : 0, node);
         this.gl.release(picture);
@@ -575,12 +660,248 @@ export class Projector {
         return;
       }
       case 'web': {
-        const frame = Math.max(0, Math.round((node.inner * this.scene!.film.fps) / 1000));
-        const loaded = this.#moving(node.id, `web/${encodeURIComponent(node.id)}/${frame}?${new URLSearchParams({ w: String(Math.round(box.right - box.left)), h: String(Math.round(box.bottom - box.top)), v: hashOf(layer), p: JSON.stringify(plain(props.values)) })}`);
-        if (loaded) this.#picture(target, matrix, box, loaded.texture, fit('fill', box, loaded.width, loaded.height), opacity, 0, node);
+        const shot = this.#shotOf(node);
+        if (shot) this.#page(target, matrix, node, shot, opacity); else if (this.live.missed) this.hole = true;
         return;
       }
+      case 'element': this.#element(node, target, matrix, opacity); return;
       case 'shader': this.#shader(node, target, matrix, opacity);
+    }
+  }
+
+  // Pages
+
+  /**
+   * Works out what is needed of every page before anything is drawn: how close it is and how much of it is seen.
+   * A page that lies flat and stands still is drawn right for the pixels it falls on, so that its text is as
+   * sharp as in a browser. One that moves is drawn larger than it is seen and then follows every movement smoothly.
+   */
+  #views({ T: F, scale, only }: Pick<RenderOptions, 'T' | 'scale' | 'only'>, width: number, height: number): Map<string, View> {
+    const scene = this.scene!;
+    const { film } = scene;
+    const views = new Map<string, View>();
+    // At the frame itself, and when the shutter opens and closes.
+    const moments = [F, ...this.#shutter(F)].map((T): Moment => ({ T, F }));
+    const visit = (all: Array<Drawn[] | null | undefined>, toFrame: Mat4, only: ReadonlySet<string> | null, target: Target, flat: boolean, more: number, page: View | null, cuts = false) => {
+      for (const [i, node] of (all[0] ?? []).entries()) {
+        const inside = !only || only.has(node.id);
+        // At its first and last frame a layer is not there yet, or no more, a little earlier or later. The others then have another place in the list.
+        const twins = all.map((list) => (list?.[i]?.id === node.id && list[i]!.copy === node.copy && list[i]!.match === node.match ? list[i]! : list?.find((other) => other.id === node.id && other.copy === node.copy && other.match === node.match) ?? null));
+        const matrix = multiply(toFrame, node.matrix);
+        const reach = more + this.#room(node, Math.max(...scaleAt(matrix, 0, 0)) || scale);
+        const still = flat && twins.every((twin) => !twin || twin.matrix.every((v, k) => Math.abs(v - node.matrix[k]!) < 1e-5));
+        const use: Use = { matrix, still, more: reach, target };
+        if (page && node.layer.type === 'element') page.elements.push({ ...use, node, apart: cuts || !!only?.has(node.id) || twins.some((twin) => twin && !twin.rest), seen: inside && node.opacity > 1e-4 });
+        if (node.opacity <= 1e-4 || (!inside && !(node.children && holds(node, only!)))) continue;
+        const mattes = twins.map((twin, k) => twin && scene.matteOf(twin, moments[k]!));
+        if (mattes[0]) visit(mattes, toFrame, null, target, flat, more, page, true);
+        let own = page;
+        if (node.layer.type === 'web') {
+          const key = viewKey(node);
+          const view = views.get(key);
+          if (view) view.uses.push(use); else views.set(key, { node, uses: [use], elements: [] });
+          own = views.get(key)!;
+        }
+        if (!node.children) continue;
+        if (node.picture) { const [matrixIn, by, size] = this.#filmed(node, matrix); visit(twins.map((twin) => twin?.children), matrixIn, inside ? null : only, { ...target, x: 0, y: 0, surface: { ...target.surface, width: size[0] * by, height: size[1] * by } }, false, reach, own); } else visit(twins.map((twin) => twin?.children), toFrame, inside ? null : only, target, flat, reach, own);
+      }
+    };
+    const toFrame: Mat4 = [scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, 1, 0, (film.width * scale) / 2, (film.height * scale) / 2, 0, 1];
+    visit(moments.map((moment) => scene.frame(moment)), toFrame, only ?? null, { surface: { width, height } as Surface, x: 0, y: 0 }, true, 0, null);
+    return views;
+  }
+
+  /** What to ask of a page for the ways in which it is seen. Null when it is outside of the picture. */
+  #sightOf({ node, uses, elements }: View): Sight | null {
+    const { props, geometry: { box }, layer } = node;
+    const [W, H] = [box.right - box.left, box.bottom - box.top];
+    if (W < 0.5 || H < 0.5) return null;
+    const { width, height } = node.look!;
+    const fill = layer.fill === undefined && /^https?:/i.test(String(props.src)) ? '#ffffff' : (props.fill as Rgba)[3] > 0 ? formatColor(props.fill as Rgba) : undefined;
+    const apart = new Set(elements.filter((one) => one.apart).map((one) => one.node.id));
+    const sight: Sight = { ...node.look!, cells: this.#cellsOf(uses, box, [W / width, H / height], fill), hide: [...new Set([...apart, ...(node.away ?? [])])].sort() };
+    for (const id of apart) {
+      const all = elements.filter((one) => one.node.id === id && one.seen);
+      if (!all.length) continue;
+      const parts = all.some((one) => one.node.parts?.length) ? (['box', 'text'] as const).filter((part) => part === 'text' || all.some((one) => one.node.spot!.boxed)) : [undefined];
+      const middle = ({ spot }: Drawn) => [spot!.x + spot!.width / 2, spot!.y + spot!.height / 2] as const;
+      // Each by itself, right for its pixels, if none of them moves.
+      const exact = uses.length === 1 && all.length <= 24 && new Set(all.map((one) => one.node.match)).size === all.length && all.every((one) => one.node.spot!.width > 0 && one.still && lies(one.matrix) && !one.node.parts?.length);
+      if (exact) for (const { node: one, matrix: m, more, target: { surface } } of all) {
+        const [cx, cy] = middle(one);
+        const edge = Math.min(1400, 32 * Math.ceil(more / 32));
+        const [kx, ky, x0, y0] = [m[0]!, m[5]!, m[12]! - m[0]! * cx, m[13]! - m[5]! * cy].map((v) => Number(v.toFixed(5))) as [number, number, number, number];
+        sight.cells.push({ id, index: one.match!, kx, ky, x0, y0, within: [-edge, -edge, surface.width + edge, surface.height + edge] });
+      } else {
+        const close = Math.min(64, Math.max(...all.map(({ node: one, matrix }) => closeness(matrix, one.geometry.box))));
+        let by = Math.max(0.05, step(close * (this.hurry ? 1 : 1.4)));
+        let within: Cell['within'] = [-1e5, -1e5, 1e5, 1e5];
+        const most = Math.max(...all.flatMap(({ node: { spot } }) => [spot!.width, spot!.height])) + 100;
+        if (most * by > 4096) {
+          // Only what is seen of them.
+          let part: Box | null = null;
+          for (const { node: one, matrix, more, target } of all) {
+            const [cx, cy] = middle(one);
+            const b = one.geometry.box;
+            const seen = seenPart(matrix, { left: b.left - 200, top: b.top - 200, right: b.right + 200, bottom: b.bottom + 200 }, wider(target, more));
+            if (seen) part = join(part, { left: seen.left + cx, top: seen.top + cy, right: seen.right + cx, bottom: seen.bottom + cy });
+          }
+          if (!part) continue;
+          while (Math.max(part.right - part.left, part.bottom - part.top) * by > 6000) by /= Math.SQRT2;
+          within = [Math.floor((part.left * by - 64) / 256) * 256, Math.floor((part.top * by - 64) / 256) * 256, Math.ceil((part.right * by + 64) / 256) * 256, Math.ceil((part.bottom * by + 64) / 256) * 256];
+        }
+        for (const part of parts) sight.cells.push({ id, ...(part && { part }), kx: by, ky: by, x0: 0, y0: 0, within });
+      }
+    }
+    // Without anything to be seen, nobody has to ask for a picture.
+    return sight.cells.length ? sight : null;
+  }
+
+  /** How the page itself is drawn for the ways in which it is seen. */
+  #cellsOf(uses: Use[], box: Box, by: [x: number, y: number], fill: string | undefined): Cell[] {
+    const [{ matrix: m, still, more, target }] = uses as [Use];
+    const [W, H] = [box.right - box.left, box.bottom - box.top];
+    const { surface } = target;
+    if (uses.length === 1 && still && lies(m)) {
+      const edge = Math.min(1400, 32 * Math.ceil(more / 32));
+      const [kx, ky, x0, y0] = [m[0]! * by[0], m[5]! * by[1], m[12]! - (m[0]! * W) / 2, m[13]! - (m[5]! * H) / 2].map((v) => Number(v.toFixed(5))) as [number, number, number, number];
+      if (x0 + m[0]! * W < -edge || y0 + m[5]! * H < -edge || x0 > surface.width + edge || y0 > surface.height + edge) return [];
+      if (Math.max(surface.width, surface.height) + 2 * edge <= this.gl.maxSize) return [{ kx, ky, x0, y0, within: [-edge, -edge, surface.width + edge, surface.height + edge], ...(fill && { fill }) }];
+    }
+    const close = Math.min(64, Math.max(...uses.map(({ matrix }) => closeness(matrix, box))));
+    let part: Box | null = null;
+    for (const use of uses) part = join(part, seenPart(use.matrix, box, wider(use.target, use.more)));
+    if (!part) return [];
+    for (let size = Math.max(0.05, step(close * (this.hurry ? 1 : 1.4))); ; size /= Math.SQRT2) {
+      const [kx, ky] = [size * by[0], size * by[1]];
+      const whole: Cell['within'] = [0, 0, Math.ceil(W * size), Math.ceil(H * size)];
+      let within = whole;
+      if (Math.max(whole[2], whole[3]) > 4096) {
+        // Only what is seen, in large steps, so that it lasts for a while when the camera moves.
+        const [left, top, right, bottom] = [(part.left - box.left) * size, (part.top - box.top) * size, (part.right - box.left) * size, (part.bottom - box.top) * size];
+        const [mx, my] = [64 + (right - left) * 0.1, 64 + (bottom - top) * 0.1];
+        within = [Math.max(0, Math.floor((left - mx) / 256) * 256), Math.max(0, Math.floor((top - my) / 256) * 256), Math.min(whole[2], Math.ceil((right + mx) / 256) * 256), Math.min(whole[3], Math.ceil((bottom + my) / 256) * 256)];
+      }
+      if (Math.max(within[2] - within[0], within[3] - within[1]) > this.gl.maxSize) continue;
+      return [{ kx, ky, x0: 0, y0: 0, within, ...(fill && { fill }) }];
+    }
+  }
+
+  /** The picture of a page in the present drawing. */
+  #shotOf(page: Drawn): Shot | null {
+    let shot = this.#shots.get(page);
+    if (shot === undefined) {
+      const sight = this.#sights.get(viewKey(page));
+      shot = sight ? this.live.shot(page.place, sight) : null;
+      this.#shots.set(page, shot);
+    }
+    return shot;
+  }
+
+  #lookAtPages({ T, scale, only, next }: RenderOptions, width: number, height: number) {
+    this.live.begin();
+    this.live.patient = this.patient;
+    this.#scale = scale;
+    this.#sights.clear();
+    this.#shots = new WeakMap();
+    for (const [key, view] of this.#views({ T, scale, only }, width, height)) {
+      const sight = this.#sightOf(view);
+      if (!sight) continue;
+      this.#sights.set(key, sight);
+      this.live.shot(view.node.place, sight);
+      this.live.ahead(view.node.place, sight, next ?? (this.clips === 'ahead' && this.hurry ? [1, 2, 3] : []));
+    }
+  }
+
+  /** What is in a page at a moment, in film pixels, or null when the page is not in the film then. */
+  async pageAt(T: number, id: string, within?: string): Promise<PageThen | null> {
+    const find = (nodes: Drawn[], outer: Mat4): { node: Drawn; matrix: Mat4 } | null => {
+      for (const node of nodes) {
+        const matrix = multiply(outer, node.matrix);
+        if (node.id === id && node.look) return { node, matrix };
+        const inner = node.children && find(node.children, node.picture ? matrix : outer);
+        if (inner) return inner;
+      }
+      return null;
+    };
+    const found = find(this.scene!.frame({ T, F: T }), IDENTITY);
+    if (!found) return null;
+    const { node: { look, place, geometry: { box } }, matrix } = found;
+    const outline = await this.live.outline(place, look!, within);
+    return { id, t: look!.t, width: look!.width, height: look!.height, ...outline, items: outline.items.map((item) => {
+      const [x, y] = [box.left + item.x, box.top + item.y];
+      return { ...item, box: cover(matrix, { left: x, top: y, right: x + item.width, bottom: y + item.height }, { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 }) };
+    }) };
+  }
+
+  /** Finds out where the elements of pages are at many moments, before somebody asks what is where. */
+  async scout(times: Iterable<number>): Promise<void> {
+    if (!this.#hasElements) return;
+    const list = [...times];
+    for (let turn = 0; turn < 8; turn++) {
+      this.live.begin();
+      for (const T of list) this.scene!.frame({ T, F: T });
+      if (!this.live.missed) return;
+      await this.live.wait();
+    }
+  }
+
+  /** The pictures there are of an element, and where they lie in its own pixels. */
+  *#pieces(node: Drawn): Generator<{ rect: Box; uv: number[]; edge: number[]; cell: Cell; texture: WebGLTexture }> {
+    const shot = node.page && this.#shotOf(node.page);
+    if (!shot || !node.spot) return;
+    const { x, y, width, height } = node.spot;
+    const [cx, cy] = [x + width / 2, y + height / 2];
+    for (const piece of shot.pieces) {
+      const cell = shot.cells[piece.cell]!;
+      const sheet = shot.sheets[piece.sheet];
+      if (cell.id !== node.id || piece.index !== node.match || !sheet) continue;
+      const { kx, ky, x0, y0 } = cell;
+      const [ox, oy] = [piece.at[0] - piece.x + x0, piece.at[1] - piece.y + y0];
+      yield {
+        cell, texture: sheet.texture,
+        rect: { left: (piece.x - x0) / kx - cx, top: (piece.y - y0) / ky - cy, right: (piece.x + piece.width - x0) / kx - cx, bottom: (piece.y + piece.height - y0) / ky - cy },
+        uv: [(cx * kx + ox) / sheet.width, (cy * ky + oy) / sheet.height, kx / sheet.width, ky / sheet.height],
+        edge: [(piece.at[0] + 0.5) / sheet.width, (piece.at[1] + 0.5) / sheet.height, (piece.at[0] + piece.width - 0.5) / sheet.width, (piece.at[1] + piece.height - 0.5) / sheet.height],
+      };
+    }
+  }
+
+  /** An element that was lifted out of its page: one picture, or its letters, words or lines, each by itself. */
+  #element(node: Drawn, target: Target, matrix: Mat4, opacity: number) {
+    if (this.live.missed && !this.#shotOf(node.page!)) this.hole = true;
+    for (const { rect, uv, edge, cell, texture } of this.#pieces(node)) {
+      if (cell.part !== 'text' || !node.parts) {
+        this.#draw(target, [instance(aPixelMore(rect, matrix), uv, plane(matrix), [opacity, 0, node.tint, 0], node.color)], { uKind: 1, uTex: texture, uBox: list(rect), uHalf: [(rect.right - rect.left) / 2, (rect.bottom - rect.top) / 2], uRadius: 0, uBoil: [0, 1, 0], uEdge: edge });
+        continue;
+      }
+      const instances = node.parts.flatMap((part) => {
+        if (part.opacity <= 1e-4) return [];
+        const own = roomOf(node.geometry, part.kind, part.index);
+        const soft = part.blur * 1.6;
+        const wide = { left: own.left - soft, top: own.top - soft, right: own.right + soft, bottom: own.bottom + soft };
+        // What lies beside it on the sheet must not shine into a soft part.
+        const only = soft ? { left: uv[0]! + own.left * uv[2]!, top: uv[1]! + own.top * uv[3]!, right: uv[0]! + own.right * uv[2]!, bottom: uv[1]! + own.bottom * uv[3]! } : null;
+        return [instance(wide, uv, plane(part.matrix ? multiply(matrix, part.matrix) : matrix), [opacity * part.opacity, (part.blur / 2) * cell.kx, part.color ? part.tint : node.tint, part.clip ? 1 : 0], part.color ?? node.color, part.clip ? plane(part.matrix ?? IDENTITY) : null, part.clip ?? only)];
+      });
+      this.#draw(target, instances, { uKind: 1, uTex: texture, uBox: [-1e5, -1e5, 1e5, 1e5], uHalf: [1e5, 1e5], uRadius: 0, uBoil: [0, 1, 0], uEdge: edge });
+    }
+  }
+
+  /** Draws a page where its layer is. */
+  #page(target: Target, matrix: Mat4, node: Drawn, shot: Shot, opacity: number) {
+    const { box } = node.geometry;
+    const [bx, by] = [shot.width / (box.right - box.left), shot.height / (box.bottom - box.top)];
+    for (const piece of shot.pieces) {
+      const { kx, ky, x0, y0, id } = shot.cells[piece.cell]!;
+      const sheet = shot.sheets[piece.sheet];
+      if (id || !sheet) continue;
+      const [ox, oy] = [piece.at[0] - piece.x, piece.at[1] - piece.y];
+      // The last pixels at the edges of the page are only half covered. The layer has a soft edge of its own.
+      const [left, top] = [Math.max(piece.x, Math.ceil(x0 - 1e-3)) + 0.5, Math.max(piece.y, Math.ceil(y0 - 1e-3)) + 0.5];
+      const [right, bottom] = [Math.min(piece.x + piece.width, Math.floor(x0 + shot.width * kx + 1e-3)) - 0.5, Math.min(piece.y + piece.height, Math.floor(y0 + shot.height * ky + 1e-3)) - 0.5];
+      const uv = [(-box.left * bx * kx + x0 + ox) / sheet.width, (-box.top * by * ky + y0 + oy) / sheet.height, (bx * kx) / sheet.width, (by * ky) / sheet.height];
+      this.#draw(target, [instance(aPixelMore(box, matrix), uv, plane(matrix), [opacity, 0, node.tint, 0], node.color)], { uKind: 1, uTex: sheet.texture, uBox: list(box), uHalf: [(box.right - box.left) / 2, (box.bottom - box.top) / 2], uRadius: Math.max(0, node.props.radius ?? 0), uBoil: [0, 1, 0], uEdge: [(left + ox) / sheet.width, (top + oy) / sheet.height, (Math.max(left, right) + ox) / sheet.width, (Math.max(top, bottom) + oy) / sheet.height] });
     }
   }
 
@@ -658,6 +979,12 @@ export class Projector {
       }
     };
     visit(this.scene!.frame({ T, F: T }));
+    if (!this.#hasPages) return;
+    const { film } = this.scene!;
+    for (const view of this.#views({ T, scale: this.#scale }, Math.round(film.width * this.#scale), Math.round(film.height * this.#scale)).values()) {
+      const sight = this.#sightOf(view);
+      if (sight) { this.live.soon(view.node.place, sight); this.live.ahead(view.node.place, sight, [1, 2]); }
+    }
   }
 
   #shader(node: Drawn, target: Target, matrix: Mat4, opacity: number) {
@@ -668,6 +995,14 @@ export class Projector {
     const all: Box = { left: target.x, top: target.y, right: target.x + target.surface.width, bottom: target.y + target.surface.height };
     const area = areaOf(cover(matrix, node.geometry.box, all), 1, all);
     if (!area) return;
+    if (target.coded) {
+      const own = this.gl.surface(area[2], area[3]);
+      this.#shader(node, { surface: own, x: area[0], y: area[1] }, matrix, opacity);
+      this.gl.blend('over');
+      this.#onto(own, area, target, 1, 0, {});
+      this.gl.release(own);
+      return;
+    }
     try {
       this.gl.pass(shaderLayer(node.props.code, Object.fromEntries(usable.map(([name, v]) => [name, Array.isArray(v) ? 'vec3' : 'float']))), { ...Object.fromEntries(usable.map(([name, v]) => [name, Array.isArray(v) ? v.slice(0, 3) : Number(v)])), uArea: area, uFwd: plane(matrix), uInv: inverse, uBox: list(node.geometry.box), uScale: Math.max(...scaleAt(matrix)), uTime: node.inner / 1000, uFrame: Math.round((this.#moment.F * this.scene!.film.fps) / 1000), uOpacity: opacity }, target.surface, [area[0] - target.x, area[1] - target.y, area[2], area[3]]);
     } catch (error) { this.problems.set(`${node.id}.code`, (error as Error).message); }
@@ -683,7 +1018,7 @@ export class Projector {
     const { gl } = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.surface.frame);
     gl.viewport(0, 0, target.surface.width, target.surface.height);
-    this.gl.use(this.gl.program(LEAF, LEAF_VERTEX), { ...uniforms, uView: [target.x, target.y, target.surface.width, target.surface.height] });
+    this.gl.use(this.gl.program(LEAF, LEAF_VERTEX), { ...uniforms, uCoded: !!target.coded, uView: [target.x, target.y, target.surface.width, target.surface.height] });
     gl.bindVertexArray(this.#vertices);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.#buffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(instances.flat()), gl.STREAM_DRAW);
@@ -802,9 +1137,19 @@ export class Projector {
   /** Draws, waits for what was missing, and draws again until nothing is. */
   async exact(options: RenderOptions): Promise<Surface> {
     for (let turn = 0; ; turn++) {
+      if (this.#hasPages) {
+        // The pages come first, so that the picture has to be put together only once.
+        const { width, height } = this.scene!.film;
+        for (let i = 0; i < 4; i++) {
+          this.#lookAtPages(options, Math.round(width * options.scale), Math.round(height * options.scale));
+          if (!this.live.missed) break;
+          await this.live.wait();
+        }
+      }
       const picture = this.render(options);
-      if (!this.lacks || turn > 20) return picture;
+      if (!this.lacks || (turn > 20 && !this.live.missed)) return picture;
       this.gl.release(picture);
+      if (turn > 20) throw new Error(`a page could not be drawn at ${(options.T / 1000).toFixed(3)} s: it changes again and again`);
       await this.settle();
     }
   }
@@ -825,12 +1170,28 @@ function same(a: Drawn, b: Drawn): boolean {
 const list = (b: Box): number[] => [b.left, b.top, b.right, b.bottom];
 const visible = (paint: Paint): boolean => (Array.isArray(paint) ? paint[3] > 0 : paint.stops.some(([, c]) => c[3] > 0));
 const holds = (node: Drawn, only: ReadonlySet<string>): boolean => !!node.children?.some((c) => only.has(c.id) || holds(c, only));
-const plain = (values: unknown): unknown => values;
-const hashes = new WeakMap<Layer, string>();
-function hashOf(layer: Layer): string {
-  let hash = hashes.get(layer);
-  if (!hash) { let h = 5381; for (const c of JSON.stringify([layer.html, layer.component])) h = ((h * 33) ^ c.charCodeAt(0)) >>> 0; hashes.set(layer, (hash = h.toString(36))); }
-  return hash;
+/** The same page at the same moment, told the same, is drawn once, however often it is seen. */
+const viewKey = ({ id, inner, props }: Drawn): string => `${id} ${inner.toFixed(3)} ${JSON.stringify(props.values)}`;
+
+/** Whether something lies flat, straight and upright in the picture. What depth would do does not matter to a flat thing. */
+const lies = (m: Mat4): boolean => [1, 3, 4, 7].every((i) => Math.abs(m[i]!) < 1e-6) && Math.abs(m[15]! - 1) < 1e-6 && m[0]! > 0 && m[5]! > 0;
+/** How large a pixel of it is seen at most. */
+const closeness = (matrix: Mat4, box: Box): number => Math.max(...[[0, 0], [box.left, box.top], [box.right, box.top], [box.left, box.bottom], [box.right, box.bottom]].map(([x, y]) => Math.max(...scaleAt(matrix, x, y))));
+const wider = ({ surface, x, y }: Target, more: number): Target => ({ surface: { ...surface, width: surface.width + 2 * more, height: surface.height + 2 * more }, x: x - more, y: y - more });
+
+/** What of the picture of a text belongs to a letter, a word or a line of it: as far as the middle between it and its neighbours. */
+function roomOf({ glyphs, words, lines }: Geometry, kind: 'glyph' | 'word' | 'line', i: number): Box {
+  const all = { glyph: glyphs, word: words, line: lines }[kind]!;
+  const { box, line } = all[i]!;
+  const row = lines![line]!.box;
+  const high = row.bottom - row.top;
+  const [before, after] = [all[i - 1], all[i + 1]];
+  const [above, below] = [lines![line - 1]?.box, lines![line + 1]?.box];
+  const beside = (one: TextPart | undefined) => (one && one.line === line && kind !== 'line' ? one.box : null);
+  return {
+    left: beside(before) ? (beside(before)!.right + box.left) / 2 : box.left - high * 0.35, right: beside(after) ? (beside(after)!.left + box.right) / 2 : box.right + high * 0.35,
+    top: above && above.top < row.top && Math.abs(row.top - above.bottom) < high ? (above.bottom + row.top) / 2 : row.top - high * 0.35, bottom: below && below.top > row.top && Math.abs(below.top - row.bottom) < high ? (below.top + row.bottom) / 2 : row.bottom + high * 0.35,
+  };
 }
 
 /** A box with room for the soft edge of the last pixel, on each side by that side's own scale. */

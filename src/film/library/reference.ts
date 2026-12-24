@@ -15,7 +15,10 @@ export const TYPE_NOTES: Record<LayerType, string> = {
   video: 'a clip from the media',
   cels: 'drawings one after another: animation frame by frame',
   shader: 'a picture worked out for every pixel by GLSL code',
-  web: 'HTML and CSS, or a React component',
+  web: 'a live web page or a piece of one: HTML, CSS and JavaScript, a React component, a project of files, or a website',
+  element: 'a part of the page it lies in, found by a selector: moved, lifted out, restyled or rewritten by the film',
+  act: 'what a person does in the page it lies in: click, hover, type, press, scroll, drag, choose. The page answers as it would to anybody',
+  pointer: 'the mouse pointer of the page it lies in, or a finger: it goes from act to act by itself',
   group: 'layers that move, fade and play together; with a camera inside, a scene of its own',
   adjust: 'its effects change everything behind it',
   camera: 'looks at the film, or at the group it is in: pans, zooms, depth, focus',
@@ -35,7 +38,7 @@ const KEYS = 'Everything can move unless it says "fixed": give it keys [[time, v
 
 function typePage(type: LayerType): string {
   const own = TYPES[type] as Record<string, Spec>;
-  const shown = !['sound', 'camera', 'adjust'].includes(type);
+  const shown = !['sound', 'camera', 'adjust', 'act', 'pointer'].includes(type);
   const more: Partial<Record<LayerType, string>> = {
     text: 'Fonts: library "fonts". Letters, words and lines one after another: library "units". A line of text is only wrapped when width is set.',
     shape: 'A path is drawn around its own 0,0. Keys on path morph it: keep the number and order of the points. To draw a line on: {"move": "draw", "on": id}.',
@@ -47,7 +50,10 @@ function typePage(type: LayerType): string {
     cels: 'Add drawings with {"draw": id, "at": time, "svg": "<svg …>"}. library "drawing" shows how.',
     sound: 'A made sound lands with its loudest moment on lands, so {"add": {"type": "sound", "make": "impact", "lands": "drop"}} sits exactly on the marker. role decides who gives way: music ducks under voice.',
     shader: 'Write vec4 paint(vec2 p, vec2 uv, float t). p is film pixels from the middle, uv 0 to 1 from the top left, t seconds. Return linear light and alpha; the colour is not multiplied by alpha. Entries of values arrive as uniforms of the same name: numbers as float, colours as vec3. Helpers: rand(p), noise(p) and fbm(p), 0 to 1, for vec2 or vec3; fbm(vec3, octaves); turn(angle) is a mat2; mixColor(a, b, share) mixes as the eye sees; edge(d) is 1 inside and 0 outside of a distance in pixels, with a smooth border; uScale is output pixels per film pixel.',
-    web: 'CSS animations follow the film’s time.',
+    web: 'All of it runs by the film’s time. measure "page" lists what is in it. Its layers are parts of the page (element), what a person does there (act), and a pointer: {"add": {…}, "in": id}. library "web-pages" tells how.',
+    element: 'Goes into a web layer: {"add": {"type": "element", "select": ".cta"}, "in": "page"}. x, y, scale and the rest count from where the page has it. library "web-pages" tells how.',
+    act: 'Goes into a web layer, times counting in the page. library "web-pages" tells how.',
+    pointer: 'Goes into a web layer, one for each. It needs nothing but the acts beside it.',
   };
   return [`${type}: ${TYPE_NOTES[type]}`, more[type] ?? '', shown || type !== 'adjust' ? KEYS : '', '', table(own), ...(shown ? ['', 'It also has everything in library "common": place, size, rotation, opacity, blur, blend, matte, path, clock, copies, effects.'] : type === 'camera' ? ['  x, y, z, rotation, rotationX, rotationY  as other layers have them'] : [])].filter((line, i, all) => line || all[i - 1]).join('\n');
 }

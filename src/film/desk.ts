@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { basename, join } from 'node:path';
-import { brokenBy } from './check-value.ts';
+import { brokenBy, strayBy } from './check-value.ts';
 import { applyEdits, EditError, someOf } from './edit.ts';
 import { isTrack, walk, type Film } from './format.ts';
 import { applyChanges, describe, differences, equal, reversed, type Change } from './history.ts';
@@ -252,7 +252,7 @@ export class Desk extends EventEmitter<Events> {
     const changes = differences(this.film, film);
     if (by) this.#allowed(by, changes);
     if (!changes.length && clashes.length) throw new EditError(`Step ${step.id} cannot be ${undone ? 'taken back' : 'done again'}: ${clashes.join(', ')} changed since`);
-    const broken = changes.some((c) => c.kind === 'film') ? brokenBy(this.film, film) : [];
+    const broken = changes.some((c) => c.kind === 'film') ? brokenBy(this.film, film) : strayBy(this.film, film);
     if (broken.length) throw new EditError(`Step ${step.id} cannot be ${undone ? 'taken back' : 'done again'} by itself: ${someOf(broken.map((f) => f.where))} would be left without something ${broken.length > 1 ? 'they use' : 'it uses'}. Change that first`);
     this.#open = null;
     step.undone = undone || undefined;

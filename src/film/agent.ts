@@ -7,11 +7,12 @@ import type { Finding } from './draw/check.ts';
 import type { Claimed, Outcome } from './draw/expect.ts';
 import type { LookParams, Region } from './draw/look.ts';
 import type { Seen, Track } from './draw/measure.ts';
+import type { PageThen } from './draw/projector.ts';
 import type { Colors } from './draw/pixels.ts';
 import { applyEdits, type Edit } from './edit.ts';
 import { happenings } from './events.ts';
 import { FORMATS } from './export.ts';
-import { isTrack, LOUDNESS, newFilm, usersOf, walk, type Film, type Layer, type Media } from './format.ts';
+import { isTrack, LOUDNESS, newFilm, usersOf, walk, type Film, type Layer, type Media, isWebsite } from './format.ts';
 import { matchTo, RECORDED, saveCube, setRecorded, setView } from './host/colour.ts';
 import { addMedia, runTool, TOOLBOX } from './host/toolbox.ts';
 import type { Rig } from './host/rig.ts';
@@ -20,7 +21,8 @@ import { describeTrack } from './motion.ts';
 import { around, clipsAround, moments, outline, summary, writeLayer } from './outline.ts';
 import { filmTime, innerOf, type Inner } from './pace.ts';
 import { assignRoles, buildPalette, HARMONIES, type Harmony, type Palette, type Shade } from './palette.ts';
-import { spark, tellBox, tellChange, tellColors, tellGaps, tellHeard, underneath, when, whole } from './tell.ts';
+import { spark, tellBox, tellChange, tellColors, tellGaps, tellHeard, tellPage, tellRemarks, underneath, when, whole } from './tell.ts';
+import type { Remark } from './web/talk.ts';
 import { crossingsOf } from './transitions.ts';
 import type { Job, Member, Place, Workshop } from './workshop.ts';
 
@@ -28,7 +30,7 @@ export const INSTRUCTIONS = `Jatraa is a motion design studio that you work with
 
 You cannot watch the film, so ask for evidence: look gives pictures, measure gives numbers, check finds faults and tries what you claim.
 
-Order of work: film (what is there), library "start" (the edit language; read it before your first edit), library "procedure" (from an idea to a finished film). Then plan, values and markers; stills; motion; sound; look and measure after each step; check; export. Footage is cut on tracks: library "cutting".
+Order of work: film (what is there), library "start" (the edit language; read it before your first edit), library "procedure" (from an idea to a finished film). Then plan, values and markers; stills; motion; sound; look and measure after each step; check; export. Footage is cut on tracks: library "cutting". Websites and interfaces: library "web-pages".
 
 Times are milliseconds, "1.5s", "36f" or a marker such as "drop+200". Positions are film pixels from the middle of the frame, x to the right, y down.
 
@@ -90,10 +92,12 @@ class Call {
     this.desk.looked(this.guest, `Compared ${s(T)} before and after`, this.rig.keep({ type: 'image/webp', body: Buffer.from(picture, 'base64') }));
     return [{ type: 'image', data: picture, mimeType: 'image/webp' }, ...text(share ? `${(share * 100).toFixed(share < 0.01 ? 2 : 0)}% of the picture differs at ${when(T, film.fps)}` : `The picture at ${when(T, film.fps)} is the same as before`)];
   }
-  /** What could not be drawn since the film was loaded. */
-  async problems(film = this.film): Promise<string[]> {
-    const { problems } = await this.rig.ask<{ problems: Record<string, string> }>('problems', {}, { film, signal: this.signal });
-    return Object.entries(problems).map(([key, why]) => `${key}: ${why}`);
+  /** What could not be drawn since the film was loaded, and what went wrong in pages that could. */
+  async faults(film = this.film): Promise<string[]> {
+    const { problems, remarks } = await this.rig.ask<{ problems: Record<string, string>; remarks: Record<string, Remark[]> }>('problems', {}, { film, signal: this.signal });
+    const broken = Object.entries(problems).map(([key, why]) => `  ${key}: ${why}`);
+    const said = Object.entries(remarks).flatMap(([id, list]) => tellRemarks(list, isWebsite([...walk(film.layers)].find(({ layer }) => layer.id === id)?.layer)).map((line) => `  ${id}, ${line}`));
+    return [...(broken.length ? ['CANNOT BE DRAWN', ...broken.slice(0, 6)] : []), ...(said.length ? ['WENT WRONG IN A PAGE', ...said.slice(0, 8)] : [])];
   }
 }
 
@@ -127,7 +131,10 @@ async function whereNow(call: Call, ids: string[]): Promise<string[]> {
   const all = lives(film);
   // Footage on a track that was not moved in the frame fills it: when it is seen says more than where.
   const fills = (layer: Layer) => isTrack(layer) || (['video', 'image'].includes(layer.type) && all.get(layer.id)!.inside.length && !['x', 'y', 'scale', 'scaleX', 'scaleY', 'rotation', 'pin', 'along'].some((name) => layer[name] !== undefined));
-  const shown = ids.filter((id) => { const layer = call.layers([id])[0]!; const life = all.get(id)!; return !['sound', 'camera', 'adjust'].includes(layer.type) && !fills(layer) && !layer.hidden && life.end > life.start; }).slice(0, 12);
+  // What is done in a page has no place of its own. The page is played past it, so that it can say what did not work.
+  const done = ids.filter((id) => call.layers([id])[0]!.type === 'act').map((id) => all.get(id)!.end);
+  if (done.length) await call.rig.ask('seen', { T: Math.min(film.length - 1000 / film.fps, Math.max(...done) + 1000 / film.fps) }, { film, signal: call.signal });
+  const shown = ids.filter((id) => { const layer = call.layers([id])[0]!; const life = all.get(id)!; return !['sound', 'camera', 'adjust', 'act'].includes(layer.type) && !fills(layer) && !layer.hidden && life.end > life.start; }).slice(0, 12);
   if (!shown.length) return [];
   const left = new Map(shown.map((id) => [id, atRest(film, id, all)]));
   const lines: string[] = [];
@@ -137,9 +144,25 @@ async function whereNow(call: Call, ids: string[]): Promise<string[]> {
     const here = seen.filter((w) => left.has(w.id));
     if (here.length) lines.push(`At ${when(T, film.fps)}`, ...here.map((w) => `  ${tellBox(w, film)}`));
     for (const w of here) left.delete(w.id);
-    for (const [id, own] of left) if (own === T) left.delete(id); // not there, although it should be: check tells why
+    for (const [id, own] of left) if (own === T) {
+      left.delete(id); // not there, although it should be: check tells why
+      const layer = call.layers([id])[0]!;
+      if (layer.type === 'element') lines.push(`  ${id} is not in its page at ${when(T, film.fps)}: nothing there fits ${String(layer.select ?? '')}. measure "page" lists what does`);
+    }
   }
   return lines;
+}
+
+/** What is in the web pages of a moment. */
+async function pagesAt(call: Call, T: number, ids?: string[], within?: string): Promise<PageThen[]> {
+  const { film } = call;
+  const all = [...walk(film.layers)].map(({ layer }) => layer).filter((layer) => layer.type === 'web');
+  if (!all.length) throw new EditError('There is no web page in this film. library "web-pages" tells how to make one');
+  const other = ids?.find((id) => !all.some((layer) => layer.id === id));
+  if (other) throw new EditError(`${other} is no web page. There ${all.length === 1 ? 'is' : 'are'} ${all.map((layer) => layer.id).join(', ')}`);
+  const pages = await call.rig.ask<PageThen[]>('page', { T, layers: ids ?? all.filter((layer) => !layer.hidden).map((layer) => layer.id), within }, { film, signal: call.signal });
+  if (!pages.length) { const alive = lives(film); throw new EditError(`No web page is in the film at ${T} ms. ${all.map(({ id }) => `${id} is there from ${Math.round(alive.get(id)!.start)} to ${Math.round(alive.get(id)!.end)}`).join(', ')}`); }
+  return pages;
 }
 
 /** Turns {"fit": id, "width": n} into a size or a scale, which only the camera can find out. */
@@ -306,8 +329,8 @@ Answers with what changed, where the layers are now, and what cannot be drawn.`,
       if (dry) return text([lines.length ? 'It would work and change:' : 'It would work, but change nothing', ...lines.map((l) => `  ${l}`), ...said].join('\n'));
       if (!step) return text(['Nothing changed: the film was like that already', ...said].join('\n'));
       return call.during(`${step.what}`, null, async () => {
-        const [places, faults, clips] = [await whereNow(call, touched), await call.problems(), clipsAround(film, touched, before)];
-        const out = text([`Step ${step.id}: ${step.what}`, ...lines.map((l) => `  ${l}`), ...said, ...(faults.length ? ['CANNOT BE DRAWN', ...faults.slice(0, 6).map((f) => `  ${f}`)] : []), ...(clips.length ? [`The clips around it now, the film lasting ${film.length} ms`, ...clips.map((l) => `  ${l}`)] : []), ...places].join('\n'));
+        const [places, faults, clips] = [await whereNow(call, touched), await call.faults(), clipsAround(film, touched, before)];
+        const out = text([`Step ${step.id}: ${step.what}`, ...lines.map((l) => `  ${l}`), ...said, ...faults, ...(clips.length ? [`The clips around it now, the film lasting ${film.length} ms`, ...clips.map((l) => `  ${l}`)] : []), ...places].join('\n'));
         if (see === undefined || see === false) return out;
         if (see !== true && (!Array.isArray(see) || see.length < 2)) return [...out, ...(await call.compare(before, call.time([see].flat()[0]!, 'see', film), film))];
         const all = lives(film);
@@ -325,13 +348,13 @@ Answers with what changed, where the layers are now, and what cannot be drawn.`,
   look: tool({
     description: `Pictures of the film. Without a time: a sheet of the moments that matter. at: one moment large, or a list. from and to: that stretch.
 as "onion": several moments in one frame; "trail": the way layers travel, a dot for each frame; "slice": one line of the picture over time, where a moving edge draws its easing curve; "before": a moment without and with a step; "scopes": waveform, parade, vectorscope and histogram of a moment, or of up to four next to each other, to match shots.
-around follows a layer closely, region shows a part, only draws just these layers, show adds boxes, the safe area or a grid with coordinates. reveal shows on which part of the picture an effect with a mask or a picked colour works.`,
+around follows a layer closely, region shows a part, only draws just these layers, show adds boxes, the safe area or a grid with coordinates; "elements" numbers what is in the web pages of one moment and lists what finds each. reveal shows on which part of the picture an effect with a mask or a picked colour works.`,
     input: {
       at: z.union([time, z.array(time).min(1).max(30)]).optional(), ...span, count: z.number().int().min(1).max(30).optional().describe('How many moments'),
       as: z.enum(['frames', 'onion', 'trail', 'slice', 'before', 'scopes']).optional(),
       layers: ids.optional().describe('For trail and onion: which layers'), only: ids.optional(), around: z.string().optional(),
       region: region.optional().describe('x, y, width, height; x and y are its top left corner, from the middle of the frame'),
-      show: z.array(z.enum(['boxes', 'safe', 'grid'])).optional(), reveal: z.string().optional().describe('An effect, such as "sky.grade": what it leaves alone turns grey'),
+      show: z.array(z.enum(['boxes', 'safe', 'grid', 'elements'])).optional(), reveal: z.string().optional().describe('An effect, such as "sky.grade": what it leaves alone turns grey'),
       line: z.array(z.number()).length(4).optional().describe('For slice: x1, y1, x2, y2. Usually across the middle'),
       step: z.number().int().optional().describe('For before: which step. Usually your last one'),
       width: z.number().int().min(200).max(2400).optional().describe('Of the whole picture, in pixels'),
@@ -373,23 +396,27 @@ around follows a layer closely, region shows a part, only draws just these layer
       const of = follow ? ` of ${follow}` : layers ? ` of ${layers.join(', ')}` : '';
       const said = as === 'scopes' ? `Looked at the scopes${of} at ${times.map(s).join(', ')}` : as === 'frames' ? `Looked at ${times.length === 1 ? s(times[0]!) : `${times.length} moments from ${s(a)} to ${s(b)}`}${of}` : `Looked at the ${as === 'slice' ? 'line over time' : as}${of} from ${s(a)} to ${s(b)}`;
       return call.during(said.replace('Looked', 'looking'), { from: a, to: b, ...(layers ?? (follow ? [follow] : null) ? { layers: layers ?? [follow!] } : {}) }, async () => {
-        const image = await call.picture(said, { mode: as, times, width: width ?? (times.length === 1 ? 1024 : undefined), layers, only, around: follow, region: part as Region | undefined, line: line as LookParams['line'], boxes: show?.includes('boxes'), safe: show?.includes('safe'), grid: show?.includes('grid'), reveal });
+        const pages = show?.includes('elements') ? await pagesAt(call, times[0]!) : [];
+        const tags = pages.flatMap(({ width: w, height: h, items }) => items.filter((item) => !item.away).map((item) => ({ box: item.box, wide: item.width * item.height > w * h * 0.6 }))).map(({ box, wide }, i) => ({ n: i + 1, box, wide }));
+        const image = await call.picture(said, { mode: as, times, ...(tags.length && { tags: tags.filter((tag) => !tag.wide).map(({ n, box }) => ({ n, box })) }), width: width ?? (times.length === 1 ? 1024 : undefined), layers, only, around: follow, region: part as Region | undefined, line: line as LookParams['line'], boxes: show?.includes('boxes'), safe: show?.includes('safe'), grid: show?.includes('grid'), reveal });
         const words = as === 'frames' || as === 'scopes' ? times.map((T) => { const near = around(film, T, 80); return `${when(T, film.fps)}${near ? `  ${near}` : ''}`; }).join('\n') : said;
-        const faults = await call.problems();
-        return [image, ...text([words, ...(faults.length ? ['CANNOT BE DRAWN', ...faults.slice(0, 6)] : [])].join('\n'))];
+        let next = 1;
+        const inPages = pages.flatMap((page) => { const lines = tellPage(page, next); next += page.items.filter((item) => !item.away).length; return lines; });
+        return [image, ...text([words, ...(pages.length ? ['In the pages, by the numbers in the picture; x and y are film pixels from the middle', ...inPages] : []), ...(await call.faults())].join('\n'))];
       });
     },
   }),
 
   measure: tool({
     description: `Exact numbers, cheaper and more certain than pictures.
-layers: where each is in the frame at a moment. motion: how layers move over a stretch, in words and numbers. values: every property at a moment, rules and values worked out. gaps: distances, paddings, what lines up. color: main colours, light, the levels on the scopes, casts, clipping, skin, colours at points. change: how much moves from frame to frame, still stretches, jumps. sound: loudness and mix of the film, or tempo, beats and hits of a sound.`,
+layers: where each is in the frame at a moment. page: what is in a web page then, with a selector for each part, its words, its place, and what can be clicked or typed into. motion: how layers move over a stretch, in words and numbers. values: every property at a moment, rules and values worked out. gaps: distances, paddings, what lines up. color: main colours, light, the levels on the scopes, casts, clipping, skin, colours at points. change: how much moves from frame to frame, still stretches, jumps. sound: loudness and mix of the film, or tempo, beats and hits of a sound.`,
     input: {
-      what: z.enum(['layers', 'motion', 'values', 'gaps', 'color', 'change', 'sound']),
+      what: z.enum(['layers', 'page', 'motion', 'values', 'gaps', 'color', 'change', 'sound']),
       at: time.optional(), ...span, layers: ids.optional().describe('Which ones. For sound: sound layers, or ids of media'),
       points: z.array(z.array(z.number()).length(2)).max(20).optional().describe('For color: [x, y] from the middle'), region: region.optional().describe('For color'),
+      within: z.string().optional().describe('For page: a selector. Everything in that part of it'),
     },
-    async run(call, { what, at, from, to, layers, points, region: part }) {
+    async run(call, { what, at, from, to, layers, points, region: part, within }) {
       const { film, rig, signal, desk, guest } = call;
       if (what !== 'sound') call.layers(layers);
       const last = film.length - 1000 / film.fps;
@@ -402,6 +429,10 @@ layers: where each is in the frame at a moment. motion: how layers move over a s
             const seen = whole(await rig.ask<Seen[]>('seen', { T: a }, { film, signal })).filter((w) => !layers || layers.includes(w.id));
             const missing = (layers ?? []).filter((id) => !seen.some((w) => w.id === id));
             return looked(`Layers at ${when(a, film.fps)}, back to front`, [...seen.slice(0, 80).map((w) => `  ${'  '.repeat(w.path.length)}${tellBox(w, film)}`), ...(missing.length ? [`Not in the picture then: ${missing.join(', ')}`] : [])]);
+          }
+          case 'page': {
+            const pages = await pagesAt(call, a, layers, within);
+            return looked(`In the ${pages.length > 1 ? 'pages' : 'page'} at ${when(a, film.fps)}. x and y are film pixels from the middle`, pages.flatMap((page) => tellPage(page)));
           }
           case 'gaps': {
             const seen = (await rig.ask<Seen[]>('seen', { T: a }, { film, signal })).filter((w) => (layers ? layers.includes(w.id) : w.type !== 'group' && w.type !== 'adjust' && w.opacity > 0.05 && (w.box.right - w.box.left) * (w.box.bottom - w.box.top) < film.width * film.height * 0.9)).slice(0, 14);

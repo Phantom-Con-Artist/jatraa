@@ -1,7 +1,8 @@
 import { isTrack, walk, type Film } from '../../../film/format.ts';
-import { Projector } from '../../../film/draw/projector.ts';
+import { Projector, type PageThen } from '../../../film/draw/projector.ts';
 import { seenAt, type Seen } from '../../../film/draw/measure.ts';
 import type { Scene } from '../../../film/scene.ts';
+import type { Remark } from '../../../film/web/talk.ts';
 import { crossingsOf } from '../../../film/transitions.ts';
 import { onFootage, roughOf } from './footage.ts';
 import { player, type Player } from './player.ts';
@@ -51,6 +52,8 @@ export class Screen {
     try {
       this.#projector = new Projector(this.canvas);
       this.#projector.assets.onArrive = () => this.redraw();
+      // People go back and forth, and then a page that is already at the beginning saves the wait.
+      this.#projector.live.spare = true;
       this.#projector.rough = (media, t) => roughOf(studio.get().url, media, t);
     } catch (error) { this.broken = (error as Error).message; }
     return this.#projector;
@@ -69,7 +72,7 @@ export class Screen {
     projector.assets.base = studio.get().url;
     const scene = projector.load(film);
     // A clip that fades in is seen before its place on the track begins.
-    this.#cuts = [...new Set([...[...scene.places.values()].flatMap((p) => (['video', 'image'].includes(p.layer.type) && !p.layer.hidden ? [Math.max(0, scene.filmTime(p, 0))] : [])), ...crossingsOf(film).map(({ from }) => from)])].sort((a, b) => a - b);
+    this.#cuts = [...new Set([...[...scene.places.values()].flatMap((p) => (['video', 'image', 'web'].includes(p.layer.type) && !p.layer.hidden ? [Math.max(0, scene.filmTime(p, 0))] : [])), ...crossingsOf(film).map(({ from }) => from)])].sort((a, b) => a - b);
     this.redraw();
   }
   /** How many device pixels there are for the picture. */
@@ -160,8 +163,13 @@ export class Screen {
     return tracks.size ? all.filter((s) => !tracks.has(s.id)).map((s) => (s.path.some((id) => tracks.has(id)) ? { ...s, path: s.path.filter((id) => !tracks.has(id)) } : s)) : all;
   }
 
+  /** What is in a page at a moment, where it lies in the frame. */
+  async parts(page: string, T = this.#player.shown): Promise<PageThen['items']> { return (await this.#projector?.pageAt(T, page).catch(() => null))?.items ?? []; }
+
   /** What cannot be drawn, by layer and property. */
-  get problems(): Map<string, string> { const p = this.#projector; return new Map([...(p?.scene?.problems ?? []), ...(p?.problems ?? []), ...(p?.assets.problems ?? [])]); }
+  get problems(): Map<string, string> { const p = this.#projector; return new Map([...(p?.scene?.problems ?? []), ...(p?.problems ?? []), ...(p?.live.problems ?? []), ...(p?.assets.problems ?? [])]); }
+  /** What went wrong in live pages that can be shown all the same, by layer. */
+  get remarks(): Map<string, Remark[]> { return this.#projector?.live.remarks ?? new Map(); }
 }
 
 /** The film in the middle of the window. */

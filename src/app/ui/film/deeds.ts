@@ -1,6 +1,6 @@
 import { cloneOf, Draft, nextName, someOf, tidy, type Edit } from '../../../film/draft.ts';
 import { applyEdits } from '../../../film/edit.ts';
-import { isHeard, isTrack, specsOf, usersOf, type Film, type Layer, type Media } from '../../../film/format.ts';
+import { isHeard, isTrack, specsOf, usersOf, walk, type Film, type Layer, type Media } from '../../../film/format.ts';
 import { filmTime, innerOf, lifeIn, type Inner } from '../../../film/pace.ts';
 import { endOf, freshLink, inOrder, outOfStep, startOf, type Track } from '../../../film/tracks.ts';
 import { toast } from '../client.ts';
@@ -357,4 +357,11 @@ export function takeOut(ids: string[]) {
   const free = ids.filter((id) => { const media = mediaOf(film, id); return media && !usersOf(film, media).length; });
   if (!free.length) { toast(ids.length > 1 ? 'The film uses all of these files' : `The film uses ${ids[0]}. Take away its clips first`); return; }
   void edit([{ file: free, remove: true }], `Took out ${names(free)}`).then((done) => { if (done && free.length < ids.length) toast(`${names(ids.filter((id) => !free.includes(id)))} stayed: the film uses ${ids.length - free.length > 1 ? 'them' : 'it'}`); });
+}
+
+/** The page that a layer lies in, or that it is. */
+export function pageAround(film: Film | null, id: string | undefined): Layer | null {
+  const all = new Map([...walk(film?.layers ?? [])].map(({ layer, parent }) => [layer.id, { layer, parent }]));
+  for (let one = all.get(id ?? ''); one; one = all.get(one.parent?.id ?? '')) if (one.layer.type === 'web') return one.layer;
+  return null;
 }

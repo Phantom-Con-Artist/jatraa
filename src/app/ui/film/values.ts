@@ -8,16 +8,21 @@ export type State = 'still' | 'moves' | 'here' | 'rule';
 /** Keys this close to the playhead count as being under it. */
 const NEAR = 0.6;
 
-const WORDS: Record<string, string> = { between: 'slow motion', mix: 'how much', mask: 'shape', maskX: 'x', maskY: 'y', maskWidth: 'width', maskHeight: 'height', maskScale: 'size', maskRotation: 'rotation', maskPath: 'outline', maskSoftness: 'soft edge', maskInvert: 'outside', pick: 'colour', pickHue: 'hue ±', pickSat: 'strength ±', pickLight: 'light ±', pickSoftness: 'soft', pickBlur: 'blur', pickInvert: 'all others', scaleX: 'scale x', scaleY: 'scale y', rotationX: 'tip', rotationY: 'turn', anchorX: 'anchor x', anchorY: 'anchor y', strokeWidth: 'line width', stroke: 'line', trimStart: 'from', trimEnd: 'to', trimOffset: 'offset', dashOffset: 'dash offset', motionBlur: 'motion blur', matteBy: 'matte by', fadeIn: 'fade in', fadeOut: 'fade out', tracking: 'spacing', leading: 'line height', orient: 'points along', along: 'path to follow', progress: 'along the path', svg: 'drawing', src: 'file' };
+const WORDS: Record<string, string> = { html: 'HTML', css: 'CSS', code: 'React code', do: 'what', on: 'where', go: 'way there', select: 'which part', between: 'slow motion', mix: 'how much', mask: 'shape', maskX: 'x', maskY: 'y', maskWidth: 'width', maskHeight: 'height', maskScale: 'size', maskRotation: 'rotation', maskPath: 'outline', maskSoftness: 'soft edge', maskInvert: 'outside', pick: 'colour', pickHue: 'hue ±', pickSat: 'strength ±', pickLight: 'light ±', pickSoftness: 'soft', pickBlur: 'blur', pickInvert: 'all others', scaleX: 'scale x', scaleY: 'scale y', rotationX: 'tip', rotationY: 'turn', anchorX: 'anchor x', anchorY: 'anchor y', strokeWidth: 'line width', stroke: 'line', trimStart: 'from', trimEnd: 'to', trimOffset: 'offset', dashOffset: 'dash offset', motionBlur: 'motion blur', matteBy: 'matte by', fadeIn: 'fade in', fadeOut: 'fade out', tracking: 'spacing', leading: 'line height', orient: 'points along', along: 'path to follow', progress: 'along the path', svg: 'drawing', src: 'file' };
 /** shadowsHue becomes shadows hue. */
 export const wordsFor = (name: string): string => WORDS[name] ?? name.replace(/([A-Z])/g, (c) => ` ${c.toLowerCase()}`);
 
-export const GROUPS: Array<[id: string, title: string]> = [['text', 'Text'], ['shape', 'Shape'], ['camera', 'Camera'], ['sound', 'Sound'], ['place', 'Place'], ['look', 'Look'], ['draw', 'Drawing'], ['time', 'Time']];
+/** What each thing that is done in a page needs. */
+const DEEDS: Record<string, string[]> = { click: ['on', 'x', 'y', 'count', 'go'], hover: ['on', 'x', 'y', 'go'], type: ['on', 'text', 'go'], press: ['key', 'on', 'count'], scroll: ['to', 'on', 'ease'], drag: ['on', 'to', 'x', 'y', 'go', 'ease'], choose: ['on', 'to', 'go'] };
+const fits = (layer: Layer, name: string): boolean => layer.type !== 'act' || name === 'do' || DEEDS[String(layer.do ?? 'click')]!.includes(name);
+const labelOf = (layer: Layer, name: string): string => (name !== 'src' || layer.type !== 'web' ? wordsFor(name) : 'address');
+
+export const GROUPS: Array<[id: string, title: string]> = [['act', 'Action'], ['text', 'Text'], ['shape', 'Shape'], ['camera', 'Camera'], ['sound', 'Sound'], ['place', 'Place'], ['look', 'Look'], ['draw', 'Drawing'], ['time', 'Time']];
 
 /** The properties of a layer in the groups of the inspector. */
 export function groupsOf(layer: Layer): Array<{ id: string; title: string; items: Property[] }> {
   const specs = specsOf(layer.type);
-  return GROUPS.map(([id, title]) => ({ id, title, items: Object.entries(specs).filter(([, spec]) => spec.group === id).map(([name, spec]) => ({ address: `${layer.id}.${name}`, name, label: wordsFor(name), spec, raw: layer[name] })) })).filter((g) => g.items.length);
+  return GROUPS.map(([id, title]) => ({ id, title, items: Object.entries(specs).filter(([name, spec]) => spec.group === id && fits(layer, name)).map(([name, spec]) => ({ address: `${layer.id}.${name}`, name, label: labelOf(layer, name), spec, raw: layer[name] })) })).filter((g) => g.items.length);
 }
 export const effectName = (effect: Effect): string => effect.id ?? effect.type;
 const itemsOf = (layer: Layer, effect: Effect, specs: Record<string, Spec>): Property[] => Object.entries(specs).map(([name, spec]) => ({ address: `${layer.id}.${effectName(effect)}.${name}`, name, label: wordsFor(name), spec, raw: effect[name] }));

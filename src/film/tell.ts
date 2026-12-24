@@ -1,8 +1,10 @@
 import type { Seen } from './draw/measure.ts';
+import type { PageThen } from './draw/projector.ts';
 import type { Colors } from './draw/pixels.ts';
 import { tellLevels } from './draw/scopes.ts';
 import type { Film } from './format.ts';
 import type { Heard } from './sound/listen.ts';
+import type { Remark } from './web/talk.ts';
 
 /** Turns what was measured into the few lines an agent needs. */
 const n = (value: number, digits = 0) => { const text = value.toFixed(digits); return text === '-0' ? '0' : digits ? String(Number(text)) : text; };
@@ -41,6 +43,30 @@ export function tellBox(s: Whole, film: Film): string {
     s.shown !== undefined && s.shown < 0.99 ? `${n(s.shown * 100)}% of its letters have arrived` : '',
     gone ? 'OUTSIDE THE FRAME' : out.length && s.type !== 'group' && wide(box) < film.width * 0.98 && tall(box) < film.height * 0.98 ? `reaches past the frame: ${out.map(([side, by]) => `${side} ${n(by)}`).join(', ')}` : '',
   ].filter(Boolean).join('  ');
+}
+
+/** What is in a page: a line for each thing, with what finds it. Those that can be seen have the numbers of the picture. */
+export function tellPage(page: PageThen, first = 0): string[] {
+  const { room: [, room], scrolled: [, down], items, left, hidden, lost } = page;
+  if (lost) return [`${page.id}: nothing in the page fits ${lost}`];
+  const line = (item: PageThen['items'][number], at: string) => [
+    `${'  '.repeat(item.deep)}${item.select}`, `${item.kind}${item.name ? ` "${item.name}"` : ''}`, at, item.does ? { click: 'can be clicked', type: 'can be typed into', choose: 'has a choice', scroll: 'scrolls by itself' }[item.does] : '',
+    item.all ? `one of ${item.all[1]}, all: ${item.all[0]}` : '', item.covered ? 'hidden now' : '', item.known ? `in the film: ${item.known}` : '',
+  ].filter(Boolean).join('  ');
+  const [here, away] = [items.filter((item) => !item.away), items.filter((item) => item.away)];
+  return [
+    `${page.id}${page.title ? ` "${page.title}"` : ''}  ${n(page.width)}×${n(page.height)} px${room > page.height + 2 ? `, ${n(room)} px with all that can be scrolled to, scrolled ${n(down)} px down` : ''}`,
+    ...here.map((item, i) => `  ${first ? `${String(first + i).padStart(2)}  ` : ''}${line(item, `x ${n(item.box.left)} to ${n(item.box.right)}, y ${n(item.box.top)} to ${n(item.box.bottom)}`)}`),
+    ...(away.length ? ['  Seen only after scrolling', ...away.map((item) => `  ${line(item, `${n(item.y + down)} px from the top, ${n(item.width)}×${n(item.height)}`)}`)] : []),
+    ...(left ? [`  ${left} more: ask for a part of the page with "within"`] : []),
+    ...(hidden ? [`  ${hidden} more are hidden at this moment, such as closed menus`] : []),
+  ];
+}
+
+/** What went wrong in a page that can be shown. Of the noise of a website only the sum. */
+export function tellRemarks(list: Remark[], website: boolean): string[] {
+  const [own, noise] = [list.filter((r) => !website || r.kind === 'act' || r.kind === 'note'), list.filter((r) => website && r.kind !== 'act' && r.kind !== 'note')];
+  return [...own.map((r) => `${r.where ? `${r.where}: ` : ''}${r.text}`), ...(noise.length ? [`${noise.length} small ${noise.length === 1 ? 'fault' : 'faults'} of the website itself, such as: ${noise[0]!.text.slice(0, 140)}`] : [])];
 }
 
 /** Distances, paddings and what lines up, for layers that are seen together. */

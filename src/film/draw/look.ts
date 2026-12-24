@@ -1,5 +1,6 @@
 import { seenAt, trackOf, type Seen } from './measure.ts';
 import type { Projector, RenderOptions } from './projector.ts';
+import type { Box } from '../scene.ts';
 import { paintScope, SCOPES, scopesOf, type ScopeKind } from './scopes.ts';
 
 type Ctx = OffscreenCanvasRenderingContext2D;
@@ -17,6 +18,8 @@ export interface LookParams {
   /** Follow a layer: the region is around it at each moment. */
   around?: string;
   boxes?: boolean; safe?: boolean; grid?: boolean; bare?: boolean;
+  /** Numbers for what is in the pages at that moment. */
+  tags?: Array<{ n: number; box: Box }>;
   /** Something a person pointed at: an area, or a line they drew. */
   mark?: { region?: Region; path?: string };
   /** For slice: a line in film pixels. */
@@ -74,7 +77,7 @@ function outline(ctx: Ctx, seen: Seen, color: string, px: number, label = true) 
   ctx.fillText(text, x + 3 * px, y - 4 * px);
 }
 
-function marks(ctx: Ctx, projector: Projector, T: number, scale: number, { boxes, safe, grid, mark }: LookParams) {
+function marks(ctx: Ctx, projector: Projector, T: number, scale: number, { boxes, safe, grid, mark, tags }: LookParams) {
   const { film } = projector.scene!;
   overFilm(ctx, projector, scale, (px) => {
     const [w, h] = [film.width, film.height];
@@ -96,6 +99,20 @@ function marks(ctx: Ctx, projector: Projector, T: number, scale: number, { boxes
       }
     }
     if (boxes) for (const [i, seen] of seenAt(projector, T).entries()) if (seen.opacity > 0.01 && seen.box.right - seen.box.left < w * 1.5 && seen.type !== 'adjust' && seen.box.right > seen.box.left) outline(ctx, seen, COLORS[i % COLORS.length]!, px, seen.copy === 0);
+    if (tags) {
+      ctx.font = `bold ${12 * px}px ${FONT}`;
+      for (const [i, { n, box: { left, top, right, bottom } }] of tags.entries()) {
+        const color = COLORS[i % COLORS.length]!;
+        ctx.strokeStyle = color; ctx.lineWidth = 1.25 * px;
+        ctx.strokeRect(left, top, right - left, bottom - top);
+        const w = ctx.measureText(String(n)).width + 6 * px;
+        // Small things keep their number beside them, where it hides nothing.
+        const small = bottom - top < 30 * px || right - left < w * 2;
+        const x = small ? Math.max(-film.width / 2, left - w) : left;
+        ctx.fillStyle = color; ctx.fillRect(x, top, w, 15 * px);
+        ctx.fillStyle = '#000'; ctx.fillText(String(n), x + 3 * px, top + 11.5 * px);
+      }
+    }
   });
 }
 
@@ -117,6 +134,7 @@ function windowAt(projector: Projector, T: number, { region, around }: LookParam
 async function frames(projector: Projector, params: LookParams): Promise<OffscreenCanvas> {
   const { film } = projector.scene!;
   const { times } = params;
+  await projector.scout(times);
   const windows = times.map((T) => windowAt(projector, T, params));
   // Every cell shows the same amount of film, so that sizes can be compared.
   const [w, h] = [Math.max(...windows.map((r) => r[2])), Math.max(...windows.map((r) => r[3]))];
@@ -190,6 +208,7 @@ async function trail(projector: Projector, params: LookParams): Promise<Offscree
   const ctx = sheet.getContext('2d')!;
   ctx.fillStyle = '#00000060';
   ctx.fillRect(0, 0, sheet.width, sheet.height);
+  await projector.scout(times);
   const tracks = trackOf(projector, params.layers ?? [], times);
   overFilm(ctx, projector, width / film.width, (px) => {
     for (const [k, track] of tracks.entries()) {

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, MessageChannelMain, nativeTheme, Notification, screen, shell, utilityProcess, type MenuItemConstructorOptions, type Rectangle, type UtilityProcess } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, type MenuItemConstructorOptions, MessageChannelMain, nativeTheme, Notification, type Rectangle, screen, session, shell, utilityProcess, type UtilityProcess } from 'electron';
 
 const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const root = at('../..');
@@ -81,7 +81,7 @@ function createWindow() {
     // The window draws its own top bar. On a Mac the system's three buttons stay, inside that bar.
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 15 } } : { frame: false }),
     backgroundColor: '#fafafa',
-    webPreferences: { preload: at('./preload.cjs'), sandbox: true, contextIsolation: true },
+    webPreferences: { preload: at('./preload.cjs'), sandbox: true, contextIsolation: true, defaultFontFamily: { monospace: 'Courier New' } }, // as in the browser that makes the files
   });
   const { webContents } = window;
   webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -149,8 +149,14 @@ if (!app.requestSingleInstanceLock()) {
     engine.postMessage({ quit: true });
     setTimeout(() => engine?.kill(), 4000);
   });
+  // Live pages in the film are drawn into its picture with this.
+  app.commandLine.appendSwitch('enable-features', 'CanvasDrawElement');
   // Awaiting this at the top level would never finish: Electron is not ready until this file has loaded.
   void app.whenReady().then(() => {
+    // A page of the film may be anybody's website. It gets nothing that a person would have to allow.
+    session.defaultSession.setPermissionRequestHandler((_contents, _permission, answer, { isMainFrame }) => answer(isMainFrame));
+    // Every page has an address of its own, which is never used again. What it left there goes at the next start.
+    void session.defaultSession.clearStorageData({ storages: ['serviceworkers', 'cachestorage', 'indexdb'] });
     createMenu();
     startEngine();
     createWindow();

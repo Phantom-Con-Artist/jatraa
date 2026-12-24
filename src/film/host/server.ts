@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { extname } from 'node:path';
 
-const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.avif': 'image/avif', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.json': 'application/json', '.map': 'application/json' };
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.avif': 'image/avif', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.json': 'application/json', '.map': 'application/json', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.txt': 'text/plain; charset=utf-8', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json' };
 export type Handler = (request: IncomingMessage, response: ServerResponse, rest: string[], query: URLSearchParams) => void | Promise<void>;
 
 /** Raised for something the caller asked for that is not there. */
@@ -18,10 +18,10 @@ export async function readBody(request: IncomingMessage, most = 1 << 30): Promis
   return Buffer.concat(parts, size);
 }
 
-export async function sendFile(response: ServerResponse, path: string, request?: IncomingMessage) {
+export async function sendFile(response: ServerResponse, path: string, request?: IncomingMessage, type = TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream') {
   const info = await stat(path).catch(() => null);
   if (!info?.isFile()) throw new NotFound('there is no such file');
-  const headers: Record<string, string | number> = { 'content-type': TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream', 'cache-control': 'no-cache', 'accept-ranges': 'bytes' };
+  const headers: Record<string, string | number> = { 'content-type': type, 'cache-control': 'no-cache', 'accept-ranges': 'bytes' };
   const range = /^bytes=(\d*)-(\d*)$/.exec(request?.headers.range ?? '');
   const from = range?.[1] ? Number(range[1]) : 0;
   const to = range?.[2] ? Math.min(info.size - 1, Number(range[2])) : info.size - 1;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { openCels } from '../src/film/draft.ts';
-import { applyEdits, EditError } from '../src/film/edit.ts';
+import { applyEdits, EditError, type Edit } from '../src/film/edit.ts';
 import { newFilm, walk, type Film, type Key, type Layer } from '../src/film/format.ts';
 import { applyChanges, describe, differences, equal, reversed } from '../src/film/history.ts';
 import { readFilm } from '../src/film/project.ts';
@@ -228,4 +228,23 @@ test('an effect can be given by its name when a layer is added, as when it is ch
   assert.deepEqual(moon!.effects, [{ type: 'grain' }, { type: 'glow', radius: 90, strength: 0.4 }, { type: 'vignette' }]);
   assert.equal(moon!.blur, 3, 'a property comes before an effect of the same name');
   assert.throws(() => applyEdits(film, [{ add: { id: 'sun', type: 'shape', glow: 40 } }]), /sun\.glow: glow is an effect here and takes an object, such as \{"glow":\{"radius":40/);
+});
+
+test('what lies in a page takes part in every step, forwards and back', () => {
+  const steps: Edit[][] = [
+    [{ add: { id: 'site', type: 'web', html: '<p>x</p>', layers: [{ id: 'a', type: 'act', on: 'p', at: 500 }, { id: 'e', type: 'element', select: 'p', layers: [{ id: 't', type: 'text', text: 'hi' }] }] } }],
+    [{ add: { id: 'b', type: 'act', do: 'hover', on: 'p', at: 900 }, in: 'site' }],
+    [{ remove: 't' }], [{ set: 'a', at: 600 }], [{ remove: ['a', 'b', 'e'] }], [{ add: { id: 'c', type: 'act', on: 'p' }, in: 'site' }], [{ set: 'site', x: 5 }], [{ remove: 'site' }],
+  ];
+  /** An empty list of layers in a page is as good as none. */
+  const plain = (layers: Layer[]): unknown[] => layers.map((l) => ({ ...l, layers: l.layers?.length ? plain(l.layers) : undefined }));
+  let film = newFilm('Page', {});
+  for (const edits of steps) {
+    const next = applyEdits(film, edits).film;
+    for (const [from, to] of [[film, next], [next, film]] as const) {
+      const { film: made, clashes } = applyChanges(from, differences(from, to));
+      assert.deepEqual([plain(made.layers), clashes], [plain(to.layers), []], JSON.stringify(edits));
+    }
+    film = next;
+  }
 });

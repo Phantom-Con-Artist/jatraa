@@ -118,6 +118,22 @@ holds  name.left > mark_right.right: true from 12200 to 14900 ms, on 82 frames
 
 Before a film counts as finished, a check plays every frame and reports words that are cut off, too pale or gone too soon, flashing, dead air, stiff motion and missing fonts.
 
+### Real websites and interfaces, taken apart
+
+Put a website, a piece of HTML, a React component or a GSAP, Lottie, Three.js or Remotion animation on the timeline. It stays live, runs by the film's clock and is sharp however close the camera goes. Its parts are layers: click a button in the preview to take hold of it, pull it out of the page, tilt the cards one after another, change a headline. A pointer clicks, types, scrolls and drags in it, and the page answers as it would to anybody.
+
+An agent sees what is in a page, with a name for every part, and hears at once when something cannot be done:
+
+```text
+.cta  button "Get started"  x 586 to 730, y -413 to -365  can be clicked
+.grid article.card:nth-of-type(1)  article "Feature 1"  …  one of 6, all: .card
+
+WENT WRONG IN A PAGE
+  nothing in the page fits "text=Get startd" at 3000 ms. There are: “Get started”, “Buy”, “Product”
+```
+
+A website is fetched once and kept with the film, so it looks the same next year, without a network, cookie banners or trackers.
+
 ### Footage, colour and sound on the same timeline
 
 Cut clips on tracks: trim, ripple, roll, slip, slide, split. Change their speed with ramps, play them backwards, hold a picture, and let one become the next in 15 ways. Grade with wheels, curves and masks while scopes show what is really there, and pick a single colour to change only that one. Every sound track has a fader, a meter and effects, from an equalizer you pull into shape to noise reduction, and 22 ready-made treatments such as *clear voice*, *next door* or *telephone*.
@@ -141,7 +157,7 @@ Light is added up as light, in 16-bit float. Fast things blur because the shutte
 | `film` | Start or open a film, and see what is in it |
 | `edit` | Change anything, as one step that works completely or not at all |
 | `look` | Single frames, sheets of moments, close-ups, before and after |
-| `measure` | Positions, motion, distances, colours, change from frame to frame, sound |
+| `measure` | Positions, motion, distances, colours, change from frame to frame, sound, and what is in a web page |
 | `check` | Find faults on every frame and try what the agent expects |
 | `library` | Movements, looks, sound treatments, palettes, eases and craft guides |
 | `media` | Bring in pictures, clips, sounds, fonts and LUTs |
@@ -167,7 +183,7 @@ While the window is closed, agents work with the same tools on their own.
 | **Motion blur** | The whole frame through a 180° shutter, on by default | Per moving element, opt-in |
 | **Drawing** | Its own compositor: linear light, 16-bit float | Chrome draws the page |
 | **Point at a moment and ask** | Yes | Yes |
-| **Any web page, Lottie, Three.js** | Not yet | Yes |
+| **Web pages, Lottie, Three.js** | As layers: their parts can be moved one by one, and a pointer can use them | Yes, a video is a web page |
 | **Cutting footage** | On tracks, by hand or by an agent, with speed ramps, transitions, scopes and a mixer | Yes |
 | **Captions, voices** | Not yet | Yes |
 | **HDR, cloud rendering** | Not yet | Yes |
@@ -187,9 +203,9 @@ While the window is closed, agents work with the same tools on their own.
 | | |
 |---|---|
 | **Works today** | The studio window, live work with agents, curves, text, shapes, pictures, video, frame-by-frame drawings, shaders, masks and cameras, 22 effects, made and imported sound, nine export formats, undo of any step, checks |
-| **New, and less tried** | Editing video: tracks and trimming, speed ramps, 15 transitions, 10-bit footage, colour wheels, curves, masks and scopes, a mixer with meters and 11 sound effects. Colour management with OpenColorIO: camera log footage, matching a reference, film-like highlights with ACES 2.0, `.cube` export (run `npm run tools` once to fetch it) |
+| **New, and less tried** | Web pages as layers: websites, HTML, React, GSAP, Lottie, Three.js and Remotion, with their parts, clicks and typing. Editing video: tracks and trimming, speed ramps, 15 transitions, 10-bit footage, colour wheels, curves, masks and scopes, a mixer with meters and 11 sound effects. Colour management with OpenColorIO: camera log footage, matching a reference, film-like highlights with ACES 2.0, `.cube` export (run `npm run tools` once to fetch it) |
 | **Being built** | Recording a voice, captions |
-| **Planned** | Tracking and stabilising, multicam, proxies for heavy footage, EXR and TIFF export, a palette engine, dynamic grids, 3D without Blender, HTML, React and Remotion as layers, cutting to the beat, installers |
+| **Planned** | Tracking and stabilising, multicam, proxies for heavy footage, EXR and TIFF export, a palette engine, dynamic grids, 3D without Blender, cutting to the beat, installers |
 
 Films are plain JSON files in a folder of your own. Keep them in Git if you like.
 
@@ -203,6 +219,7 @@ Jatraa began as a way to let agents see animation on web pages: it stops time at
 |---|---|
 | `src/film/` | The film engine: format, edit language, undo, moves, measuring, checks |
 | `src/film/draw/` | The compositor in WebGL 2, shared by the window and the export |
+| `src/film/web/` | Live web pages: their clock, their parts, the hand that uses them |
 | `src/film/sound/` | Making, mixing and measuring sound |
 | `src/film/library/` | Movements, looks, palettes and craft guides |
 | `src/app/` | The desktop app: Electron and React |

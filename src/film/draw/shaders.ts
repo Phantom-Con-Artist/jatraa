@@ -85,6 +85,8 @@ uniform vec4 uFill, uFillGeom, uStroke, uLineGeom;
 uniform float uFillAt[${MAX_STOPS}], uLineAt[${MAX_STOPS}];
 uniform vec4 uFillStops[${MAX_STOPS}], uLineStops[${MAX_STOPS}];
 uniform vec3 uBoil; // amount, size, seed
+uniform vec4 uEdge; // what of the picture may be read, when it lies beside others
+uniform bool uCoded; // it is drawn on a page, where colours are mixed as a browser does it
 ${COLOR}${NOISE}
 vec4 stops(float t, int count, float at[${MAX_STOPS}], vec4 color[${MAX_STOPS}]) {
   vec4 c = color[0];
@@ -115,6 +117,22 @@ vec2 mask(vec2 uv) {
   vec2 sum = texture(uTex, uv + a * 0.125 + b * 0.375, -1.5).rg + texture(uTex, uv - a * 0.125 - b * 0.375, -1.5).rg + texture(uTex, uv + a * 0.375 - b * 0.125, -1.5).rg + texture(uTex, uv - a * 0.375 + b * 0.125, -1.5).rg;
   return sum * 0.25;
 }
+/** A soft part of a picture. Of what lies around it nothing may shine in. */
+vec4 softly(vec2 uv) {
+  vec2 size = vec2(textureSize(uTex, 0)), texel = 1.0 / size;
+  float foot = 0.35 * max(length(dFdx(uv) * size), length(dFdy(uv) * size)), soft = sqrt(vLook.y * vLook.y + foot * foot);
+  float level = max(0.0, log2(soft * 0.55));
+  bool bound = vLook.w < 0.5 && vClip.z > vClip.x;
+  vec4 sum = vec4(0.0); float all = 0.0;
+  for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) {
+    vec2 d = vec2(x, y) * 0.8, at = uv + d * soft * texel;
+    float w = exp(-0.5 * dot(d, d));
+    all += w;
+    if (bound && (at.x < vClip.x || at.y < vClip.y || at.x > vClip.z || at.y > vClip.w)) continue;
+    sum += w * textureLod(uTex, uEdge.z > uEdge.x ? clamp(at, uEdge.xy, uEdge.zw) : at, level);
+  }
+  return sum / all;
+}
 float edge(float d) { float w = length(vec2(dFdx(d), dFdy(d))); return clamp(0.5 - d / max(w, 1e-6), 0.0, 1.0); }
 float roundBox(vec2 p, vec2 h, float r) { vec2 q = abs(p) - h + r; return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r; }
 /** How much of a pixel a sharp rectangle covers, right even when it is thinner than the pixel. */
@@ -130,7 +148,8 @@ void main() {
   if (uKind == 1) {
     vec2 uv = vUv;
     if (uBoil.x > 0.0) uv += (vec2(fbm(vec3(vP / uBoil.y, uBoil.z), 2), fbm(vec3(vP / uBoil.y + 40.0, uBoil.z), 2)) - 0.5) * 2.0 * uBoil.x / (uBox.zw - uBox.xy);
-    c = texture(uTex, uv, -0.5);
+    if (uEdge.z > uEdge.x) uv = clamp(uv, uEdge.xy, uEdge.zw);
+    c = vLook.y > 0.05 ? softly(uv) : texture(uTex, uv, -0.5);
     if (uMix > 0.0) c = mix(c, texture(uNext, uv, -0.5), uMix);
     vec2 mid = (uBox.xy + uBox.zw) * 0.5;
     c *= uRadius > 0.0 ? min(edge(roundBox(vP - mid, uHalf, uRadius)), sharpBox(vP - mid, uHalf)) : sharpBox(vP - mid, uHalf);
@@ -149,7 +168,15 @@ void main() {
   if (vLook.z > 0.0) c.rgb = mix(c.rgb, vTint * c.a, vLook.z);
   if (vLook.w > 0.5) { vec2 q = vIn.xy / vIn.z, mid = (vClip.xy + vClip.zw) * 0.5; c *= sharpBox(q - mid, (vClip.zw - vClip.xy) * 0.5); }
   o = c * vLook.x;
+  if (uCoded && o.a > 0.0) o.rgb = encode(o.rgb / o.a) * o.a;
 }`;
+
+/** From the colours of a page, mixed as a browser does it, back to light. And the other way. */
+export const RECODE = `in vec2 v; out vec4 o; uniform sampler2D uSrc; uniform bool uCode;
+${COLOR}
+/** A page's colours have 256 levels. What lost a hair on the way there and back gets it again. */
+vec3 level(vec3 c) { vec3 n = c * 255.0, whole = floor(n + 0.5); return mix(n, whole, step(abs(n - whole), vec3(0.2))) / 255.0; }
+void main() { o = texelFetch(uSrc, ivec2(v * vec2(textureSize(uSrc, 0))), 0); if (o.a > 0.0) o.rgb = (uCode ? encode(o.rgb / o.a) : decode(level(o.rgb / o.a))) * o.a; }`;
 
 /** Puts one picture on another. Modes that need to see what is behind get it as uBack. */
 export const COMPOSITE = `
@@ -160,7 +187,9 @@ uniform float uOpacity;
 uniform int uMode, uMatteBy;
 uniform vec4 uTint;
 uniform bool uReplace;
+uniform bool uCoded; // what is behind is a page
 ${COLOR}
+vec4 coded(vec4 c) { return c.a > 0.0 ? vec4(encode(c.rgb / c.a) * c.a, c.a) : c; }
 float lum(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
 vec3 clipColor(vec3 c) { float l = lum(c), n = min(c.r, min(c.g, c.b)), x = max(c.r, max(c.g, c.b)); if (n < 0.0) c = l + (c - l) * l / max(l - n, 1e-5); if (x > 1.0) c = l + (c - l) * (1.0 - l) / max(x - l, 1e-5); return c; }
 vec3 setLum(vec3 c, float l) { return clipColor(c + l - lum(c)); }
@@ -189,12 +218,14 @@ void main() {
     float a = uMatteBy == 1 || uMatteBy == 3 ? m.a : dot(encode(m.rgb), LUMA);
     k *= clamp(uMatteBy > 2 ? 1.0 - a : a, 0.0, 1.0);
   }
-  if (uReplace) { vec4 b = texture(uBack, v); o = mix(b, s, k); return; }
+  if (uReplace) { vec4 b = texture(uBack, v); o = mix(b, uCoded ? coded(s) : s, k); return; }
   s *= k;
-  if (uMode < 2) { o = s; return; }
+  if (uMode < 2) { o = uCoded ? coded(s) : s; return; }
   vec4 b = texture(uBack, v);
+  if (uCoded && b.a > 0.0) b.rgb = decode(b.rgb / b.a) * b.a;
   vec3 cs = s.a > 0.0 ? s.rgb / s.a : vec3(0.0), cb = b.a > 0.0 ? b.rgb / b.a : vec3(0.0);
   o = vec4(s.a * (1.0 - b.a) * cs + s.a * b.a * mixed(cb, cs) + (1.0 - s.a) * b.rgb, s.a + b.a * (1.0 - s.a));
+  if (uCoded) o = coded(o);
 }`;
 
 /** Keeps what lies inside the layer's box, with rounded corners. */

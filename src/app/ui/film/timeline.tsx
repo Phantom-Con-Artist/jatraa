@@ -1,12 +1,14 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as Press } from 'react';
 import type { Edit } from '../../../film/edit.ts';
-import { isHeard, isTrack, type Film, type Layer, type Marker } from '../../../film/format.ts';
+import { Draft, nextName } from '../../../film/draft.ts';
+import { isHeard, isTrack, walk, type Film, type Layer, type Marker } from '../../../film/format.ts';
 import { contentAt } from '../../../film/pace.ts';
 import { drag, useCanvas, useSize, useWheel } from '../hooks.ts';
 import { Button, Icon, Item, kindIcon, Menu, timecode, type IconName } from './bits.tsx';
 import { at, board, heightAt, moveClip, Name, takePressed, TrackView, trimEdge } from './clips.tsx';
 import { Curves } from './curves.tsx';
-import { addFiles, clipsOf, deeds, outermost, slipsOf } from './deeds.ts';
+import { addFiles, clipsOf, deeds, outermost, pageAround, slipsOf } from './deeds.ts';
+import { startTaking } from './taking.ts';
 import { onFootage, peakOf, waveOf } from './footage.ts';
 import { openMenu } from './menu.ts';
 import { keepInView, panBy, spanNow, useSpan, zoomAll, zoomBy, zoomShare, zoomTo, type Span } from './lane.ts';
@@ -117,17 +119,41 @@ export function setRange(side: 'from' | 'until') {
   player.set({ range: next[0] <= 0 && next[1] >= length ? null : next });
 }
 
+const STARTER = `<main style="font: 28px/1.5 Inter; padding: 80px">
+  <h1 style="font-size: 72px; line-height: 1; margin: 0 0 24px">Your page</h1>
+  <p>Give it an address on the right, such as https://example.com, or write its HTML there.</p>
+</main>`;
 const KINDS: Array<[IconName, string, () => Record<string, unknown>]> = [
   ['text', 'Text', () => ({ type: 'text', text: 'Words' })],
   ['shape', 'Rectangle', () => ({ id: 'rectangle', type: 'shape', width: 480, height: 270, fill: '#ed5909' })],
   ['adjust', 'Ellipse', () => ({ id: 'ellipse', type: 'shape', shape: 'ellipse', width: 320, height: 320, fill: '#ed5909' })],
   ['folder', 'Empty group', () => ({ type: 'group', layers: [] })],
+  ['web', 'Web page', () => ({ id: 'page', type: 'web', width: 1280, height: 720, fill: '#ffffff', html: STARTER })],
   ['camera', 'Camera', () => ({ type: 'camera' })],
   ['adjust', 'Colour over everything', () => ({ id: 'finish', type: 'adjust', effects: [{ type: 'grade' }] })],
 ];
+/** What a live page can hold besides ordinary layers. Its times count in the page. */
+const INSIDE: Array<[IconName, string, (at: number) => Record<string, unknown>]> = [
+  ['select', 'Pointer', () => ({ type: 'pointer' })],
+  ['click', 'Click', (at) => ({ id: 'click', type: 'act', do: 'click', at })],
+  ['text', 'Typing', (at) => ({ id: 'typing', type: 'act', do: 'type', text: 'Hello', at })],
+  ['click', 'Scrolling', (at) => ({ id: 'scroll', type: 'act', do: 'scroll', to: 600, at })],
+  ['target', 'Part of the page', () => ({ id: 'part', type: 'element', select: 'h1' })],
+];
 function AddLayer() {
+  const film = studio.use((s) => s.film);
+  const page = pageAround(film, view.use((s) => s.selected).at(-1));
+  const into = (make: (at: number) => Record<string, unknown>, name: string) => addLayer(make(Math.max(0, Math.round(new Draft(film!).timeIn(page!.id, player.shown)))), name, page!.id).then((id) => {
+    // Most of them are about something in the page, which is easiest to point at.
+    const field = { 'Part of the page': 'select', Click: 'on', Typing: 'on' }[name];
+    if (id && field) startTaking({ effect: `${id}.${field}`, what: 'part' });
+  });
   return (
     <Menu icon="plus" label="Add a layer" side="end">
+      {page && <>
+        {INSIDE.filter(([, name]) => name !== 'Pointer' || !page.layers?.some((l) => l.type === 'pointer')).map(([icon, name, make]) => <Item key={name} icon={icon} note={`in ${page.id}`} onClick={() => void into(make, name)}>{name}</Item>)}
+        <hr />
+      </>}
       {KINDS.map(([icon, name, make]) => <Item key={name} icon={icon} onClick={() => void addLayer({ ...make(), ...(name === 'Text' || name === 'Rectangle' || name === 'Ellipse' ? { at: Math.round(player.shown) } : {}) }, name)}>{name}</Item>)}
       <hr />
       <Item icon="tracks" onClick={() => deeds.addTrack('picture')}>Track for pictures</Item>
@@ -137,7 +163,7 @@ function AddLayer() {
     </Menu>
   );
 }
-async function addLayer(layer: Record<string, unknown>, name: string) { const touched = await edit([{ add: layer }], `Added ${name.toLowerCase()}`); if (touched) select(touched.slice(-1)); }
+async function addLayer(layer: Record<string, unknown>, name: string, into?: string) { const { ids } = new Draft(studio.get().film!); const id = typeof layer.id === 'string' && ids.has(layer.id) ? nextName(layer.id, ids) : layer.id; const touched = await edit([{ add: { ...layer, ...(id ? { id } : {}) }, ...(into ? { in: into } : {}) }], `Added ${name.toLowerCase()}`); if (touched) select(touched.slice(-1)); return touched?.at(-1) ?? null; }
 
 export function addMarker() {
   const taken = new Set((studio.get().film!.markers ?? []).map((m) => m.name));

@@ -1,4 +1,4 @@
-import { brokenBy, checkEffect, checkId, closest, EditError, isEffectName, looseKeys, nameFor, readKeys, readLayer, readNamedEffect, readParams, readProperty, readTime, readUnits, readValue } from './check-value.ts';
+import { brokenBy, strayBy, checkEffect, checkId, closest, EditError, isEffectName, looseKeys, nameFor, readKeys, readLayer, readNamedEffect, readParams, readProperty, readTime, readTold, readUnits, readValue } from './check-value.ts';
 import { cloneOf, closeCels, divide, Draft, everyAnimated, insert, list, nextName, only, openCels, reachOf, renameIn, shiftInside, someOf, tidy, type Cel, type Edit } from './draft.ts';
 import { addClips, addTracks, closeGaps, compound, copyClip, cutTime, onTracks, openCompound, removeClips, reorderClips, rollCut, shiftClips, slideClip, slipClip, splitClips, trackNamed, trimClip } from './cutting.ts';
 import { setTransition } from './joining.ts';
@@ -102,7 +102,7 @@ function setProperties(draft: Draft, id: string, properties: Record<string, unkn
     if (name.includes('.')) {
       const slot = slotOf(draft, `${id}.${name}`);
       if (value === null) slot.put(undefined);
-      else slot.put(name.startsWith('values.') ? (typeof value === 'object' ? looseKeys(value, draft.film, slot.what) : value) : readValue(slot.spec, value, draft.film, slot.what));
+      else slot.put(name.startsWith('values.') ? readTold(layer, value, draft.film, slot.what) : readValue(slot.spec, value, draft.film, slot.what));
       continue;
     }
     if (isEffectName(layer.type, name) && value !== undefined) {
@@ -691,5 +691,7 @@ export function applyEdits(film: Film, edits: unknown): Outcome {
     const gone = Object.keys(film.values!).filter((name) => !(name in (draft.film.values ?? {}))).map((name) => `$${name}`);
     throw new EditError(gone.length ? `${gone.join(' and ')} ${gone.length > 1 ? 'are' : 'is'} still used by ${someOf(broken.map((f) => f.where))}. Give ${broken.length > 1 ? 'these' : 'it'} something else first. Nothing was changed` : `${broken[0]!.why}. Nothing was changed`);
   }
+  const [stray] = draft.film.layers === film.layers ? [] : strayBy(film, draft.film);
+  if (stray) throw new EditError(`${stray.why}. Nothing was changed`);
   return { film: draft.film, notes: draft.notes, touched: [...draft.touched].filter((id) => draft.ids.has(id)) };
 }

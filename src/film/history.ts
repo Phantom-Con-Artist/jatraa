@@ -1,4 +1,4 @@
-import type { Film, Layer } from './format.ts';
+import { holds, type Film, type Layer } from './format.ts';
 
 /** One difference between two films. Together they can be put back, or shown to people. */
 export type Change =
@@ -149,7 +149,7 @@ export function applyChanges(film: Film, changes: Change[]): { film: Film; clash
     if (change.kind === 'add') {
       if (layers.has(change.id)) { clashes.push(`${change.id}, which exists again`); continue; }
       layers.set(change.id, { layer: change.layer, own: change.layer });
-      if (change.layer.type === 'group') inside.set(change.id, []);
+      if (holds(change.layer)) inside.set(change.id, []);
     } else if (change.kind === 'remove') gone.add(change.id);
     else if (change.kind === 'inside' && change.parent !== null && layers.has(change.parent) && !inside.has(change.parent)) inside.set(change.parent, []); // it becomes a group again
   }
@@ -167,9 +167,11 @@ export function applyChanges(film: Film, changes: Change[]): { film: Film; clash
   const build = (parent: string | null, before: Layer[] | undefined): Layer[] => {
     const list = (inside.get(parent) ?? []).map((id) => {
       const { layer, own } = layers.get(id)!;
-      if (own.type !== 'group') { if (!own.layers) return own; const { layers: _, ...rest } = own; return rest as Layer; }
       const kids = build(id, layer.layers);
-      return own === layer && kids === layer.layers ? layer : { ...own, layers: kids };
+      if (own === layer && kids === layer.layers) return layer;
+      // A group always has a list, though it may be empty. A page or a part of one has it only when something lies in it.
+      if (own.type !== 'group' && !kids.length) { if (!own.layers) return own; const { layers: _, ...rest } = own; return rest as Layer; }
+      return { ...own, layers: kids };
     });
     return before && before.length === list.length && before.every((l, i) => l === list[i]) ? before : list;
   };

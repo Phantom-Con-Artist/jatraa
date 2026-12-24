@@ -35,16 +35,19 @@ export function seenAt(projector: Projector, T: number, { parts = false } = {}):
   const list: Seen[] = [];
   const visit = (nodes: Drawn[], outer: Mat4, opacity: number, path: string[], passing?: Passing) => {
     for (const node of nodes) {
+      const hand = node.place.layer.type === 'pointer';
+      if (hand && node.layer.type !== 'pointer') continue; // a ring from its click
       const matrix = multiply(outer, node.matrix);
       const { geometry: { box, ownPivot }, props } = node;
       // While one clip becomes the next, each is there as far as it has come or not yet gone.
       const share = passing && node.side !== undefined ? Math.max(0, Math.min(1, node.side ? passing.share : 1 - passing.share)) : 1;
-      const all = opacity * node.opacity * share;
+      const all = opacity * node.opacity * share * (node.spot?.opacity ?? 1);
       const corners = ([[box.left, box.top], [box.right, box.top], [box.right, box.bottom], [box.left, box.bottom]] as const).map(([x, y]) => { const [px, py] = project(matrix, x, y); return [px, py] as [number, number]; });
       const pivot: [number, number] = ownPivot || props.anchorX === undefined ? [0, 0] : [box.left + (box.right - box.left) * props.anchorX, box.top + (box.bottom - box.top) * props.anchorY];
       const [x, y] = project(matrix, ...pivot);
       const across = [corners[1]![0] - corners[0]![0], corners[1]![1] - corners[0]![1]] as const;
-      const seen: Seen = { id: node.id, type: node.layer.type, copy: node.copy, corners, box: cover(matrix, box, EVERYWHERE), ink: cover(matrix, projector.inkOf(node), EVERYWHERE), x, y, pivot, matrix, sheet: multiply(outer, node.sheet), scale: box.right > box.left ? Math.hypot(...across) / (box.right - box.left) : Math.hypot(matrix[0]!, matrix[1]!), rotation: (Math.atan2(across[1], across[0]) * 180) / Math.PI, opacity: all, path };
+      const seen: Seen = { id: node.id, type: node.layer.type, copy: node.copy * 1000 + (node.match ?? 0), corners, box: cover(matrix, box, EVERYWHERE), ink: cover(matrix, projector.inkOf(node), EVERYWHERE), x, y, pivot, matrix, sheet: multiply(outer, node.sheet), scale: box.right > box.left ? Math.hypot(...across) / (box.right - box.left) : Math.hypot(matrix[0]!, matrix[1]!), rotation: (Math.atan2(across[1], across[0]) * 180) / Math.PI, opacity: all, path };
+      if (node.spot?.text) seen.text = node.spot.text;
       if (node.layer.type === 'text') {
         seen.text = String(props.text);
         seen.size = props.size * seen.scale;
@@ -54,7 +57,7 @@ export function seenAt(projector: Projector, T: number, { parts = false } = {}):
         }
       }
       const at = list.push(seen);
-      if (!node.children) continue;
+      if (!node.children || hand) continue;
       visit(node.children, node.picture ? matrix : outer, all, [...path, node.id], node.passing);
       if (box.right > box.left) continue;
       seen.loose = true;

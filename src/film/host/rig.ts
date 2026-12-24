@@ -16,6 +16,7 @@ import { Sounds } from './sounds.ts';
 import { Camera } from './camera.ts';
 import { Clips } from './clips.ts';
 import { Sheets } from './sheets.ts';
+import { Pages } from './pages.ts';
 import { LocalServer, NotFound, sendFile } from './server.ts';
 
 /** How many seconds of a file are listened to at a time. */
@@ -27,6 +28,8 @@ interface Events { download: [number] }
 export class Rig extends EventEmitter<Events> {
   readonly server: LocalServer;
   readonly desk: Desk;
+  /** The live pages in the film. */
+  readonly pages: Pages;
   readonly #clips = new Clips();
   readonly #sheets = new Sheets();
   #files = new Map<string, Media>();
@@ -46,6 +49,7 @@ export class Rig extends EventEmitter<Events> {
     this.desk = desk;
     this.#know(desk.film);
     desk.on('film', () => this.#know(desk.film));
+    this.pages = new Pages(server, desk.folder, { media: (id) => this.#files.get(id), fonts: () => (desk.film.media ?? []).filter((m) => m.kind === 'font') });
     server.on('media', (request, response, [id]) => sendFile(response, this.fileOf(id ?? ''), request));
     server.on('frame', async (_, response, [id, n], how) => {
       const media = this.#media(id ?? '');
@@ -159,6 +163,7 @@ export class Rig extends EventEmitter<Events> {
     this.#mixer.close();
     const camera = await this.#camera?.catch(() => null);
     await camera?.close().catch(() => {});
+    await this.pages.close();
     this.server.close();
     this.removeAllListeners();
   }

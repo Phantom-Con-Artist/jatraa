@@ -19,6 +19,7 @@ export const ADVICE: Record<Taking['what'], string> = {
   grey: 'Click something that should be grey or white',
   curve: 'Click a colour and pull it up or down',
   outline: 'Draw around the part it should work on',
+  part: 'Click the part of the page that you mean',
 };
 
 /** An effect by its address, such as sky.grade. */
@@ -33,6 +34,7 @@ export function startTaking(taking: Taking) {
 }
 
 export function take(event: Press<HTMLDivElement>, taking: Taking, start: Point, spot: (e: PointerEvent) => Point, show: (line: string | null) => void) {
+  if (taking.what === 'part') return; // those can be clicked themselves
   const film = studio.get().film!;
   const [id, effect] = splitEffect(taking.effect);
   const layer = findLayer(film, id);

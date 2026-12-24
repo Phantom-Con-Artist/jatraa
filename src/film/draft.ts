@@ -2,7 +2,7 @@ import { checkId, closest, EditError } from './check-value.ts';
 import { bezierOf } from './ease.ts';
 import { partCount } from './events.ts';
 import { laterRule, laterText } from './expr.ts';
-import { COPIES, effectSpecs, HAIR, isAnimated, skipOf, specsOf, walk, type Effect, type Film, type Key, type Layer, type Spec, type Unit } from './format.ts';
+import { COPIES, effectSpecs, HAIR, holds, isAnimated, skipOf, specsOf, walk, type Effect, type Film, type Key, type Layer, type Spec, type Unit } from './format.ts';
 import { contentAt, contentEnd, roomOf, whenAt } from './pace.ts';
 import { unitTiming } from './scene.ts';
 import { keyedValue, readProperty as readTrackOf } from './track.ts';
@@ -58,7 +58,7 @@ export class Draft {
   list(parent: string | null): Layer[] {
     if (parent === null) { if (!this.#own.has(this.film.layers)) { this.film.layers = [...this.film.layers]; this.#own.add(this.film.layers); } return this.film.layers; }
     const group = this.layer(parent, false);
-    if (group.type !== 'group') throw new EditError(`${parent} is a ${group.type} layer; only a group can hold layers`);
+    if (!holds(group)) throw new EditError(`${parent} is ${/^[aeiou]/.test(group.type) ? 'an' : 'a'} ${group.type} layer; only a group, a web page or an element of one can hold layers`);
     if (!group.layers || !this.#own.has(group.layers)) { group.layers = [...(group.layers ?? [])]; this.#own.add(group.layers); }
     return group.layers;
   }

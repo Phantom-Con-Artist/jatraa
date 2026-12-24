@@ -1,12 +1,15 @@
-import { parseColor, type Rgba } from './color.ts';
+import { formatColor, parseColor, type Rgba } from './color.ts';
 import { canonicalEase, easeAt, isSpring, type Ease } from './ease.ts';
 import { compile, rand, wiggle, type Env, type Expression } from './expr.ts';
 import { COMMON, COPIES, EFFECTS, effectSpecs, HAIR, isAnimated, isTrack, skipOf, SOUND_EFFECTS, specsOf, TRANSITION, type Delta, type Effect, type Film, type Kind, type Layer, type Spec, type Unit } from './format.ts';
 import { IDENTITY, invert, multiply, place as placed, project, type Mat4 } from './matrix.ts';
-import { contentEnd, filledTo, shownAt, whenAt } from './pace.ts';
+import { contentEnd, filledTo, ownLength, shownAt, whenAt } from './pace.ts';
 import { pathBounds, pointAt, type Path } from './path.ts';
+import { pointerParts, ringAt } from './pointer.ts';
 import { keyedValue, lookUp, readProperty, readTrack, type Track } from './track.ts';
 import { jointAt, jointsOf, shareAt, type Joint } from './transitions.ts';
+import { lastsFor } from './web/acts.ts';
+import { POINTER, type Act, type Inside, type Look, type Move, type Pointer, type Riding, type Spot } from './web/talk.ts';
 
 export type Props = Record<string, any>;
 export interface Box { left: number; top: number; right: number; bottom: number }
@@ -21,6 +24,8 @@ export interface Geometry {
 }
 /** Sizes that depend on fonts and pictures, which only a browser knows. */
 export type Measure = (layer: Layer, props: Props, film: Film) => Geometry;
+/** Where the named elements of a page are at a moment, or null while that is not known. Only the page itself can tell. */
+export type Spots = (page: Place, look: Look) => Record<string, Spot[]> | null;
 export interface Sounds { level(id: string, band: string, seconds: number): number; beat(id: string, fall: number, seconds: number): number }
 
 export interface PartState { x: number; y: number; z: number; rotation: number; rotationX: number; rotationY: number; scaleX: number; scaleY: number; skew: number; opacity: number; blur: number; color: Rgba | null; tint: number }
@@ -41,10 +46,20 @@ export interface Drawn {
   sheet: Mat4;
   opacity: number;
   blur: number;
+  /** Of a layer that others lie in: how far its own picture is out of focus. */
+  unsharp?: number;
   color: Rgba | null; tint: number;
   effects: DrawnEffect[];
   parts?: DrawnPart[];
   children?: Drawn[];
+  /** Of a page: its moment and what it is told. */
+  look?: Look;
+  /** Of a page: its elements that are not to be seen in it. */
+  away?: string[];
+  /** Of an element: the page it is a part of, where it is there, which of those found it is, and whether it lies there as the page has it. */
+  page?: Drawn; spot?: Spot; match?: number; rest?: boolean;
+  /** Of the pointer: the elements that it goes along with when the film moves them. */
+  rides?: Riding;
   /** A group with a camera of its own becomes a flat picture of this size. */
   picture?: { width: number; height: number };
   /** Of a track while one clip becomes the next. */
@@ -69,7 +84,7 @@ interface Reader { still: Props; moving: Array<[string, Track]> }
 interface EffectPlan extends Reader { type: string; id: string }
 interface UnitPlan { unit: Unit; ease: Ease; from: Rule[] | null; to: Rule[] | null; add: Rule[] | null; range: Reader | null; only: Set<number> | null }
 type Rule = [name: string, value: number | Rgba | Expression];
-interface Plan extends Reader { clock: Track | number | null; effects: EffectPlan[]; units: UnitPlan[]; copies: Reader | null; values: Reader | null; transition: Props | null; ending: Props | null }
+interface Plan extends Reader { clock: Track | number | null; effects: EffectPlan[]; units: UnitPlan[]; copies: Reader | null; values: Reader | null; style: Reader | null; /** Whether its values are for a page, which reads colours as CSS does. */ page: boolean; transition: Props | null; ending: Props | null }
 export interface Place { id: string; layer: Layer; parent: Place | null; children: Place[]; start: number; plan: Plan; /** Of a track: where one clip becomes the next. */ joints?: Joint[] }
 
 const PIN: Record<string, [number, number]> = { center: [0, 0], top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0], 'top-left': [-1, -1], 'top-right': [1, -1], 'bottom-left': [-1, 1], 'bottom-right': [1, 1] };
@@ -110,6 +125,36 @@ export const roughly: Measure = (layer, props, film) => {
     default: return { box: boxOf(props.width || 0, props.height || 0) };
   }
 };
+
+const elements = new WeakMap<Spot, Geometry>();
+/** An element of a page, around its own middle. */
+function elementGeometry(spot: Spot): Geometry {
+  const known = elements.get(spot);
+  if (known) return known;
+  const { x, y, width, height, glyphs } = spot;
+  const geometry: Geometry = { box: boxOf(width, height) };
+  elements.set(spot, geometry);
+  if (!glyphs) return geometry;
+  const [cx, cy] = [x + width / 2, y + height / 2];
+  const [letters, words, lines]: [TextPart[], TextPart[], TextPart[]] = [[], [], []];
+  for (let i = 0; i < glyphs.length; i += 6) {
+    const [word, line] = [glyphs[i + 4]!, glyphs[i + 5]!];
+    const box = { left: glyphs[i]! - cx, top: glyphs[i + 1]! - cy, right: glyphs[i + 2]! - cx, bottom: glyphs[i + 3]! - cy };
+    letters.push({ box, word, line });
+    for (const [list, n] of [[words, word], [lines, line]] as const) if (list[n]) list[n].box = join(list[n].box, box)!; else list[n] = { box, word, line };
+  }
+  return Object.assign(geometry, { glyphs: letters, words, lines });
+}
+/** The middle of an element, from that of its page. */
+const middleOf = (spot: Spot, look: Look): [number, number] => [spot.x + spot.width / 2 - look.width / 2, spot.y + spot.height / 2 - look.height / 2];
+/** The pointer turns and grows around its tip. */
+const TIP = (size: number): Geometry => ({ box: { left: 0, top: 0, right: size * 0.6, bottom: size }, ownPivot: true });
+const NOWHERE: Spot = { x: 0, y: 0, width: 0, height: 0, ink: [0, 0, 0, 0], opacity: 1 };
+/** Whether a part is where it would be without being moved. */
+const unmoved = (d: PartState): boolean => !d.x && !d.y && !d.z && !d.rotation && !d.rotationX && !d.rotationY && !d.skew && d.scaleX === 1 && d.scaleY === 1 && d.opacity === 1 && !d.blur && !d.tint;
+/** CSS wants a unit with most numbers. */
+const BARE = /^(--.*|opacity|z-?[iI]ndex|line-?[hH]eight|font-?[wW]eight|flex(-?[gG]row|-?[sS]hrink)?|order|scale|zoom|orphans|widows|column-?[cC]ount|aspect-?[rR]atio|tab-?[sS]ize|(fill|stroke|stop|flood)-?[oO]pacity|stroke-?(miterlimit|Miterlimit)|grid-?.*([rR]ow|[cC]olumn|[aA]rea).*|line-?[cC]lamp|-?[wW]ebkit-?[lL]ine-?[cC]lamp)$/;
+export const cssValue = (name: string, value: unknown): string => (typeof value === 'number' ? `${Number(value.toFixed(5))}${BARE.test(name) || value === 0 ? '' : 'px'}` : Array.isArray(value) && value.length === 4 && value.every((v) => typeof v === 'number') ? formatColor(value as Rgba) : String(value));
 
 export function shapeGeometry(layer: Layer, props: Props): Geometry {
   if (props.shape !== 'path') return { box: boxOf(props.width, props.height) };
@@ -160,17 +205,26 @@ function planOf(layer: Layer, film: Film): Plan {
   const base = reader(specsOf(layer.type), layer, film);
   const clock = layer.clock === undefined ? null : base.moving.find(([name]) => name === 'clock')?.[1] ?? (base.still.clock as number);
   const guess = (values: unknown) => { const list = (values ?? {}) as Record<string, unknown>; return reader(Object.fromEntries(Object.entries(list).map(([name, raw]) => [name, { kind: kindOf(typeof raw === 'string' ? lookUp(film.values, raw) : raw), rest: 0, about: '' } as Spec])), list, film); };
+  // A page is told things the way they are written. Only what moves has to be worked out.
+  const told = (values: unknown) => {
+    const list = Object.fromEntries(Object.entries((values ?? {}) as Record<string, unknown>).map(([name, raw]) => [name, typeof raw === 'string' && isAnimated(film.values?.[raw.slice(1)]) && raw.startsWith('$') ? raw : named(film, raw)]));
+    return reader(Object.fromEntries(Object.entries(list).map(([name, raw]) => [name, { kind: isAnimated(raw) ? kindOf(raw) : typeof raw === 'string' && raw.startsWith('$') && isAnimated(film.values?.[raw.slice(1)]) ? kindOf(film.values![raw.slice(1)]) : 'object', rest: 0, about: '' } as Spec])), list, film);
+  };
   const plan: Plan = {
-    ...base, clock,
+    ...base, clock, page: layer.type === 'web',
     effects: (layer.effects ?? []).filter((e) => !e.off && (EFFECTS[e.type] || SOUND_EFFECTS[e.type])).map((e: Effect) => ({ type: e.type, id: e.id ?? e.type, ...reader(effectSpecs(e.type), e, film) })),
     units: (layer.units ?? []).map((unit) => ({ unit, ease: canonicalEase(unit.ease) ?? (unit.to && !unit.from ? 'power2.in' : 'settle'), from: rules(unit.from, film), to: rules(unit.to, film), add: rules(unit.add, film), range: unit.range ? reader(RANGE, unit.range, film) : null, only: unit.only ? new Set(unit.only) : null })),
     copies: layer.copies ? reader(COPIES, layer.copies as Record<string, unknown>, film) : null,
-    values: layer.type === 'shader' || layer.type === 'web' ? guess(layer.values) : null,
+    values: layer.type === 'shader' ? guess(layer.values) : layer.type === 'web' ? told(layer.values) : null,
+    style: layer.type === 'element' && layer.style ? told(layer.style) : null,
     transition: passage(layer.transition, film), ending: passage(layer.ending, film),
   };
   plans.set(layer, { values: film.values, plan });
   return plan;
 }
+
+/** The film's own values by their names, also deep inside of something. */
+const named = (film: Film, value: unknown): unknown => (typeof value === 'string' ? (/^\$[A-Za-z_]\w*$/.test(value) && value.slice(1) in (film.values ?? {}) ? lookUp(film.values, value) : value) : isAnimated(value) ? value : Array.isArray(value) ? value.map((v) => named(film, v)) : typeof value === 'object' && value !== null ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, named(film, v)])) : value);
 
 /** All that is known about a transition. A flash is of white light when nobody says. */
 const passage = (value: unknown, film: Film): Props | null => {
@@ -183,7 +237,7 @@ const passage = (value: unknown, film: Film): Props | null => {
 const FRAMED: ReadonlySet<string> = new Set(['video', 'cels', 'web']);
 
 const still = (): PartState => ({ x: 0, y: 0, z: 0, rotation: 0, rotationX: 0, rotationY: 0, scaleX: 1, scaleY: 1, skew: 0, opacity: 1, blur: 0, color: null, tint: 0 });
-export const DEFAULT_STEP = { glyph: 25, word: 60, line: 90, child: 70, copy: 60 } as const;
+export const DEFAULT_STEP = { glyph: 25, word: 60, line: 90, child: 70, copy: 60, match: 70 } as const;
 const DEFAULT_LENGTH = 600;
 
 /** The place of each part in the order they move. */
@@ -238,7 +292,13 @@ export class Scene {
   readonly #memory = new Map<string, unknown>();
   #depth = 0;
 
-  constructor(film: Film, measure: Measure = roughly, sounds: Sounds = SILENT) {
+  readonly #spots: Spots;
+  /** The frame that is being drawn. Pages are only looked at on frames. */
+  #now: Moment = { T: 0, F: 0 };
+  readonly #looks = new Map<string, Look>();
+
+  constructor(film: Film, measure: Measure = roughly, sounds: Sounds = SILENT, spots: Spots = () => null) {
+    this.#spots = spots;
     this.film = film;
     this.#measure = measure;
     this.#sounds = sounds;
@@ -258,7 +318,7 @@ export class Scene {
 
   /** The length of a layer in its parent's time. */
   lengthOf(place: Place): number {
-    return place.layer.length ?? Math.max(0, (place.parent ? contentEnd(place.parent.layer, this.lengthOf(place.parent)) : this.film.length) - place.start);
+    return ownLength(place.layer) ?? Math.max(0, (place.parent ? contentEnd(place.parent.layer, this.lengthOf(place.parent)) : this.film.length) - place.start);
   }
 
   /** The layer's own time at a film time, both in milliseconds. */
@@ -324,6 +384,123 @@ export class Scene {
     return props;
   }
 
+  /** What a shader or a page is told at a moment. */
+  #told(place: Place, t: number, T: number, i: number, n: number): Props {
+    const values = this.#all(place, place.plan.values!, 'values.', t, T, i, n);
+    if (!place.plan.page || !place.plan.values!.moving.some(([, track]) => track.kind === 'color')) return values;
+    const own = { ...values };
+    for (const [name, track] of place.plan.values!.moving) if (track.kind === 'color') own[name] = formatColor(own[name] as Rgba);
+    return own;
+  }
+
+  /** The frame of the film that is seen at a moment. */
+  #frameAt(T: number): number { const frame = 1000 / this.film.fps; return Math.floor(T / frame + 1e-3) * frame; }
+
+  /** What a page shows in a frame of the film, and what the film changes in it there. */
+  #lookOf(place: Place, F: number, i = 0, n = 1, later = 0): Look {
+    const key = `${place.id} ${F.toFixed(3)} ${i}`;
+    let look = this.#looks.get(key);
+    if (look) return look;
+    const t = this.localAt(place, F) - later;
+    const { width, height } = this.#all(place, place.plan, '', t, F, i, n);
+    look = { t: Math.max(0, this.#content(place, t, F, i, n)), width: Math.max(1, Math.round(width || this.film.width)), height: Math.max(1, Math.round(height || this.film.height)), values: this.#told(place, t, F, i, n), inside: [] };
+    if (this.#looks.size > 4000) this.#looks.clear();
+    this.#looks.set(key, look);
+    // Words and styles come first: how many elements there are, and where, depends on them.
+    const inside = [...this.#insideOf(place.children, look.t, F)];
+    look.inside = inside.map(({ place: own, t: at }) => this.#changeOf(own, at, F)).filter((one) => one.text !== undefined || one.style);
+    for (const { place: own, t: at } of inside) {
+      if (own.layer.lift !== false) continue;
+      const moves = this.#movesOf(own, at, F, this.#spots(place, look)?.[own.id]?.length ?? 1);
+      const known = look.inside.find((one) => one.id === own.id);
+      if (known) known.moves = moves; else look.inside.push({ id: own.id, moves });
+    }
+    return look;
+  }
+  /** The elements that the film changes inside the page, also those in groups, and their own time. */
+  *#insideOf(places: Place[], inner: number, F: number): Generator<{ place: Place; t: number }> {
+    for (const place of places) {
+      const { layer } = place;
+      const own = inner - place.start;
+      if (own < -HAIR || own >= (layer.length ?? Infinity) - HAIR) continue;
+      const t = this.#held(place, own);
+      if (layer.type === 'group') yield* this.#insideOf(place.children, this.#content(place, t, F, 0, 1), F);
+      else if (layer.type === 'element' && (layer.text !== undefined || place.plan.style || layer.lift === false)) yield { place, t };
+    }
+  }
+  #changeOf(place: Place, t: number, F: number): Inside {
+    const { style } = place.plan;
+    return {
+      id: place.id,
+      ...(place.layer.text !== undefined && { text: String(this.#all(place, place.plan, '', t, F, 0, 1).text) }),
+      ...(style && { style: Object.fromEntries(Object.entries(this.#all(place, style, 'style.', t, F, 0, 1)).map(([name, value]) => [name, cssValue(name, value)])) }),
+    };
+  }
+  #movesOf(place: Place, t: number, F: number, n: number): Move[] {
+    return Array.from({ length: n }, (_, i) => {
+      const props = this.#all(place, place.plan, '', t, F, i, n);
+      const delta = this.#delta(place, 'match', i, n, t, F);
+      const { x, y, rotation, scaleX, scaleY, skew } = this.#pose(props, delta, 0, 0, 0);
+      return { x, y, rotation, scaleX, scaleY, skew, anchorX: props.anchorX, anchorY: props.anchorY, opacity: Math.max(0, Math.min(1, props.opacity * (delta?.opacity ?? 1))), blur: (props.blur ?? 0) + (delta?.blur ?? 0) };
+    });
+  }
+
+  /** What a person does in a page, and with what pointer. */
+  actsOf(page: Place): { acts: Act[]; pointer: Pointer | null } {
+    /** An element can be meant by its name in the film. */
+    const meant = (of: unknown): string => { const text = String(of ?? '').trim(); const place = this.places.get(text); return place?.layer.type === 'element' && this.pageOf(place) === page ? String(place.layer.select) : text; };
+    const acts = page.children.filter(({ layer }) => layer.type === 'act' && !layer.hidden).map(({ id, layer, start, plan: { still } }): Act => {
+      const { on, to, text, key, count, go } = still;
+      const ease = canonicalEase(layer.ease);
+      return {
+        id, at: start, do: still.do as string, length: layer.length ?? lastsFor({ do: still.do, on, text, count }),
+        ...(on && { on: meant(on) }), ...(layer.x !== undefined && { x: still.x as number }), ...(layer.y !== undefined && { y: still.y as number }),
+        ...(text && { text: String(text) }), ...(key && { key: String(key) }), ...(to && { to: still.do === 'choose' ? String(to) : meant(to) }),
+        ...(count > 1 && { count: Math.round(count as number) }), ...(go >= 0 && { go: go as number }), ...(ease !== null && layer.ease !== undefined && { ease }),
+      };
+    });
+    const hand = page.children.find(({ layer }) => layer.type === 'pointer' && !layer.hidden)?.plan.still;
+    return { acts, pointer: hand ? { startX: hand.startX as number, startY: hand.startY as number, pace: hand.pace as number, bend: hand.bend as number, touch: hand.look === 'touch' } : null };
+  }
+
+  /** The page that an element is a part of. */
+  pageOf(place: Place): Place | null { for (let up = place.parent; up; up = up.parent) if (up.layer.type === 'web') return up; return null; }
+  /** Where an element is in its page while a frame of the film is seen, and the size of that page. */
+  #spotAt(place: Place, T: number): { spot: Spot; look: Look } {
+    const page = this.pageOf(place)!;
+    const look = this.#lookOf(page, this.#frameAt(Math.abs(T - this.#now.F) < 1000 / this.film.fps ? this.#now.F : T));
+    return { look, spot: this.#spots(page, look)?.[place.layer.type === 'pointer' ? POINTER : place.id]?.[0] ?? NOWHERE };
+  }
+  /** For an element with a time of its own: which moment its animations show at moments of the page. */
+  timesOf(place: Place, moments: Iterable<number>): Array<[at: number, shows: number]> | null {
+    const { layer } = place;
+    if (place.plan.clock === null && !layer.skip && (layer.speed === undefined || layer.speed === 1)) return null;
+    const inside = (own: Place, t: number): number => { const { parent } = own; return !parent || parent.layer.type === 'web' ? t : this.#content(parent, inside(parent, t) - parent.start, t, 0, 1); };
+    return Array.from(moments, (at): [number, number] => { const own = inside(place, at) - place.start; return [at, own < 0 ? at : at - own + this.#content(place, own, at, 0, 1)]; });
+  }
+
+  /** Every frame of the film in which a page is seen: the moment of its content there, what it is told then, and how large it is. */
+  rhythmOf(place: Place): Array<{ t: number; values: Props; width: number; height: number }> {
+    const frame = 1000 / this.film.fps;
+    const { plan, layer } = place;
+    let [from, to] = [0, Math.ceil(this.film.length / frame - 1e-6)];
+    let bent = false;
+    for (let up: Place | null = place; up; up = up.parent) if (up.plan.clock !== null) bent = true;
+    // In a transition a clip is seen for a while longer than its own length.
+    const more = place.parent?.joints ? Math.max(0, ...place.parent.joints.map((j) => j.to - j.from)) : 0;
+    const length = this.lengthOf(place);
+    if (!bent) { const ends = [this.filmTime(place, -more), this.filmTime(place, length + more)]; from = Math.max(0, Math.floor(Math.min(...ends) / frame) - 1); to = Math.min(to, Math.ceil(Math.max(...ends) / frame) + 1); }
+    const size = (name: 'width' | 'height', t: number, T: number): number => { const track = plan.moving.find(([n]) => n === name)?.[1]; return Math.round(((track ? this.#read(place, name, track, t, T, 0, 1) : plan.still[name]) as number) || this.film[name]); };
+    const list: Array<{ t: number; values: Props; width: number; height: number }> = [];
+    for (let k = from; k < to; k++) {
+      const F = k * frame;
+      const local = this.localAt(place, F);
+      if (local < -more - HAIR || local >= (layer.length ?? Infinity) + more - HAIR) continue;
+      list.push({ t: Math.max(0, this.#content(place, local, F, 0, 1)), values: this.#told(place, local, F, 0, 1), width: size('width', local, F), height: size('height', local, F) });
+    }
+    return list;
+  }
+
   background(T: number): Rgba {
     if ('background' in this.#film.still) return this.#film.still.background as Rgba;
     return this.#read(null, 'background', this.#film.moving[0]![1], T, T, 0, 1) as Rgba;
@@ -364,11 +541,13 @@ export class Scene {
   #edge(place: Place, name: string, t: number, T: number): number {
     // How large a layer is does not depend on where it is, so its place may depend on its size.
     const props = this.#all(place, place.plan, '', t, T, 0, 1, name === 'w' || name === 'h' ? COMMON : {});
-    const geometry = this.#measure(place.layer, props, this.film);
+    const found = (place.layer.type === 'element' || place.layer.type === 'pointer') && this.pageOf(place) ? this.#spotAt(place, T) : null;
+    const geometry = found ? elementGeometry(found.spot) : this.#measure(place.layer, props, this.film);
     const { box } = geometry;
     if (name === 'w') return box.right - box.left;
     if (name === 'h') return box.bottom - box.top;
-    const m = this.#matrix(place, props, geometry, this.#sizeOf(place.parent, T), null, 0, 0, 0);
+    const [dx, dy] = found ? middleOf(found.spot, found.look) : [0, 0];
+    const m = this.#matrix(place, props, geometry, this.#sizeOf(place.parent, T), null, dx, dy, 0);
     const corners = [[box.left, box.top], [box.right, box.top], [box.right, box.bottom], [box.left, box.bottom]].map(([x, y]) => project(m, x!, y!));
     const at = corners.map((c) => (name === 'left' || name === 'right' ? c[0] : c[1]));
     return name === 'left' || name === 'top' ? Math.min(...at) : Math.max(...at);
@@ -378,6 +557,8 @@ export class Scene {
     if (!place) return [this.film.width, this.film.height];
     if (this.isPicture(place) && !place.layer.width) return [this.film.width, this.film.height];
     if (isTrack(place.layer) && !place.layer.width) return this.#sizeOf(place.parent, T); // a track is as large as what it lies in
+    if (place.layer.type === 'element' && this.pageOf(place)) { const { spot } = this.#spotAt(place, T); return [spot.width, spot.height]; }
+    if (place.layer.type === 'web') { const { width, height } = this.#lookOf(place, this.#frameAt(T)); return [width, height]; }
     const read = (name: string) => { const v = place.plan.still[name]; if (v !== undefined) return v as number; const track = place.plan.moving.find(([n]) => n === name)?.[1]; return track ? (this.#read(place, name, track, this.localAt(place, T), T, 0, 1) as number) : 0; };
     return [read('width'), read('height')];
   }
@@ -393,8 +574,14 @@ export class Scene {
     const centred = !ownPivot && place.layer.type !== 'shape';
     const own = [px < 0 ? box.left : px > 0 ? box.right : centred ? cx : 0, py < 0 ? box.top : py > 0 ? box.bottom : centred ? cy : 0] as const;
     const pivot = ownPivot ? [0, 0] as const : [box.left + (box.right - box.left) * props.anchorX, box.top + (box.bottom - box.top) * props.anchorY] as const;
-    let x = (px * parent[0]) / 2 + props.x + dx;
-    let y = (py * parent[1]) / 2 + props.y + dy;
+    const { x, y, z, ...pose } = this.#pose(props, delta, (px * parent[0]) / 2 + dx, (py * parent[1]) / 2 + dy, dz);
+    return placed(x - own[0] + pivot[0], y - own[1] + pivot[1], z, pose, pivot[0], pivot[1]);
+  }
+
+  /** How far a layer is moved, turned and grown in all. */
+  #pose(props: Props, delta: PartState | null, dx: number, dy: number, dz: number) {
+    let x = props.x + dx;
+    let y = props.y + dy;
     let rotation = props.rotation as number;
     const along = props.along as Path;
     if (along?.length) {
@@ -410,7 +597,7 @@ export class Scene {
       rotation += delta.rotation; rotationX += delta.rotationX; rotationY += delta.rotationY; skew += delta.skew;
       scaleX *= delta.scaleX; scaleY *= delta.scaleY;
     }
-    return placed(x - own[0] + pivot[0], y - own[1] + pivot[1], z, { rotation, rotationX, rotationY, skew, scaleX, scaleY }, pivot[0], pivot[1]);
+    return { x, y, z, rotation, rotationX, rotationY, skew, scaleX, scaleY };
   }
 
   /** How far one part has been moved by all units of its kind. */
@@ -505,24 +692,28 @@ export class Scene {
 
   /** Everything to draw at a moment, back to front. */
   frame(moment: Moment): Drawn[] {
+    this.#now = moment;
     const { width, height } = this.film;
     const lens = this.#view(this.roots, moment, moment, height);
     return this.#draw(this.roots, moment, moment, lens.view, [width, height], lens, null, 0, 1);
   }
 
   /** One layer even if it is hidden or used as a matte, as its siblings are drawn. */
-  only(place: Place, siblings: { inner: Moment; world: Mat4; size: [number, number]; lens: Lens }, moment: Moment): Drawn[] {
-    return this.#draw([place], siblings.inner, moment, siblings.world, siblings.size, siblings.lens, null, 0, 1, true);
+  only(place: Place, siblings: Siblings, moment: Moment): Drawn[] {
+    return this.#draw([place], siblings.inner, moment, siblings.world, siblings.size, siblings.lens, null, 0, 1, true, null, siblings.page);
   }
 
-  #draw(places: Place[], inner: Moment, m: Moment, world: Mat4, size: [number, number], lens: Lens, parent: Place | null, copyI: number, copyN: number, always = false, joint: Joint | null = null): Drawn[] {
+  #draw(places: Place[], inner: Moment, m: Moment, world: Mat4, size: [number, number], lens: Lens, parent: Place | null, copyI: number, copyN: number, always = false, joint: Joint | null = null, page: Page | null = null): Drawn[] {
     const drawn: Drawn[] = [];
-    const seen = parent ? places.filter((p) => p.layer.type !== 'camera' && p.layer.type !== 'sound') : [];
+    const seen = parent ? places.filter((p) => !['camera', 'sound', 'act', 'pointer'].includes(p.layer.type)) : [];
     for (const place of places) {
       const { layer, plan } = place;
-      if (layer.type === 'sound' || layer.type === 'camera' || (!always && (layer.hidden === true || this.#mattes.has(layer.id)))) continue;
       const own = inner.F - place.start;
       const end = layer.length ?? Infinity;
+      const gone = !always && (layer.hidden === true || this.#mattes.has(layer.id));
+      // What is hidden, or only cuts others, must not be seen in the page either.
+      if (gone && page && layer.type === 'element' && own >= -HAIR && own < end - HAIR) page.node.away!.push(layer.id);
+      if (layer.type === 'sound' || layer.type === 'camera' || layer.type === 'act' || gone) continue;
       // In a transition both clips are seen, one after its end and the other before its beginning.
       const side = joint ? (layer === joint.a ? 0 : layer === joint.b ? 1 : undefined) : undefined;
       const outside = own < -HAIR || own >= end - HAIR;
@@ -535,12 +726,15 @@ export class Scene {
       const set = plan.copies ? this.#all(place, plan.copies, 'copies.', t0, T, 0, 1) : null;
       const count = set ? Math.max(0, Math.min(400, set.count as number)) : 1;
       const copies = Math.ceil(count - 1e-6);
-      for (let i = 0; i < copies; i++) {
+      const hand = layer.type === 'pointer' ? page?.spots?.[POINTER]?.[0] : undefined;
+      if (layer.type === 'pointer' && !hand?.pointing) continue;
+      const found: Array<Spot | null> = layer.type !== 'element' ? [null] : !page ? [] : page.spots ? page.spots[layer.id] ?? [] : [NOWHERE];
+      for (const [match, spot] of found.entries()) for (let i = 0; i < copies; i++) {
         const later = set ? i * (set.delay as number) : 0;
         const t = t0 - later;
         /** The layer's own time at the frame itself, wherever in the frame the shutter is. */
         const now = this.#held(place, own) - later;
-        const [ci, cn] = set ? [i, copies] : [copyI, copyN];
+        const [ci, cn] = set ? [i, copies] : spot ? [match, found.length] : [copyI, copyN];
         let props = this.#all(place, plan, '', t, T, ci, cn);
         const words = layer.type === 'text' && T !== m.F ? plan.moving.find(([name]) => name === 'text')?.[1] : undefined;
         if (words) {
@@ -548,25 +742,62 @@ export class Scene {
           const counter = plan.moving.find(([name]) => name === 'value')?.[1];
           props.text = this.#read(place, 'text', words, now, m.F, ci, cn, counter ? this.#read(place, 'value', counter, now, m.F, ci, cn) : props.value);
         }
-        if (plan.values) props = { ...props, values: this.#all(place, plan.values, 'values.', t, T, ci, cn) };
-        const geometry = this.#measure(layer, props, this.film);
+        const look = layer.type === 'web' ? this.#lookOf(place, this.#frameAt(m.F), ci, cn, later) : null;
+        if (plan.values) props = { ...props, values: look ? look.values : this.#told(place, t, T, ci, cn) };
+        const geometry = spot ? elementGeometry(spot) : hand ? TIP(props.size as number) : this.#measure(layer, props, this.film);
         let opacity = Math.max(0, Math.min(1, props.opacity as number));
         let [dx, dy, dz, turn, grow] = [0, 0, 0, 0, 1];
         if (set) {
           ({ dx, dy, dz, turn, grow } = arrange(set, i, count));
           opacity *= (count > 1 ? 1 + ((set.fade as number) - 1) * (i / (count - 1)) : 1) * Math.min(1, count - i);
         }
-        const moves = [childDelta, set ? this.#delta(place, 'copy', i, copies, t0, T) : null].filter((d) => d !== null);
+        const moves = [childDelta, set ? this.#delta(place, 'copy', i, copies, t0, T) : null, spot ? this.#delta(place, 'match', match, found.length, t0, T) : null].filter((d) => d !== null);
         const delta = moves.length || turn || grow !== 1 ? combine(moves, turn, grow) : null;
         if (delta) opacity *= Math.min(1, delta.opacity);
+        const still = (set === null || copies === 1) && (!delta || unmoved(delta));
+        if (spot && page) { const [x, y] = middleOf(spot, page.look); dx += x; dy += y; }
+        if (hand?.pointing && page) {
+          const { speed: [sx, sy] } = hand.pointing;
+          const open = steady ? 0 : inner.T - inner.F;
+          dx += hand.x - page.look.width / 2 + sx * open; dy += hand.y - page.look.height / 2 + sy * open;
+          opacity *= hand.opacity;
+        }
         const matrix = layer.type === 'adjust' ? world : multiply(world, this.#matrix(place, props, geometry, size, delta, dx, dy, dz));
         let blur = (props.blur ?? 0) + (delta?.blur ?? 0);
-        if (lens.aperture > 0) { const [, , w] = project(matrix, 0, 0); blur += (lens.aperture * Math.abs((1 - w) * lens.eye - lens.focus)) / 1000; }
+        const softened = blur > 0.02;
+        // Out of focus is what can be seen: the layers in a group each have their own depth.
+        let unsharp = 0;
+        if (lens.aperture > 0 && !(layer.type === 'group' && !this.isPicture(place))) { const [, , w] = project(matrix, 0, 0); unsharp = (lens.aperture * Math.abs((1 - w) * lens.eye - lens.focus)) / 1000; }
+        if (!place.children.length || layer.type === 'group') { blur += unsharp; unsharp = 0; }
         // So do the pictures of a clip: the frame after a cut must not show what was before it.
-        const content = FRAMED.has(layer.type) ? this.#content(place, now, m.F, ci, cn) : this.#content(place, t, T, ci, cn);
+        const content = look ? look.t : FRAMED.has(layer.type) ? this.#content(place, now, m.F, ci, cn) : this.#content(place, t, T, ci, cn);
         const node: Drawn = { id: layer.id, layer, place, props, t, inner: content, copy: i, geometry, matrix, sheet: world, opacity, blur, color: delta?.color ?? null, tint: delta?.tint ?? 0, effects: plan.effects.filter((e) => EFFECTS[e.type]).map((e) => ({ type: e.type, id: e.id, params: this.#all(place, e, `${e.id}.`, t, T, ci, cn) })) };
         if (side !== undefined) node.side = side;
-        if (layer.type === 'text') node.parts = this.#parts(place, geometry, t, T);
+        if (layer.type === 'text' || spot) node.parts = this.#parts(place, geometry, t, T);
+        if (unsharp > 0.02) node.unsharp = unsharp;
+        if (hand?.pointing && page) {
+          const { look: { width, height } } = page;
+          for (const [k, { x, y, ago, on }] of hand.pointing.clicks.entries()) {
+            const ring = ringAt(node, multiply(world, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x - width / 2, y - height / 2, 0, 1]), ago, k);
+            if (ring) drawn.push({ ...ring, rides: on });
+          }
+          node.children = pointerParts(node, hand.pointing);
+          node.rides = hand.pointing.on;
+        }
+        if (look) {
+          node.look = look;
+          if (place.children.length) {
+            node.away = [];
+            const moment = steady ? { T: m.F, F: m.F } : m;
+            node.children = this.#draw(place.children, { T: steady ? look.t : this.#content(place, t, T, ci, cn), F: look.t }, moment, matrix, [look.width, look.height], lens, place, ci, cn, false, null, { node, look, spots: this.#spots(place, look) });
+            if (props.sort === 'depth') node.children.sort((a, b) => project(b.matrix, 0, 0)[2] - project(a.matrix, 0, 0)[2]);
+          }
+        }
+        if (spot && page) {
+          Object.assign(node, { page: page.node, spot, match });
+          node.rest = layer.lift === false || (still && !softened && opacity > 0.9999 && !node.effects.length && !layer.matte && (props.blend ?? 'normal') === 'normal' && asItWas(props) && !node.parts?.some((p) => p.opacity < 0.9999 || p.blur > 0.02 || p.tint > 0 || (p.matrix && !p.matrix.every((v, k) => Math.abs(v - IDENTITY[k]!) < 1e-6))));
+          if (place.children.length) node.children = this.#draw(place.children, { T: content, F: this.#content(place, now, m.F, ci, cn) }, m, matrix, [spot.width, spot.height], lens, place, ci, cn);
+        }
         if (layer.type === 'group') {
           const at: Moment = { T: content, F: steady ? content : this.#content(place, now, m.F, ci, cn) };
           // Where nothing more is in it, its first or last picture stays.
@@ -578,20 +809,63 @@ export class Scene {
             node.picture = picture;
             node.geometry = { box: boxOf(picture.width, picture.height) };
             node.matrix = multiply(world, this.#matrix(place, props, node.geometry, size, delta, dx, dy, dz));
-            node.children = this.#draw(place.children, at, moment, own.view, [picture.width, picture.height], own, place, ci, cn);
+            node.children = this.#draw(place.children, at, moment, own.view, [picture.width, picture.height], own, place, ci, cn, false, null, page);
           } else if (place.joints) {
             const joint = jointAt(place.joints, at.F);
-            node.children = this.#draw(place.children, at, moment, matrix, props.width ? [props.width, props.height] : size, lens, place, ci, cn, false, joint);
+            node.children = this.#draw(place.children, at, moment, matrix, props.width ? [props.width, props.height] : size, lens, place, ci, cn, false, joint, page);
             if (joint) node.passing = this.#passing(joint, at.T, size);
-          } else node.children = this.#draw(place.children, at, moment, matrix, [props.width, props.height], lens, place, ci, cn);
+          } else node.children = this.#draw(place.children, at, moment, matrix, [props.width, props.height], lens, place, ci, cn, false, null, page);
           if (props.sort === 'depth') node.children.sort((a, b) => project(b.matrix, 0, 0)[2] - project(a.matrix, 0, 0)[2]);
         }
         const matte = typeof layer.matte === 'string' && layer.matte ? this.places.get(layer.matte) : null;
-        if (matte && matte !== place) this.#matteOf.set(node, { place: matte, siblings: { inner, world, size, lens } });
+        if (matte && matte !== place) this.#matteOf.set(node, { place: matte, siblings: { inner, world, size, lens, page } });
         drawn.push(node);
       }
     }
-    return drawn;
+    return page?.spots && drawn.length > 1 ? this.#nested(drawn, world, page) : drawn;
+  }
+
+  /** Elements follow those that they lie in, as they do in the page. The pointer stays on what it is on. */
+  #nested(drawn: Drawn[], world: Mat4, page: Page): Drawn[] {
+    const back = invert(world);
+    if (!back) return drawn;
+    const byName = (nodes: Drawn[]) => new Map(nodes.filter((n) => n.spot).reverse().map((n) => [`${n.id} ${n.match}`, n]));
+    const named = byName(drawn);
+    const holderOf = (node: Drawn): Drawn | null => {
+      for (let at = node.spot?.in; at; at = page.spots![at[0]]?.[at[1]]?.in) { const holder = named.get(`${at[0]} ${at[1]}`); if (holder && holder !== node) return holder; }
+      return null;
+    };
+    /** What the film does to all that lies in an element: from where the page has it to where it is drawn. */
+    const moved = (holder: Drawn): Mat4 => { const [x, y] = middleOf(holder.spot!, page.look); return multiply(multiply(holder.matrix, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -x, -y, 0, 1]), back); };
+    const carry = (node: Drawn, by: Mat4) => { node.matrix = multiply(by, node.matrix); node.sheet = multiply(by, node.sheet); for (const child of node.children ?? []) carry(child, by); };
+    const inside = new Map<Drawn, Drawn[]>();
+    const [done, held] = [new Set<Drawn>(), new Set<Drawn>()];
+    const settle = (node: Drawn) => {
+      if (done.has(node)) return;
+      done.add(node);
+      const holder = node.spot ? holderOf(node) : null;
+      if (!holder) return;
+      settle(holder);
+      carry(node, moved(holder));
+      held.add(node);
+      const list = inside.get(holder);
+      if (list) list.push(node); else inside.set(holder, [node]);
+    };
+    if (named.size > 1) for (const node of drawn) settle(node);
+    for (const [holder, list] of inside) holder.children = [...list, ...(holder.children ?? [])];
+    const riders = drawn.filter((node) => node.rides?.length);
+    if (riders.length) {
+      const all = (nodes: Drawn[]): Drawn[] => nodes.flatMap((node) => [node, ...all(node.children ?? [])]);
+      const everywhere = byName(all(drawn));
+      for (const node of riders) {
+        // On its way it belongs a little less to one and a little more to the other.
+        const sum = new Array<number>(16).fill(0);
+        let rest = 1;
+        for (const [id, index, share] of node.rides!) { const holder = everywhere.get(`${id} ${index}`); if (!holder) continue; rest -= share; for (const [i, v] of moved(holder).entries()) sum[i]! += v * share; }
+        if (rest < 1) carry(node, sum.map((v, i) => v + IDENTITY[i]! * rest));
+      }
+    }
+    return held.size ? drawn.filter((node) => !held.has(node)) : drawn;
   }
 
   /** How far a transition has come. */
@@ -603,7 +877,7 @@ export class Scene {
     return { how, share: share(t), rush: share(t + open) - share(t - open), sides: joint.a && joint.b ? 'both' : joint.a ? 'goes' : 'comes', frame };
   }
 
-  readonly #matteOf = new WeakMap<Drawn, { place: Place; siblings: { inner: Moment; world: Mat4; size: [number, number]; lens: Lens } }>();
+  readonly #matteOf = new WeakMap<Drawn, { place: Place; siblings: Siblings }>();
   /** The layers that decide where this one shows, or null when nothing does. */
   matteOf(node: Drawn, moment: Moment): Drawn[] | null {
     const matte = this.#matteOf.get(node);
@@ -616,6 +890,12 @@ export class Scene {
 }
 
 type Lens = { eye: number; focus: number; aperture: number };
+/** The page that is being drawn, and where its elements are. */
+interface Page { node: Drawn; look: Look; spots: Record<string, Spot[]> | null }
+interface Siblings { inner: Moment; world: Mat4; size: [number, number]; lens: Lens; page: Page | null }
+
+/** Whether a layer's own properties leave it where it is. */
+const asItWas = ({ x, y, z, scale, scaleX, scaleY, rotation, rotationX, rotationY, skew, along }: Props): boolean => !x && !y && !z && scale === 1 && scaleX === 1 && scaleY === 1 && !rotation && !rotationX && !rotationY && !skew && !along?.length;
 
 function combine(moves: PartState[], turn: number, grow: number): PartState {
   const sum = still();

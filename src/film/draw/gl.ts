@@ -169,6 +169,35 @@ export class Gl {
     return ready;
   }
 
+  /** The same for a page as a browser draws it: its colours are already multiplied by alpha, but not as light. */
+  sheet(source: ImageBitmap, width: number, height: number): WebGLTexture {
+    const { gl } = this;
+    const texture = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    this.#sampling(false);
+    const ready = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, ready);
+    gl.texStorage2D(gl.TEXTURE_2D, Math.floor(Math.log2(Math.max(width, height))) + 1, gl.SRGB8_ALPHA8, width, height);
+    const frame = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, ready, 0);
+    gl.disable(gl.BLEND);
+    gl.viewport(0, 0, width, height);
+    this.#cover(`out vec4 o; uniform sampler2D uTex;
+void main() {
+  vec4 c = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0);
+  vec3 ink = c.a > 0.0 ? min(c.rgb / c.a, 1.0) : vec3(0.0);
+  o = vec4(mix(ink / 12.92, pow((ink + 0.055) / 1.055, vec3(2.4)), step(0.04045, ink)) * c.a, c.a);
+}`, { uTex: texture });
+    gl.deleteFramebuffer(frame);
+    gl.deleteTexture(texture);
+    gl.bindTexture(gl.TEXTURE_2D, ready);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    this.#sampling(true);
+    return ready;
+  }
+
   /** The same for a picture with more steps than a screen has: ten bits a colour, or sixteen with alpha. It keeps them all. */
   fine(bytes: ArrayBuffer, width: number, height: number, alpha: boolean): WebGLTexture {
     const { gl } = this;
