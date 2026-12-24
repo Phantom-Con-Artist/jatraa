@@ -14,6 +14,16 @@ Ticks, pops and textures come after those three.
 ## Making it
 A sound layer with `make` builds effects: `whoosh`, `riser`, `impact`, `click`, `tick`, `swell`, `drone`, each with `lands` (the moment it is loudest), `gain`, `weight` (0 light, 1 heavy), `length`, `pan`. `duck` on the music lets it dip under voice and hits, and `export` sets the final loudness. Give the landing as a marker, `"lands": "drop"`. Made sounds are a start: layer or replace them with recordings the user may use, and have someone listen.
 
+## Mixing
+Put sounds that belong together on one track, and work on the track. library "mixing" lists effects and treatments.
+```json
+{"treatment": "clear voice", "on": "A1"}
+{"set": "A1", "denoise": {"amount": 12}}
+{"treatment": "under a voice", "on": "A2"}
+```
+Clean first (denoise, dehum), then tone (eq), then evenness (compressor), then space (reverb). Take away before you add. One room for all that is in the same place.
+You cannot hear the result: `measure sound` before and after, and ask the person to listen.
+
 ## Character
 - **Low reads expensive, bright reads cheap.** Pitch down for weight; pitch up too far and it reads as a toy.
 - **Humanise repeats:** small variation in timing, pitch and weight per hit; a perfect repeat reads fake. The same object always makes the same family of sound.

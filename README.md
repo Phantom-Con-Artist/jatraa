@@ -6,7 +6,7 @@
 
 *pronounced yeat'rha*
 
-**The motion design studio you share with your AI agent.**
+**The motion design studio and video editor you share with your AI agent.**
 
 Ask for a film. Watch your agent build it live, layer by layer, key by key.<br>
 Take over whenever you like.
@@ -118,6 +118,12 @@ holds  name.left > mark_right.right: true from 12200 to 14900 ms, on 82 frames
 
 Before a film counts as finished, a check plays every frame and reports words that are cut off, too pale or gone too soon, flashing, dead air, stiff motion and missing fonts.
 
+### Footage, colour and sound on the same timeline
+
+Cut clips on tracks: trim, ripple, roll, slip, slide, split. Change their speed with ramps, play them backwards, hold a picture, and let one become the next in 15 ways. Grade with wheels, curves and masks while scopes show what is really there, and pick a single colour to change only that one. Every sound track has a fader, a meter and effects, from an equalizer you pull into shape to noise reduction, and 22 ready-made treatments such as *clear voice*, *next door* or *telephone*.
+
+All of it is ordinary layers and keys. A title can follow a clip, an ease can bend a speed ramp, and an agent can do everything a person can.
+
 ### A picture that holds up
 
 Light is added up as light, in 16-bit float. Fast things blur because the shutter is open for half a frame, not because somebody put a filter on them. The preview and the export run the same code, so what you see is what you get.
@@ -126,7 +132,7 @@ Light is added up as light, in 16-bit float. Fast things blur because the shutte
 
 ### It comes with taste
 
-24 colour looks, 24 typefaces, all 348 colour combinations of Sanzo Wada, and 30 craft guides on kinetic type, light, transitions, rhythm and sound. The agent reads them when it needs them. Whooshes, impacts and ticks are made on the spot, so there is no sample to license.
+24 colour looks, 22 sound treatments, 24 typefaces, all 348 colour combinations of Sanzo Wada, and 31 craft guides on kinetic type, light, transitions, rhythm and sound. The agent reads them when it needs them. Whooshes, impacts and ticks are made on the spot, so there is no sample to license.
 
 ## The eleven tools an agent gets
 
@@ -137,7 +143,7 @@ Light is added up as light, in 16-bit float. Fast things blur because the shutte
 | `look` | Single frames, sheets of moments, close-ups, before and after |
 | `measure` | Positions, motion, distances, colours, change from frame to frame, sound |
 | `check` | Find faults on every frame and try what the agent expects |
-| `library` | Movements, looks, palettes, eases and craft guides |
+| `library` | Movements, looks, sound treatments, palettes, eases and craft guides |
 | `media` | Bring in pictures, clips, sounds, fonts and LUTs |
 | `color` | Read log footage, take on the colours of a reference, roll off highlights, save a look as a LUT |
 | `history` | Take back a step, keep a version, go back to one |
@@ -162,13 +168,14 @@ While the window is closed, agents work with the same tools on their own.
 | **Drawing** | Its own compositor: linear light, 16-bit float | Chrome draws the page |
 | **Point at a moment and ask** | Yes | Yes |
 | **Any web page, Lottie, Three.js** | Not yet | Yes |
-| **Captions, voices, cutting footage** | Not yet | Yes |
+| **Cutting footage** | On tracks, by hand or by an agent, with speed ramps, transitions, scopes and a mixer | Yes |
+| **Captions, voices** | Not yet | Yes |
 | **HDR, cloud rendering** | Not yet | Yes |
 | **Runs on** | Linux so far | macOS, Windows and Linux |
 | **Age** | New, changing every week | Mature, with a large community |
 | **License** | MIT | Apache 2.0 |
 
-**Take HyperFrames** if you think in HTML, edit footage, need captions or render at scale.<br>
+**Take HyperFrames** if you think in HTML, need captions or render at scale.<br>
 **Take Jatraa** if you care about the motion itself, and want to work on the same timeline as your agent instead of reviewing what it hands over.
 
 <sub>Compared with HyperFrames 0.10.66 and its documentation on 24 December 2026. Something outdated or unfair? Please open an issue. Jatraa is not affiliated with HeyGen.</sub>
@@ -179,9 +186,10 @@ While the window is closed, agents work with the same tools on their own.
 
 | | |
 |---|---|
-| **Works today** | The studio window, live work with agents, curves, text, shapes, pictures, video, frame-by-frame drawings, shaders, masks and cameras, 22 effects, made and imported sound, nine export formats, undo of any step, checks. For agents also colour management with OpenColorIO: camera log footage, matching a reference, film-like highlights with ACES 2.0, `.cube` export (run `npm run tools` once to fetch it) |
-| **Being built** | The colour tools as controls in the window, EXR and TIFF export, scopes |
-| **Planned** | A palette engine, dynamic grids, 3D without Blender, HTML, React and Remotion as layers, cutting to the beat, installers |
+| **Works today** | The studio window, live work with agents, curves, text, shapes, pictures, video, frame-by-frame drawings, shaders, masks and cameras, 22 effects, made and imported sound, nine export formats, undo of any step, checks |
+| **New, and less tried** | Editing video: tracks and trimming, speed ramps, 15 transitions, 10-bit footage, colour wheels, curves, masks and scopes, a mixer with meters and 11 sound effects. Colour management with OpenColorIO: camera log footage, matching a reference, film-like highlights with ACES 2.0, `.cube` export (run `npm run tools` once to fetch it) |
+| **Being built** | Recording a voice, captions |
+| **Planned** | Tracking and stabilising, multicam, proxies for heavy footage, EXR and TIFF export, a palette engine, dynamic grids, 3D without Blender, HTML, React and Remotion as layers, cutting to the beat, installers |
 
 Films are plain JSON files in a folder of your own. Keep them in Git if you like.
 

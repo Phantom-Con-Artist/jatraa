@@ -1,7 +1,8 @@
 import { toOklab, type Rgba } from '../color.ts';
 import { EFFECTS, HAIR, type Film, type Layer, type Media } from '../format.ts';
+import { STEPS, type Curves } from '../curve.ts';
 import { readGrade, MAX_CURVE } from '../grade.ts';
-import { IDENTITY, invertPlane, multiply, plane, project, scaleAt, type Mat4 } from '../matrix.ts';
+import { IDENTITY, invertPlane, multiply, place as placed, plane, project, scaleAt, type Mat4 } from '../matrix.ts';
 import { ellipsePath, pathBounds, polygonPath, rectPath, trimPath, wobblePath, type Path } from '../path.ts';
 import { boxOf, cover, join, Scene, shapeGeometry, type Box, type Drawn, type DrawnEffect, type Geometry, type Measure, type Moment, type Props, type Sounds } from '../scene.ts';
 import { standsStill, type Gradient, type Paint } from '../track.ts';
@@ -9,11 +10,13 @@ import { Assets, svgSize, type Loaded } from './assets.ts';
 import { Gl, type Surface, type Uniform } from './gl.ts';
 import { HeardSounds } from './heard.ts';
 import { fontOf, forgetText, measureText, pathMask, textKey, textMask, type Drawing, type Mask, type Parts, type TextGeometry } from './raster.ts';
-import { ADD, BELL, BOX, COMPOSITE, EFFECT_CODE, GROW, HALF, INSTANCE, LAYOUT, LEAF, LEAF_VERTEX, MAX_STOPS, OUTPUT, shaderLayer, VIDEO } from './shaders.ts';
+import { ADD, BELL, BOX, COMPOSITE, EFFECT_CODE, GROW, HALF, INSTANCE, LAYOUT, LEAF, LEAF_VERTEX, MASKS, MAX_STOPS, OUTPUT, PARTLY, PASSAGE_CODE, PICK, shaderLayer, TRANSITION, VIDEO } from './shaders.ts';
 
 /** A picture being drawn, and where its corner lies in the frame. */
 interface Target { surface: Surface; x: number; y: number }
 type Area = [x: number, y: number, width: number, height: number];
+/** The pictures of a file that a clip shows now and next. `how` tells the host in which way they are read. */
+interface Footage { media: Media; n: number; part: number; later: number[]; how: string; path(n: number): string }
 export interface RenderOptions {
   /** The moment in milliseconds. */
   T: number;
@@ -27,6 +30,8 @@ export interface RenderOptions {
   only?: ReadonlySet<string> | null;
   /** Leaves the film's background out. */
   bare?: boolean;
+  /** Shows on which part of the picture an effect works, such as "sky.grade": the rest is grey. */
+  reveal?: string;
 }
 
 const MODES = ['normal', 'add', 'screen', 'multiply', 'overlay', 'soft-light', 'hard-light', 'lighten', 'darken', 'difference', 'color', 'luminosity'];
@@ -50,6 +55,7 @@ export class Projector {
   #faces = new Map<string, FontFace>();
   #out: Surface | null = null;
   #moment: Moment = { T: 0, F: 0 };
+  #reveal: string | undefined;
   /** Which earlier frame of a clip to show while the right one is on its way. */
   #lastFrame = new Map<string, Loaded>();
 
@@ -104,6 +110,10 @@ export class Projector {
   hole = false;
   /** How pictures of clips are fetched: along with those that follow, each by itself, or by itself and no larger than needed. */
   clips: 'ahead' | 'single' | 'small' = 'ahead';
+  /** Footage with more steps than a screen comes with all of them. That takes longer, so it is for what is kept. */
+  deep = false;
+  /** While a clip that plays fast is watched, a picture next to the right one will do. */
+  hurry = false;
   /** Asks for one picture of a layer at a time. While someone drags the playhead, most of them would be out of date before they arrive. */
   patient = false;
   #asked = new Map<string, string>();
@@ -167,6 +177,8 @@ export class Projector {
         const n = y[i];
         if (!n || n.id !== m.id) continue;
         if (m.children) most = Math.max(most, travel(m.children, n.children!));
+        // A picture that is pushed out moves although its layer does not. Others smear by themselves.
+        if (m.passing && n.passing && ['push', 'slide', 'reveal'].includes(m.passing.how.type as string)) { const turn = (Number(m.passing.how.angle) * Math.PI) / 180; most = Math.max(most, Math.abs(n.passing.share - m.passing.share) * Math.max(Math.abs(Math.cos(turn)) * m.passing.frame[0], Math.abs(Math.sin(turn)) * m.passing.frame[1])); }
         const [p, q] = [m.geometry.box, n.geometry.box];
         if (m.children && !m.picture && !m.props.width) continue;
         for (const corner of [0, 1, 2, 3]) {
@@ -201,6 +213,7 @@ export class Projector {
     const { T: F, scale } = options;
     this.assets.begin();
     this.hole = false;
+    this.#reveal = options.reveal;
     this.gl.tidy();
     const [width, height] = [Math.round(film.width * scale), Math.round(film.height * scale)];
     const { travel, still } = options.samples === undefined || options.samples > 1 ? this.motion(F) : { travel: 0, still: 0 };
@@ -257,7 +270,7 @@ export class Projector {
     const alone = node.effects.length > 0 || !!matte || mode > 1 || node.blur > 0.02 || (group && (node.opacity < 0.9999 || mode > 0 || props.clip || node.tint > 0));
     if (!alone) {
       this.gl.blend(mode === 1 ? 'add' : 'over');
-      if (group) this.#nodes(node.children!, target, toFrame, only); else this.#leaf(node, target, matrix, node.opacity, only);
+      if (group) this.#inside(node, target, toFrame, only); else this.#leaf(node, target, matrix, node.opacity, only);
       return;
     }
     const size = Math.max(...scaleAt(matrix, 0, 0)) || toFrame[0]!;
@@ -268,13 +281,51 @@ export class Projector {
     let own = this.gl.surface(area[2], area[3]);
     const inner: Target = { surface: own, x: area[0], y: area[1] };
     this.gl.blend('over');
-    if (group) this.#nodes(node.children!, inner, toFrame, only); else this.#leaf(node, inner, matrix, 1, only);
+    if (group) this.#inside(node, inner, toFrame, only); else this.#leaf(node, inner, matrix, 1, only);
     const box = group ? this.#groupBox(node) : node.geometry.box;
     if (group && props.clip && props.width && props.height) own = this.#replace(own, BOX, { uArea: area, uBox: list(node.geometry.box), uInv: invertPlane(matrix) ?? undefined, uRadius: props.radius } as Record<string, Uniform>);
     if (node.blur > 0.02) { const soft = this.#soft(own, (node.blur * size) / 2); this.gl.release(own); own = soft; }
     own = this.#effects(own, area, node.effects, { matrix, box, size, seconds: node.t / 1000, id: node.id });
     this.#onto(own, area, target, node.opacity, mode, { tint: group && node.tint > 0 ? [node.color![0], node.color![1], node.color![2], node.tint] : null, matte: matte ? { nodes: matte, by: MATTES.indexOf(props.matteBy), toFrame } : null });
     this.gl.release(own);
+  }
+
+  /** What is in a group. On a track where one clip becomes the next, each is drawn by itself, and then the two are put together. */
+  #inside(node: Drawn, target: Target, toFrame: Mat4, only: ReadonlySet<string> | null) {
+    const { passing, children = [] } = node;
+    if (!passing) { this.#nodes(children, target, toFrame, only); return; }
+    const { how, share, rush, sides, frame } = passing;
+    const { surface, x, y } = target;
+    const { width, height } = surface;
+    const parts = [children.filter((c) => c.side === 0), children.filter((c) => c.side === 1)] as const;
+    const mode = Math.max(...parts.flat().map((c) => MODES.indexOf(c.props.blend ?? 'normal')), 0);
+    // A layer that changes what is behind it cannot be drawn by itself. Then the whole picture passes from one to the other.
+    const whole = parts.flat().some((c) => c.layer.type === 'adjust');
+    const type = !whole || ['wipe', 'iris', 'clock', 'ink'].includes(how.type as string) ? how.type as string : ['push', 'slide', 'reveal'].includes(how.type as string) ? 'wipe' : 'dissolve';
+    const [a, b] = parts.map((nodes) => {
+      let own = this.gl.surface(width, height, !whole);
+      if (whole) this.gl.copy(surface, 0, 0, own, 0, 0, width, height);
+      this.#nodes(nodes, { surface: own, x, y }, toFrame, only);
+      if (type === 'blur') { const soft = this.#soft(own, Math.max(0.05, ((how.size as number) / 3) * (sides === 'both' ? Math.sin(Math.PI * Math.min(1, share)) : sides === 'goes' ? share : 1 - share) * toFrame[0]!)); this.gl.release(own); own = soft; }
+      return own;
+    }) as [Surface, Surface];
+    const matrix = multiply(toFrame, node.matrix);
+    const all = boxOf(...frame);
+    const seen = whole ? null : this.#boxIn(node, IDENTITY);
+    const box = seen ? { left: Math.max(all.left, seen.left), top: Math.max(all.top, seen.top), right: Math.min(all.right, seen.right), bottom: Math.min(all.bottom, seen.bottom) } : all;
+    const inverse = invertPlane(matrix);
+    if (inverse && box.right > box.left && box.bottom > box.top) {
+      const uniforms: Record<string, Uniform> = { ...how, uSrc: a, uNext: b, uType: PASSAGE_CODE.indexOf(type), uSides: ['both', 'goes', 'comes'].indexOf(sides), uShare: share, uRush: rush, uArea: [x, y, width, height], uFwd: plane(matrix), uInv: inverse, uBox: list(box), uScale: Math.max(...scaleAt(matrix, 0, 0)) || toFrame[0]!, uFrame: Math.round((this.#moment.F * this.scene!.film.fps) / 1000) };
+      if (whole || mode === 0) { this.gl.blend(whole ? 'none' : 'over'); this.gl.pass(TRANSITION, uniforms, surface); } else for (const [i, nodes] of parts.entries()) {
+        // Each of them mixes with what is behind in its own way.
+        const own = this.gl.surface(width, height);
+        this.gl.blend('none');
+        this.gl.pass(TRANSITION, { ...uniforms, uOnly: i + 1 }, own);
+        this.#onto(own, [x, y, width, height], target, 1, Math.max(0, MODES.indexOf(nodes[0]?.props.blend ?? 'normal')), {});
+        this.gl.release(own);
+      }
+    }
+    this.gl.release(a, b);
   }
 
   #onto(own: Surface, area: Area, target: Target, opacity: number, mode: number, { tint, matte, replace }: { tint?: number[] | null; matte?: { nodes: Drawn[]; by: number; toFrame: Mat4 } | null; replace?: Surface }) {
@@ -413,8 +464,13 @@ export class Projector {
     if (!inverse) return own;
     const frame = Math.round((this.#moment.F * this.scene!.film.fps) / 1000);
     const common: Record<string, Uniform> = { uArea: area, uFwd: plane(at.matrix), uInv: inverse, uBox: list(at.box), uScale: at.size, uTime: at.seconds, uFrame: frame };
-    for (const { type, params } of effects) {
+    for (const { type, id, params } of effects) {
       const uniforms: Record<string, Uniform> = { ...common, ...params, length_: params.length };
+      const shown = this.#reveal === `${at.id}.${id}`;
+      const partly = shown || params.mask !== 'none' || params.pick[3] > 0 || params.mix < 1;
+      if (params.mix <= 0 && !shown) continue;
+      const before = partly ? this.gl.surface(own.width, own.height, false) : null;
+      if (before) this.gl.copy(own, 0, 0, before, 0, 0, own.width, own.height);
       switch (type) {
         case 'blur': { if (params.radius > 0.05) { const soft = this.#soft(own, (params.radius * at.size) / 2); this.gl.release(own); own = soft; } break; }
         case 'streak': case 'rush': { const amount = type === 'streak' ? params.length : params.amount; if (Math.abs(amount) > 1e-4) for (const pass of [0, 1]) own = this.#replace(own, EFFECT_CODE[type]!, { ...uniforms, uPass: pass }); break; }
@@ -433,7 +489,7 @@ export class Projector {
           const g = readGrade(params);
           const curve = new Float32Array(MAX_CURVE * 2);
           for (const [i, [x, y]] of g.curve.entries()) curve.set([x, y], i * 2);
-          own = this.#replace(own, EFFECT_CODE.grade!, { ...common, uGains: g.gains, uBlack: g.black, uWhite: g.white, uContrast: g.contrast, uCurve: curve, uCurveCount: g.curve.length, uShadows: g.shadows, uMidtones: g.midtones, uHighlights: g.highlights, uOverall: g.overall, uBalance: g.balance, uBlend: g.blend, uBands: new Float32Array(g.bands.flat()), uUseBands: g.bands.some(([a, b, c]) => a || b !== 1 || c), uSaturation: g.saturation });
+          own = this.#replace(own, EFFECT_CODE.grade!, { ...common, uGains: g.gains, uBlack: g.black, uWhite: g.white, uContrast: g.contrast, uCurve: curve, uCurveCount: g.curve.length, uShadows: g.shadows, uMidtones: g.midtones, uHighlights: g.highlights, uOverall: g.overall, uBalance: g.balance, uBlend: g.blend, uBands: new Float32Array(g.bands.flat()), uUseBands: g.bands.some(([a, b, c]) => a || b !== 1 || c), uSaturation: g.saturation, uLevels: !!g.curves?.levels, uColours: !!g.curves?.colours, uCurves: g.curves && this.#curves(g.curves) });
           break;
         }
         case 'lut': {
@@ -443,8 +499,45 @@ export class Projector {
         }
         default: if (EFFECT_CODE[type] && EFFECTS[type]) own = this.#replace(own, EFFECT_CODE[type], uniforms);
       }
+      if (!before) continue;
+      own = this.#partly(before, own, area, params, common, at, shown);
+      if (shown) break;
     }
     return own;
+  }
+
+  /** Leaves what an effect made only where it is to work, and puts the picture before it back everywhere else. */
+  #partly(before: Surface, after: Surface, area: Area, params: Props, common: Record<string, Uniform>, { matrix, size }: { matrix: Mat4; size: number }, shown: boolean): Surface {
+    let [picked, shape]: [Surface | null, Surface | null] = [null, null];
+    this.gl.blend('none');
+    if (params.pick[3] > 0) {
+      picked = this.gl.surface(before.width, before.height, false);
+      this.gl.pass(PICK, { ...common, ...params, uSrc: before }, picked);
+      if (params.pickBlur > 0.05) { const soft = this.#soft(picked, (params.pickBlur * size) / 2); this.gl.release(picked); picked = soft; }
+    }
+    if (params.mask === 'path') {
+      shape = this.gl.surface(area[2], area[3]);
+      const path = params.maskPath as Path;
+      if (path?.length) {
+        const own = multiply(matrix, placed(params.maskX, params.maskY, 0, { rotation: params.maskRotation, rotationX: 0, rotationY: 0, skew: 0, scaleX: Math.max(1e-4, params.maskScale), scaleY: Math.max(1e-4, params.maskScale) }, 0, 0));
+        const [l, t, r, b] = pathBounds(path);
+        const rect: Box = { left: l - 1, top: t - 1, right: r + 1, bottom: b + 1 };
+        const scale = Math.min(step(Math.max(...scaleAt(own))) * 1.4, 4000 / Math.max(1, rect.right - rect.left, rect.bottom - rect.top));
+        const mask = this.#mask(`path\u0001${scale}\u0001mask${JSON.stringify(path)}`, () => pathMask(this.gl, { fill: path, line: [], width: 0, cap: 'round', join: 'round', dash: [], dashOffset: 0, rule: 'nonzero' }, rect, scale));
+        this.gl.blend('over');
+        this.#draw({ surface: shape, x: area[0], y: area[1] }, mask.cells.map((cell) => instance(cell.rect, cell.uv, plane(own), [1, 0, 0, 0], null)), { uKind: 0, uTex: mask.texture, uBox: list(rect), uFillOnTop: false, uLine: 0, ...paint('uFill', [1, 1, 1, 1]), ...paint('uLine', [0, 0, 0, 0]) });
+        if (params.maskSoftness * params.maskScale * size > 1) { const soft = this.#soft(shape, (params.maskSoftness * params.maskScale * size) / 4); this.gl.release(shape); shape = soft; }
+      }
+    }
+    const next = this.gl.surface(before.width, before.height, false);
+    this.gl.blend('none');
+    this.gl.pass(PARTLY, { ...common, ...params, uSrc: before, uAfter: after, uPicked: picked, uShape: shape, uPick: !!picked, uMask: MASKS.indexOf(params.mask), uMix: params.mix, uShow: shown }, next);
+    this.gl.release(before, after, picked, shape);
+    return next;
+  }
+
+  #curves({ key, rows }: Curves): WebGLTexture {
+    return this.assets.now(`curves\u0001${key}`, () => ({ texture: this.gl.table(rows, STEPS, rows.length / 4 / STEPS), width: STEPS, height: 3 })).texture;
   }
 
   #leaf(node: Drawn, target: Target, matrix: Mat4, opacity: number, only: ReadonlySet<string> | null) {
@@ -465,8 +558,8 @@ export class Projector {
       case 'text': this.#text(node, target, matrix, opacity); return;
       case 'shape': this.#shape(node, target, matrix, opacity); return;
       case 'image': case 'video': {
-        const loaded = layer.type === 'video' ? this.#clip(node, box, Math.max(...scaleAt(matrix))) : this.#pictureOf(node, matrix);
-        if (loaded) this.#picture(target, matrix, box, loaded.texture, fit(props.fit, box, loaded.width, loaded.height), opacity, props.radius, node, props.fit === 'contain' ? containBox(box, loaded.width / loaded.height) : undefined);
+        const loaded: (Loaded & { next?: Loaded; part?: number }) | null = layer.type === 'video' ? this.#clip(node, box, Math.max(...scaleAt(matrix))) : this.#pictureOf(node, matrix);
+        if (loaded) this.#picture(target, matrix, box, loaded.texture, fit(props.fit, box, loaded.width, loaded.height), opacity, props.radius, node, props.fit === 'contain' ? containBox(box, loaded.width / loaded.height) : undefined, undefined, loaded.next && { uNext: loaded.next.texture, uMix: loaded.part! });
         else if (this.assets.missed) this.hole = true;
         return;
       }
@@ -504,40 +597,63 @@ export class Projector {
     return props.svg ? this.assets.svg(props.svg, step(Math.max(...scaleAt(matrix)) * 1.4)) : props.src ? this.assets.media(props.src, this.scene!.film.media?.find((m) => m.id === props.src)?.file) : null;
   }
 
-  /** The frame of its file that a clip shows, and how far those that follow go. */
-  #frameOf(node: Drawn): { media: Media; path: (later?: number) => string; rest: number } | null {
-    const media = this.scene!.film.media?.find((m) => m.id === node.props.src);
+  /** The frame of its file that a clip shows, how much of the next one is mixed with it, and which ones the film's next frames show. */
+  #frameOf(node: Drawn, F: number): Footage | null {
+    const scene = this.scene!;
+    const media = scene.film.media?.find((m) => m.id === node.props.src);
     if (!media) return null;
-    const fps = media.fps || this.scene!.film.fps;
+    const fps = media.fps || scene.film.fps;
     const last = media.length ? Math.max(0, Math.ceil((media.length * fps) / 1000) - 1) : Infinity;
-    const frame = Math.max(0, Math.min(last, Math.floor((node.inner * fps) / 1000 + 1e-3)));
-    return { media, path: (later = 0) => `frame/${encodeURIComponent(media.id)}/${frame + later}`, rest: last - frame };
+    const place = (content: number) => Math.max(0, Math.min(last, (content * fps) / 1000 + 1e-3));
+    const [now, ...next] = [0, 1, 2, 3].map((k) => scene.contentAt(node.place, F + (k * 1000) / scene.film.fps)) as [number, number, number, number];
+    const where = place(node.inner);
+    // How many pictures of the file go by in a frame of the film, and whether that stays so.
+    const pace = (Math.abs(next[2] - now) * fps) / 3000;
+    const even = Math.abs(next[0] - now - (next[2] - next[1])) < 1e-6 && Math.abs(pace - Math.round(pace)) < 1e-6;
+    // When every so many are seen, nobody has to read those in between. Someone who watches does not notice when it is the one just before.
+    const step = Math.max(1, even ? Math.round(pace) : this.hurry ? 2 ** Math.floor(Math.log2(Math.max(1, pace + 1e-6))) : 1);
+    const pick = (at: number) => { const n = Math.floor(at); return even ? n : n - (n % step); };
+    const n = pick(where);
+    const part = step === 1 && node.props.between === 'mix' && n < last && where - n > 0.02 ? where - n : 0;
+    return { media, n, part, later: next.map((content) => pick(place(node.inner + content - now))), how: `${step > 1 ? `&step=${step}` : ''}${next[0] < now ? '&back' : ''}${this.deep ? '&deep' : ''}`.replace('&', '?'), path: (k) => `frame/${encodeURIComponent(media.id)}/${k}` };
   }
-  #clip(node: Drawn, box: Box, scale: number): Loaded | null {
-    const own = this.#frameOf(node);
+  #clip(node: Drawn, box: Box, scale: number): (Loaded & { next?: Loaded; part?: number }) | null {
+    const own = this.#frameOf(node, this.#moment.F);
     if (!own) return null;
     const id = `${node.id} ${own.media.id}`; // with another file, the last picture of the one before is of no use
-    const path = own.path();
-    if (this.clips === 'ahead') { this.#ahead(own, 1); const loaded = this.#moving(id, path); if (this.assets.whereIs(path) === 'here') this.#lastAt.set(id, node.inner); return loaded; }
+    const path = own.path(own.n);
+    if (this.clips === 'ahead') {
+      this.#ahead(own);
+      const loaded = this.#moving(id, path, own.how);
+      if (this.assets.whereIs(path) === 'here') this.#lastAt.set(id, node.inner);
+      return this.#mixed(loaded, own, own.how);
+    }
     const [wide, tall] = [own.media.width || 1, own.media.height || 1];
     const needed = scale * Math.max(box.bottom - box.top, ((box.right - box.left) * tall) / wide);
     const high = this.clips === 'small' ? [90, 180, 360, 720].find((h) => h >= needed && h < tall) : undefined;
-    const loaded = this.#moving(id, path, `?single${high ? `&high=${high}` : ''}`);
-    if (this.assets.whereIs(path) === 'here') { this.#lastAt.set(id, node.inner); return loaded; }
+    const how = `?single${high ? `&high=${high}` : ''}`;
+    const loaded = this.#moving(id, path, how);
+    if (this.assets.whereIs(path) === 'here') { this.#lastAt.set(id, node.inner); return this.#mixed(loaded, own, how); }
     // The picture before is sharp, but of another moment. When that is far away, a rough one of this moment says more.
     const away = Math.abs(node.inner - (this.#lastAt.get(id) ?? Infinity));
     const rough = away > 400 ? this.rough?.(own.media, node.inner) : null;
     if (!rough || Math.abs(rough.t - node.inner) >= away) return loaded;
     return this.assets.now(`rough:${rough.key}`, () => ({ texture: this.gl.upload(rough.draw(), rough.width, rough.height, 'picture'), width: rough.width, height: rough.height }));
   }
-  #ahead(own: { path: (later: number) => string; rest: number }, from: number) { this.assets.soon(() => { for (let n = from; n <= Math.min(3, own.rest); n++) this.assets.frame(own.path(n)); }); }
+  /** Adds the picture after this one when the two are mixed. */
+  #mixed(loaded: Loaded | null, own: Footage, how: string): (Loaded & { next?: Loaded; part?: number }) | null {
+    if (!loaded || !own.part || this.assets.whereIs(own.path(own.n)) !== 'here') return loaded;
+    const next = this.assets.frame(own.path(own.n + 1), how);
+    return next ? { ...loaded, next, part: own.part } : loaded;
+  }
+  #ahead({ n, part, later, path, how }: Footage, now = false) { this.assets.soon(() => { for (const k of new Set([...(now ? [n] : []), ...(part ? [n + 1] : []), ...later.flatMap((k) => (part ? [k, k + 1] : [k]))])) this.assets.frame(path(k), how); }); }
   /** Fetches the pictures seen at a moment, and the frames that follow, so that playing can begin or go on there at once. */
   prepare(T: number): void {
     const visit = (nodes: Drawn[]) => {
       for (const node of nodes) {
         if (node.layer.type === 'image' && node.props.src) this.assets.soon(() => this.#pictureOf(node, node.matrix));
-        const own = node.layer.type === 'video' && this.#frameOf(node);
-        if (own) this.#ahead(own, 0);
+        const own = node.layer.type === 'video' && this.#frameOf(node, T);
+        if (own) this.#ahead(own, true);
         if (node.children) visit(node.children);
       }
     };
@@ -557,9 +673,9 @@ export class Projector {
     } catch (error) { this.problems.set(`${node.id}.code`, (error as Error).message); }
   }
 
-  #picture(target: Target, matrix: Mat4, box: Box, texture: WebGLTexture, uv: number[], opacity: number, radius: number, node: Drawn, shown: Box = box, boil: number[] = [0, 1, 0]) {
+  #picture(target: Target, matrix: Mat4, box: Box, texture: WebGLTexture, uv: number[], opacity: number, radius: number, node: Drawn, shown: Box = box, boil: number[] = [0, 1, 0], next?: Record<string, Uniform>) {
     const rect = aPixelMore(shown, matrix);
-    this.#draw(target, [instance(rect, uv, plane(matrix), [opacity, 0, node.tint, 0], node.color)], { uKind: 1, uTex: texture, uBox: list(shown), uHalf: [(shown.right - shown.left) / 2, (shown.bottom - shown.top) / 2], uRadius: Math.max(0, radius ?? 0), uBoil: boil });
+    this.#draw(target, [instance(rect, uv, plane(matrix), [opacity, 0, node.tint, 0], node.color)], { uKind: 1, uTex: texture, uBox: list(shown), uHalf: [(shown.right - shown.left) / 2, (shown.bottom - shown.top) / 2], uRadius: Math.max(0, radius ?? 0), uBoil: boil, ...next });
   }
 
   #draw(target: Target, instances: number[][], uniforms: Record<string, Uniform>) {
@@ -696,7 +812,7 @@ export class Projector {
 
 /** Whether two moments of a layer look the same. */
 function same(a: Drawn, b: Drawn): boolean {
-  if (a.id !== b.id || a.copy !== b.copy || a.layer.matte) return false;
+  if (a.id !== b.id || a.copy !== b.copy || a.layer.matte || a.passing) return false;
   if (['shader', 'video', 'web', 'cels'].includes(a.layer.type) && Math.abs(a.inner - b.inner) > 1e-6) return false;
   const like = (x: unknown, y: unknown): boolean => x === y || (typeof x === 'number' && typeof y === 'number' ? Math.abs(x - y) < 1e-7 : Array.isArray(x) && Array.isArray(y) ? x.length === y.length && x.every((v, i) => like(v, y[i])) : typeof x === 'object' && typeof y === 'object' && x !== null && y !== null ? Object.keys(x).every((k) => like((x as Props)[k], (y as Props)[k])) : false);
   if (!like(a.matrix, b.matrix) || !like(a.opacity, b.opacity) || !like(a.blur, b.blur) || !like(a.tint, b.tint)) return false;

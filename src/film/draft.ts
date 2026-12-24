@@ -1,7 +1,9 @@
 import { checkId, closest, EditError } from './check-value.ts';
 import { bezierOf } from './ease.ts';
 import { partCount } from './events.ts';
-import { COPIES, EFFECTS, HAIR, isAnimated, skipOf, specsOf, walk, type Effect, type Film, type Key, type Layer, type Spec, type Unit } from './format.ts';
+import { laterRule, laterText } from './expr.ts';
+import { COPIES, effectSpecs, HAIR, isAnimated, skipOf, specsOf, walk, type Effect, type Film, type Key, type Layer, type Spec, type Unit } from './format.ts';
+import { contentAt, contentEnd, roomOf, whenAt } from './pace.ts';
 import { unitTiming } from './scene.ts';
 import { keyedValue, readProperty as readTrackOf } from './track.ts';
 
@@ -81,13 +83,23 @@ export class Draft {
   lengthOf(id: string): number {
     const layer = this.peek(id);
     const parent = this.parentOf(id);
-    return layer.length ?? Math.max(0, (parent ? this.lengthOf(parent) + skipOf(this.peek(parent)) : this.film.length) - (layer.at ?? 0));
+    return layer.length ?? Math.max(0, (parent ? contentEnd(this.peek(parent), this.lengthOf(parent)) : this.film.length) - (layer.at ?? 0));
   }
 
   /** When a layer starts in the film. */
-  startOf(id: string): number { return (this.peek(id).at ?? 0) + this.zeroOf(this.parentOf(id)); }
-  /** The film time from which a group counts its layers: earlier than its own start when it skips some of its content. */
-  zeroOf(group: string | null): number { return group === null ? 0 : this.startOf(group) - skipOf(this.peek(group)); }
+  startOf(id: string): number { return this.filmTime(this.parentOf(id), this.peek(id).at ?? 0); }
+  /** The film time at which it is some time inside a group, the first if there are several. */
+  filmTime(group: string | null, t: number): number {
+    if (group === null) return t;
+    const layer = this.peek(group);
+    return this.filmTime(this.parentOf(group), (layer.at ?? 0) + (whenAt(layer, t, 0, this.lengthOf(group)) ?? whenAt(layer, t) ?? t - skipOf(layer)));
+  }
+  /** What time it is inside a group at a film time. That is what its layers count by. */
+  timeIn(group: string | null, T: number): number {
+    if (group === null) return T;
+    const layer = this.peek(group);
+    return contentAt(layer, this.timeIn(this.parentOf(group), T) - (layer.at ?? 0));
+  }
 
   /** Puts a layer in the place of another. */
   replace(id: string, layer: Layer) {
@@ -158,7 +170,10 @@ export const openCels = (cels: unknown): Array<{ at: number; svg: string }> => (
 /** The same picture is kept once. */
 export const closeCels = (cels: Cel[]): Cel[] => { const first = new Map<string, number>(); return cels.map(({ at, svg }, i) => { const known = first.get(svg!); if (known !== undefined) return { at, use: known }; first.set(svg!, i); return { at, svg }; }); };
 
-const later = (value: unknown, by: number): unknown => everyAnimated(value, (a) => ({ ...a, ...(a.keys ? { keys: a.keys.map((k) => ({ ...k, t: tidy(k.t + by) })) } : {}) }));
+/** Moves keys along the time, and rules that count it. */
+const later = (value: unknown, by: number): unknown => everyAnimated(value, (a: { keys?: Key[]; expr?: string }) => ({ ...a, ...(a.keys ? { keys: a.keys.map((k) => ({ ...k, t: tidy(k.t + by) })) } : {}), ...(a.expr ? { expr: laterRule(a.expr, -by / 1000) } : {}) }));
+/** The same for words, which may have rules in them. */
+const wordsLater = (text: unknown, by: number): unknown => (typeof text === 'string' ? laterText(text, -by / 1000) : isAnimated(text) && text.keys ? { ...text, keys: text.keys.map((k) => ({ ...k, v: typeof k.v === 'string' ? laterText(k.v, -by / 1000) : k.v })) } : text);
 /** Drawings that come earlier or later, from the one that is seen at the start. */
 const celsLater = (cels: unknown, by: number): Cel[] => {
   const moved = openCels(cels).map((c) => ({ ...c, at: tidy(c.at + by) }));
@@ -171,22 +186,24 @@ const plays = (layer: Layer) => 'skip' in specsOf(layer.type) && !(layer.type ==
 const leaves = (unit: Unit) => unit.at === undefined && !!unit.to && !unit.from;
 /** Where only a range decides, parts have no time at all. */
 const timed = (unit: Unit) => !!(unit.from || unit.to) && !(unit.range && unit.at === undefined);
-const unitLater = (unit: Unit, by: number): Unit => ({ ...unit, ...(unit.range ? { range: later(unit.range, by) as Unit['range'] } : {}), ...(timed(unit) && !leaves(unit) ? { at: tidy((unit.at ?? 0) + by) } : {}) });
+const unitLater = (unit: Unit, by: number): Unit => ({ ...unit, ...Object.fromEntries((['from', 'to', 'add'] as const).flatMap((side) => (unit[side] ? [[side, Object.fromEntries(Object.entries(unit[side]).map(([name, v]) => [name, typeof v === 'string' && name !== 'color' ? laterRule(v, -by / 1000) : later(v, by)]))]] : []))), ...(unit.range ? { range: later(unit.range, by) as Unit['range'] } : {}), ...(timed(unit) && !leaves(unit) ? { at: tidy((unit.at ?? 0) + by) } : {}) });
 
 /** How much earlier a layer could start, and how much later it could end, before what it plays runs out. */
 export function reachOf(film: Film, layer: Layer): { before: number; after: number } {
   if (layer.clock !== undefined || !['video', 'sound'].includes(layer.type) || layer.make) return { before: Infinity, after: Infinity };
   const media = film.media?.find((m) => m.id === layer.src);
-  return { before: skipOf(layer), after: media?.length && layer.length !== undefined ? Math.max(0, media.length - skipOf(layer) - layer.length) : Infinity };
+  const { before, after } = roomOf(layer, media?.length || Infinity, layer.length ?? 0);
+  return { before, after: layer.length === undefined ? Infinity : after };
 }
 
 /** Moves what happens inside a layer against its start, so that its start can move and the rest stay where it was. */
 export function shiftInside(layer: Layer, by: number): Layer {
   const { layers, cels, units, ...rest } = layer;
   const next = later(rest, by) as Layer;
+  if (rest.text !== undefined) next.text = wordsLater(next.text, by);
   let own = by; // how far its content has to move by itself
   if (plays(layer) && layer.clock === undefined) {
-    const from = tidy(skipOf(layer) - by);
+    const from = tidy(contentAt(layer, -by));
     if (from > 0) next.skip = from; else delete next.skip;
     own = Math.max(0, -from);
   }
@@ -215,13 +232,12 @@ export function divide(draft: Draft, id: string, at: number, as?: unknown): stri
   const whole = draft.lengthOf(id);
   if (!(at > HAIR && at < whole - HAIR)) throw new EditError(`${id} runs for ${tidy(whole)} ms, so it cannot be split at ${tidy(at)}`);
   if (layer.type === 'sound' && layer.make) throw new EditError(`${id} is a sound made here, which always plays from its beginning, so it cannot be split. Give it another length instead`);
-  if (isAnimated(layer.clock) && layer.clock.expr) throw new EditError(`${id} bends time with a rule, so it cannot be split. Write its clock with keys first`);
   const name = checkId(as ?? nextName(id, draft.used), draft.ids);
   const specs = specsOf(layer.type);
   const unitHalf = (unit: Unit, side: 'before' | 'after'): Unit => {
     // What leaves at the end does so at the end of the whole, not at that of the first half.
     const inside = unit.by === 'child';
-    const told = leaves(unit) && timed(unit) ? { ...unit, at: tidy(unitTiming(unit, partCount(layer, unit), inside ? whole + skipOf(layer) : whole).at) } : unit;
+    const told = leaves(unit) && timed(unit) ? { ...unit, at: tidy(unitTiming(unit, partCount(layer, unit), inside ? contentEnd(layer, whole) : whole).at) } : unit;
     return side === 'before' || inside ? told : unitLater(told, -at);
   };
   // Copies that lag behind still have to do what the first one did before the cut.
@@ -230,15 +246,17 @@ export function divide(draft: Draft, id: string, at: number, as?: unknown): stri
     const cut = (value: unknown, spec: Spec | undefined) => (lags && side === 'after' ? later(value, -at) : halve(value, at, spec, film, side));
     const each = (values: object, spec: (name: string) => Spec | undefined) => Object.fromEntries(Object.entries(values).map(([n, v]) => [n, cut(v, spec(n))]));
     return Object.fromEntries(Object.entries(layer).map(([k, v]): [string, unknown] => [k,
-      k === 'layers' ? v : k === 'units' ? (v as Unit[]).map((u) => unitHalf(u, side)) : k === 'effects' ? (v as Effect[]).map((e) => each(e, (n) => EFFECTS[e.type]?.params[n]))
-        : k === 'copies' ? each(v as object, (n) => COPIES[n]) : k === 'values' ? each(v as object, () => undefined) : cut(v, specs[k])])) as Layer;
+      k === 'layers' ? v : k === 'units' ? (v as Unit[]).map((u) => unitHalf(u, side)) : k === 'effects' ? (v as Effect[]).map((e) => each(e, (n) => effectSpecs(e.type)[n]))
+        : k === 'text' && side === 'after' ? cut(wordsLater(v, -at), specs[k]) : k === 'copies' ? each(v as object, (n) => COPIES[n]) : k === 'values' ? each(v as object, () => undefined) : cut(v, specs[k])])) as Layer;
   };
   const [first, second] = [half('before'), half('after')];
   second.at = tidy((layer.at ?? 0) + at);
   if (layer.length !== undefined) second.length = tidy(layer.length - at);
-  if (layer.clock === undefined) { if (plays(layer)) second.skip = tidy(skipOf(layer) + at); else if (Array.isArray(layer.cels)) second.cels = celsLater(layer.cels, -at); }
+  if (layer.clock === undefined) { if (plays(layer)) second.skip = tidy(Math.max(0, contentAt(layer, at))); else if (Array.isArray(layer.cels)) second.cels = celsLater(layer.cels, -at); }
   // A fade belongs to the end it was made for.
   if (layer.type === 'sound') { delete first.fadeOut; delete second.fadeIn; }
+  delete first.ending;
+  delete second.transition;
   insert(draft, [cloneOf(draft, second, name)], { after: id });
   draft.replace(id, { ...first, length: tidy(at) });
   draft.touched.add(name);
@@ -247,6 +265,7 @@ export function divide(draft: Draft, id: string, at: number, as?: unknown): stri
 
 /** Cuts the keys of a property at a moment, so that both halves play as before. */
 function halve(value: unknown, at: number, spec: Spec | undefined, film: Film, side: 'before' | 'after'): unknown {
+  if (isAnimated(value) && value.expr && side === 'after') value = { ...value, expr: laterRule(value.expr, at / 1000) };
   if (!isAnimated(value) || !value.keys?.length) return value;
   const keys = value.keys;
   const inside = side === 'before' ? keys.filter((k) => k.t < at) : keys.filter((k) => k.t > at).map((k) => ({ ...k, t: tidy(k.t - at) }));
@@ -255,7 +274,7 @@ function halve(value: unknown, at: number, spec: Spec | undefined, film: Film, s
   const [a, b] = [keys[next - 1]!, keys[next]!];
   if (!spec || spec.kind !== 'number') return { ...value, keys: side === 'before' ? [...inside, b] : [{ ...a, t: tidy(a.t - at) }, ...inside] };
   const read = readTrackOf(spec, value, film.values);
-  const middle = 'track' in read ? tidy(keyedValue(read.track, at) as number) : (read.still as number);
+  const middle = 'track' in read ? Number((keyedValue(read.track, at) as number).toFixed(spec.keyed ? 6 : 3)) : (read.still as number);
   // A bezier can be cut exactly; anything else keeps its key outside the layer.
   const curve = bezierOf(b.ease);
   const p = (at - a.t) / (b.t - a.t);

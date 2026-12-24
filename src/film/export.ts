@@ -1,15 +1,17 @@
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative } from 'node:path';
 import { findProgram, start } from '../programs.ts';
 import { EditError } from './edit.ts';
-import type { Film } from './format.ts';
+import { LOUDNESS, type Film } from './format.ts';
 import type { Camera } from './host/camera.ts';
 import { probe } from './host/media.ts';
 import { hasSound, type Rig } from './host/rig.ts';
 import { OWN, pathIn } from './project.ts';
-import { loudness, master } from './sound/loudness.ts';
-import { wav } from './host/sound-files.ts';
+import { PIECE } from './host/mixer.ts';
+import { wavBody, wavHead } from './host/sound-files.ts';
+import { CEILING, gainFor, loudIn, loudnessOf, type Loud } from './sound/loudness.ts';
+import { RATE } from './sound/samples.ts';
 
 type Pixels = 'yuv420p' | 'yuv420p10le' | 'rgba' | 'rgba64le';
 interface Format { ending: string; about: string; pixels: Pixels; sound: boolean; alpha: boolean; video(quality: Quality): string[]; audio?: string[]; mux?: string[] }
@@ -39,7 +41,7 @@ export interface ExportOptions {
   width?: number;
   from?: number; to?: number;
   quality?: Quality;
-  /** Loudness in LUFS, or null to leave the mix as it is. */
+  /** Loudness in LUFS, or null to leave the mix as it is. Left out, it is what the film says. */
   loudness?: number | null;
   /** Leaves out the background, for formats that can. */
   transparent?: boolean;
@@ -91,18 +93,8 @@ export async function exportFilm(rig: Rig, options: ExportOptions = {}, { film =
     let sound: Report['sound'] = null;
     const track = join(work, 'sound.wav');
     if (format.sound && hasSound(film)) {
-      progress(0, total, 'Mixing the sound');
-      const samples = await rig.mix(film);
-      const { lufs } = loudness(samples);
-      if (Number.isFinite(lufs)) {
-        const target = options.loudness === undefined ? -14 : options.loudness;
-        if (target !== null) { const { gain, held } = master(samples, target); if (held < -6) notes.push(`The loudest moments were held back by ${Math.abs(held).toFixed(0)} dB to reach ${target} LUFS. A quieter target, or softer hits, would sound more open`); if (Math.abs(gain) > 12) notes.push(`The mix was ${gain > 0 ? 'raised' : 'lowered'} by ${Math.abs(gain).toFixed(0)} dB`); }
-        const cut = (x: Float32Array) => x.slice(Math.round(from * 48), Math.round(to * 48));
-        const part = { left: cut(samples.left), right: cut(samples.right) };
-        const after = loudness(part);
-        sound = { lufs: Number(after.lufs.toFixed(1)), peak: Number(after.peak.toFixed(1)) };
-        await writeFile(track, wav(part));
-      } else notes.push('The film has sound layers, but nothing can be heard');
+      const made = await soundtrack(rig, film, track, { from, to, target: options.loudness, signal, progress: (done, what) => progress(Math.round(done * total), total, what) });
+      if (made) { sound = { lufs: Number(made.lufs.toFixed(1)), peak: Number(made.peak.toFixed(1)) }; if (made.held < -6) notes.push(`The loudest moments were held back by ${Math.abs(made.held).toFixed(0)} dB to reach ${made.target} LUFS. A quieter target, or softer hits, would sound more open`); } else notes.push('The film has sound layers, but nothing can be heard');
     } else if (name === 'wav') throw new EditError('The film has no sound');
 
     const out = format.ending ? join(work, `film${format.ending}`) : join(work, 'frames');
@@ -121,6 +113,37 @@ export async function exportFilm(rig: Rig, options: ExportOptions = {}, { film =
   } finally {
     await rm(work, { recursive: true, force: true });
   }
+}
+
+/** Writes the finished sound of a stretch of the film, piece by piece, so that a long film takes no more room than a short one. Null when nothing is heard. */
+async function soundtrack(rig: Rig, film: Film, path: string, { from, to, target, signal, progress }: { from: number; to: number; target?: number | null; signal?: AbortSignal; progress: (share: number, what: string) => void }): Promise<{ lufs: number; peak: number; held: number; target: number | null } | null> {
+  const mix = rig.sound(film);
+  const stop = () => mix.drop();
+  signal?.addEventListener('abort', stop, { once: true });
+  progress(0, 'Mixing the sound');
+  try {
+    const { lufs } = await mix.loudness((share) => progress(share * 0.02, 'Mixing the sound'));
+    if (!Number.isFinite(lufs)) return null;
+    const goal = target === undefined ? film.loudness === undefined ? LOUDNESS : film.loudness : target;
+    const [gain, most] = goal === null ? [1, 0.99] : [10 ** (gainFor(lufs, goal) / 20), 10 ** (CEILING / 20)];
+    const [first, last] = [Math.round((from * RATE) / 1000), Math.round((to * RATE) / 1000)];
+    const file = await open(path, 'w');
+    const parts: Loud[] = [];
+    let held = 1;
+    try {
+      await file.write(wavHead(last - first));
+      for (let n = Math.floor(first / PIECE); n * PIECE < last; n++) {
+        if (signal?.aborted) throw new Error('Stopped');
+        const piece = await mix.whole(n, gain, most);
+        const [a, b] = [Math.max(0, first - n * PIECE), Math.min(PIECE, last - n * PIECE)];
+        const part = { left: piece.left.subarray(a, b), right: piece.right.subarray(a, b) };
+        await file.write(wavBody(part));
+        parts.push(b - a === PIECE ? piece.loud : loudIn(part));
+        held = Math.min(held, piece.held);
+      }
+    } finally { await file.close(); }
+    return { ...loudnessOf(parts), held: 20 * Math.log10(held), target: goal };
+  } finally { signal?.removeEventListener('abort', stop); }
 }
 
 const sizeOf = async (path: string, folder: boolean): Promise<number> => (folder ? 0 : (await stat(path)).size);

@@ -1,22 +1,26 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { formatColor, type Rgba } from '../../../film/color.ts';
 import type { Edit } from '../../../film/edit.ts';
 import type { Ease } from '../../../film/ease.ts';
-import { EFFECTS, isAnimated, isTrack, skipOf, specsOf, type Effect, type Film, type Key, type Layer, type Unit } from '../../../film/format.ts';
-import { formatPath, type Path } from '../../../film/path.ts';
-import { lookUp } from '../../../film/track.ts';
+import { EFFECTS, effectNote, effectsFor, isAnimated, isHeard, isTrack, skipOf, specsOf, type Effect, type Film, type Key, type Layer, type Unit } from '../../../film/format.ts';
+import { isBent } from '../../../film/pace.ts';
 import { Button, Icon, Item, kindIcon, Menu, type IconName } from './bits.tsx';
 import { EaseField } from './curves.tsx';
-import { alone, clipsOf, deeds, rippling, type On } from './deeds.ts';
+import { alone, clipsOf, deeds, jointNow, paceEdits, plays, rippling, type On } from './deeds.ts';
 import { Choice, Flag, FontField, NumberField, PaintField, scrub, TextField } from './fields.tsx';
 import { FilmPanel } from './film-panel.tsx';
-import { Looks, Moves } from './library.tsx';
+import { JointPane } from './joints.tsx';
+import { Colour } from './colour.tsx';
+import { Grading } from './grading.tsx';
+import { handle } from './handling.ts';
+import { Moves } from './library.tsx';
+import { PartOf } from './masks.tsx';
 import { player, useRest } from './player.ts';
 import { screen } from './screen.ts';
+import { Compressor, Equalizer, Treatments } from './sounding.tsx';
 import { attempt, draft, edit, findLayer, select, studio, useFilm, view } from './store.ts';
-import { changeKeys, copyItems, effectItems, effectName, groupsOf, keyEdits, keysOf, neighbours, rawIn, setEdit, stateOf, wordsFor, type Property } from './values.ts';
+import { changeKeys, copyItems, effectItems, effectName, groupsOf, keysOf, rawIn, wordsFor, type Property } from './values.ts';
 
-const TABS = [['layer', 'Layer'], ['moves', 'Moves'], ['looks', 'Looks'], ['film', 'Film']] as const;
+const TABS = [['layer', 'Layer'], ['moves', 'Moves'], ['looks', 'Colour'], ['film', 'Film']] as const;
 
 export function Inspector() {
   const tab = view.use((s) => s.tab);
@@ -27,7 +31,7 @@ export function Inspector() {
         <span className="grow" />
         <Button icon="rightside" label="Hide this side" onClick={() => view.set({ hidden: { ...view.get().hidden, inspector: true } })} />
       </div>
-      <div className="pane" role="tabpanel">{tab === 'layer' ? <LayerPane /> : tab === 'moves' ? <Moves /> : tab === 'looks' ? <Looks /> : <FilmPanel />}</div>
+      <div className="pane" role="tabpanel">{tab === 'layer' ? <LayerPane /> : tab === 'moves' ? <Moves /> : tab === 'looks' ? <Colour /> : <FilmPanel />}</div>
     </section>
   );
 }
@@ -52,10 +56,14 @@ function LayerPane() {
   const film = useFilm();
   const selected = view.use((s) => s.selected);
   const T = useRest();
+  const joint = view.use((s) => s.joint);
   const layers = useMemo(() => selected.flatMap((id) => findLayer(film, id) ?? []), [film, selected]);
   const layer = layers.at(-1);
+  if (joint && jointNow(film, joint)) return <JointPane own={joint} film={film} />;
   if (!layer) return <p className="empty">Select a layer in the preview or in the timeline to see and change its values.</p>;
-  const groups = groupsOf(layer);
+  const heard = isHeard(layer);
+  // What is only heard has no place and no look.
+  const groups = groupsOf(layer).filter((g) => !heard || g.id === 'sound' || g.id === 'time');
   const time = groups.find((g) => g.id === 'time');
   const clip = clipsOf(film).get(layer.id);
   return (
@@ -63,13 +71,21 @@ function LayerPane() {
       <Name layer={layer} count={layers.length} />
       <KeyPane film={film} />
       {groups.filter((g) => g.id !== 'time').map((g) => <Group key={g.id} id={g.id} title={g.title} items={g.items} film={film} layers={layers} T={T} />)}
-      {!isTrack(layer) && <Fold id="time" title="Time">{clip ? <ClipTiming own={clip} /> : <Timing layer={layer} film={film} />}{time?.items.filter((i) => (MAIN.has(i.name) || i.raw !== undefined || i.name === 'hold') && !(clip && i.name === 'skip')).map((i) => <Row key={i.address} item={i} film={film} layers={layers} T={T} />)}</Fold>}
-      {(layer.type === 'text' || layer.type === 'group' || layer.units) && <Parts layer={layer} />}
-      {layer.type !== 'sound' && layer.type !== 'camera' && <Effects layer={layer} layers={layers} film={film} T={T} />}
-      {'copies' in specsOf(layer.type) && <Copies layer={layer} layers={layers} film={film} T={T} />}
+      {!isTrack(layer) && <Fold id="time" title="Time">{clip ? <ClipTiming own={clip} /> : <Timing layer={layer} film={film} />}{time?.items.filter((i) => timely(i, layer, !!clip)).map((i) => <Row key={i.address} item={i} film={film} layers={layers} T={T} {...(i.name === 'speed' && !isAnimated(i.raw) ? { how: (by) => paceEdits(layers.map((l) => l.id), { by }) } : {})} />)}</Fold>}
+      {!heard && (layer.type === 'text' || layer.type === 'group' || layer.units) && <Parts layer={layer} />}
+      {heard && <Treatments {...{ layer, layers, film }} />}
+      {layer.type !== 'camera' && <Effects layer={layer} layers={layers} film={film} T={T} />}
+      {!heard && 'copies' in specsOf(layer.type) && <Copies layer={layer} layers={layers} film={film} T={T} />}
       <Fold id="note" title="Note"><TextField label="Note" lines value={typeof layer.note === 'string' ? layer.note : ''} onTry={() => {}} onSet={(note) => void edit([{ set: layer.id, note: note || null }], `Note on ${layer.id}`)} /></Fold>
     </div>
   );
+}
+
+/** What belongs to the time of a layer: how fast it plays wherever that means something, and the rest once it is used. */
+function timely({ name, raw }: Property, layer: Layer, clip: boolean): boolean {
+  if (name === 'speed') return plays(layer);
+  if (name === 'skip') return !clip && raw !== undefined;
+  return MAIN.has(name) || raw !== undefined || name === 'hold' || (name === 'between' && isBent(layer));
 }
 
 function Name({ layer, count }: { layer: Layer; count: number }) {
@@ -110,7 +126,7 @@ function LayerMenu({ layer, ids }: { layer: Layer; ids: string[] }) {
 
 function Group({ id, title, items, film, layers, T, extra }: { id: string; title: string; items: Property[]; film: Film; layers: Layer[]; T: number; extra?: ReactNode }) {
   const [all, setAll] = useState(wide.has(id));
-  const shown = items.filter((i) => all || MAIN.has(i.name) || i.raw !== undefined).filter((i) => !(i.name === 'path' && layers.at(-1)!.shape !== 'path' && i.raw === undefined && !all));
+  const shown = items.filter((i) => all || MAIN.has(i.name) || i.raw !== undefined || (i.name === 'keepPitch' && isBent(layers.at(-1)!))).filter((i) => !(i.name === 'path' && layers.at(-1)!.shape !== 'path' && i.raw === undefined && !all));
   const more = items.length > shown.length || all;
   return (
     <Fold id={id} title={title} extra={<>{extra}{more && <Button className="quiet" aria-pressed={all} onClick={() => { if (all) wide.delete(id); else wide.add(id); setAll(!all); }}>{all ? 'Less' : 'More'}</Button>}</>}>
@@ -119,40 +135,11 @@ function Group({ id, title, items, film, layers, T, extra }: { id: string; title
   );
 }
 
-/** What a property is right now, written as the film writes it. */
-function presentOf(film: Film, layer: Layer, item: Property, T: number): unknown {
-  const { raw, spec, name } = item;
-  if (!isAnimated(raw)) return raw === undefined ? spec.rest : spec.kind === 'number' ? lookUp(film.values, raw) : raw;
-  const { scene } = screen;
-  const place = scene?.places.get(layer.id);
-  const address = item.address.slice(layer.id.length + 1);
-  let value: unknown;
-  try { value = place ? scene!.valueAt(place, address, T) : undefined; } catch { value = undefined; }
-  if (value === undefined || value === null) return keysOf(raw)[0]?.v ?? spec.rest;
-  if (spec.kind === 'color') return formatColor(value as Rgba);
-  if (spec.kind === 'paint') return Array.isArray(value) ? formatColor(value as Rgba) : { ...(value as object), stops: (value as { stops: Array<[number, Rgba]> }).stops.map(([at, c]) => [at, formatColor(c)]) };
-  if (spec.kind === 'path') return formatPath(value as Path);
-  return name === 'text' && !keysOf(raw).length ? raw.value ?? value : value;
-}
-
-export function Row({ item, film, layers, T }: { item: Property; film: Film; layers: Layer[]; T: number }) {
-  const layer = layers.at(-1)!;
+/** One property: its name, a field for its value, and its keys. `how` makes the edits for a value that does more than change one number. */
+export function Row({ item, film, layers, T, how, beside }: { item: Property; film: Film; layers: Layer[]; T: number; how?: (value: unknown) => Edit[]; /** Something that helps to find the value. */ beside?: ReactNode }) {
+  const own = handle(item, { film, layers, T }, how);
+  const { layer, now, state, t, mixed, words, rule, onTry, onSet, onRule } = own;
   const { spec, name, label } = item;
-  const inner = item.address.slice(layer.id.length + 1);
-  const place = screen.scene?.places.get(layer.id);
-  const t = place ? screen.scene!.localAt(place, T) : T;
-  const now = presentOf(film, layer, item, T);
-  const state = stateOf(item.raw, t);
-  // The same property of everything that is selected changes together.
-  const targets = layers.filter((l) => l === layer || (inner.includes('.') ? rawIn(l, inner) !== undefined : name in specsOf(l.type)));
-  const mixed = targets.some((l) => l !== layer && JSON.stringify(rawIn(l, inner)) !== JSON.stringify(item.raw));
-  const localOf = (l: Layer) => { const p = screen.scene?.places.get(l.id); return p ? screen.scene!.localAt(p, T) : T; };
-  const make = (value: unknown): Edit[] => targets.map((l) => setEdit(`${l.id}.${inner}`, rawIn(l, inner), value, localOf(l)));
-  const words = `${label} of ${targets.map((l) => l.id).join(', ')}`;
-  const onTry = (value: unknown) => draft(make(value));
-  const onSet = (value: unknown, nudged?: boolean) => void edit(make(value), words, nudged ? `nudge ${inner} ${targets.map((l) => l.id).join()}` : undefined);
-  const rule = isAnimated(item.raw) ? item.raw.expr ?? null : null;
-  const onRule = (text: string | null) => void edit(targets.map((l) => ({ set: l.id, [inner]: text ? { expr: text } : now })), text ? `Rule for ${words}` : `No rule for ${words}`);
 
   let field: ReactNode;
   switch (spec.kind) {
@@ -161,6 +148,7 @@ export function Row({ item, film, layers, T }: { item: Property; film: Film; lay
     case 'choice': field = name === 'align' ? <Align value={String(now)} onSet={onSet} /> : <Choice label={label} value={String(now)} options={spec.options!} mixed={mixed} onSet={onSet} />; break;
     case 'flag': field = <Flag label={label} value={Boolean(now)} onSet={onSet} />; break;
     case 'media': field = <Choice label={label} value={String(now)} options={[['', 'none'], ...(film.media ?? []).filter((m) => (layer.type === 'sound' ? m.kind === 'sound' || m.sound : name === 'src' && EFFECTS.lut!.params[name] === spec ? m.kind === 'lut' : m.kind === layer.type)).map((m) => [m.id, m.name ?? m.id] as [string, string])]} onSet={onSet} />; break;
+    case 'curve': field = <span className="quiet">{Array.isArray(now) ? `${now.length} points` : 'none'}</span>; break;
     case 'object': field = <span className="quiet">{Array.isArray(now) ? `${now.length}` : now ? 'set' : 'none'}</span>; break;
     default:
       if (name === 'font') field = <FontField film={film} value={String(now)} onTry={(family) => { if (family === null) draft(null); else onTry(family); }} onSet={onSet} />;
@@ -169,15 +157,16 @@ export function Row({ item, film, layers, T }: { item: Property; film: Film; lay
   }
   const stacked = name === 'text' || spec.kind === 'code' || spec.kind === 'path';
   const pull = spec.kind === 'number' && !rule ? scrub(Number(now), spec, onTry, (v) => onSet(v), () => draft(null)) : undefined;
-  const { before, after } = neighbours(item.raw, t);
+  const { before, after } = own;
   return (
-    <div className="property" data-stacked={stacked || undefined} data-state={state}>
-      <label title={spec.about || label} data-pull={pull ? true : undefined} onPointerDown={pull} onDoubleClick={() => { if (item.raw !== undefined) void edit(targets.map((l) => ({ set: l.id, [inner]: null })), `Reset ${words}`); }}>{label}</label>
+    <div className="property" data-name={name} data-stacked={stacked || undefined} data-state={state}>
+      <label title={spec.about || label} data-pull={pull ? true : undefined} onPointerDown={pull} onDoubleClick={own.reset}>{label}</label>
       {field}
+      {beside}
       {!spec.still && (
         <span className="keying">
           {(before || after) && <button type="button" className="jump" aria-label="Key before" disabled={!before} onClick={() => { player.pause(); player.seek(T + before!.t - t); }}><Icon name="right" /></button>}
-          <button type="button" className="key-button" data-state={state} aria-label={state === 'here' ? `Take away the key of ${label}` : `Key for ${label}`} title={{ still: 'Never moves. Click to set a key here', moves: 'Moves. Click to set a key here', here: 'Key here. Click to take it away', rule: 'Follows a rule' }[state]} onClick={() => void edit(targets.flatMap((l) => keyEdits(`${l.id}.${inner}`, rawIn(l, inner), state === 'here' ? null : now, localOf(l))), state === 'here' ? `No key for ${words}` : `Key for ${words}`)}><Icon name="key" solid={state === 'here'} /></button>
+          <button type="button" className="key-button" data-state={state} aria-label={state === 'here' ? `Take away the key of ${label}` : `Key for ${label}`} title={{ still: 'Never moves. Click to set a key here', moves: 'Moves. Click to set a key here', here: 'Key here. Click to take it away', rule: 'Follows a rule' }[state]} onClick={() => void edit(own.keys(state === 'here' ? null : now), state === 'here' ? `No key for ${words}` : `Key for ${words}`)}><Icon name="key" solid={state === 'here'} /></button>
           {(before || after) && <button type="button" className="jump next" aria-label="Key after" disabled={!after} onClick={() => { player.pause(); player.seek(T + after!.t - t); }}><Icon name="right" /></button>}
         </span>
       )}
@@ -272,7 +261,7 @@ function Effects({ layer, layers, film, T }: { layer: Layer; layers: Layer[]; fi
   const effects = layer.effects ?? [];
   const order = (from: number, to: number) => { const next = [...effects]; next.splice(to, 0, ...next.splice(from, 1)); void edit([{ set: layer.id, effects: next }], `Order of the effects of ${layer.id}`); };
   return (
-    <Fold id="effects" title="Effects" extra={<Menu icon="plus" label="Add an effect" side="end">{Object.entries(EFFECTS).map(([name, { about }]) => <Item key={name} title={about} onClick={() => void edit([{ set: layer.id, [name in specsOf(layer.type) ? `${name}.off` : name]: name in specsOf(layer.type) ? false : {} }], `${name} on ${layer.id}`)}>{name}</Item>)}</Menu>}>
+    <Fold id="effects" title="Effects" extra={<Menu icon="plus" label="Add an effect" side="end">{Object.entries(effectsFor(layer)).map(([name, { about }]) => <Item key={name} title={about} onClick={() => void edit([{ set: layer.id, [name in specsOf(layer.type) ? `${name}.off` : name]: name in specsOf(layer.type) ? false : {} }], `${name} on ${layer.id}`)}>{name}</Item>)}</Menu>}>
       {!effects.length && <p className="quiet hint">None yet.</p>}
       {effects.map((effect, i) => <OneEffect key={effectName(effect) + i} effect={effect} last={i === effects.length - 1} onUp={i ? () => order(i, i - 1) : null} onDown={i < effects.length - 1 ? () => order(i, i + 1) : null} {...{ layer, layers, film, T }} />)}
     </Fold>
@@ -283,20 +272,25 @@ function OneEffect({ effect, layer, layers, film, T, onUp, onDown }: { effect: E
   const [open, setOpen] = useState(true);
   const [all, setAll] = useState(false);
   const items = effectItems(layer, effect);
-  const few = items.length <= 7;
+  const graded = effect.type === 'grade';
+  const heard = isHeard(layer);
+  const few = items.length <= 8 || graded;
   const shown = items.filter((i) => few || all || MAIN.has(i.name) || i.raw !== undefined);
   const off = effect.off === true;
   return (
     <div className="effect" data-off={off || undefined}>
       <div className="effect-head">
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} title={EFFECTS[effect.type]?.about}><Icon name="right" />{name}</button><span className="grow" />
-        {!few && open && <Button className="quiet" onClick={() => setAll(!all)}>{all ? 'Less' : 'More'}</Button>}
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} title={effectNote(effect.type)}><Icon name="right" />{name}</button><span className="grow" />
+        {!few && open && effect.type !== 'eq' && <Button className="quiet" onClick={() => setAll(!all)}>{all ? 'Less' : 'More'}</Button>}
         {onUp && <Button icon="send" label="Earlier" onClick={onUp} />}
         {!onUp && onDown && <Button icon="down" label="Later" onClick={onDown} />}
         <Button icon={off ? 'shut' : 'eye'} label={off ? 'Switch on' : 'Switch off'} onClick={() => void edit([{ set: layer.id, [`${name}.off`]: off ? null : true }], `${name} ${off ? 'on' : 'off'}`)} />
         <Button icon="trash" label="Take it away" onClick={() => void edit([{ set: layer.id, effects: (layer.effects ?? []).filter((e) => e !== effect) }], `No ${name} on ${layer.id}`)} />
       </div>
-      {open && shown.map((i) => <Row key={i.address} item={i} film={film} layers={layers} T={T} />)}
+      {open && effect.type === 'eq' && <Equalizer {...{ effect, layer, layers, film, T }} />}
+      {open && effect.type === 'compressor' && <Compressor {...{ effect, layer, layers, film, T }} />}
+      {open && (graded ? <Grading {...{ effect, layer, layers, film, T }} /> : (effect.type === 'eq' ? items.filter((i) => i.name === 'mix') : shown).map((i) => <Row key={i.address} item={i} film={film} layers={layers} T={T} />))}
+      {open && !heard && <PartOf {...{ effect, layer, layers, film, T }} />}
     </div>
   );
 }

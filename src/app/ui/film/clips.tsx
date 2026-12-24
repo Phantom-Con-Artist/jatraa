@@ -2,18 +2,24 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSPr
 import { Draft, nextName, someOf } from '../../../film/draft.ts';
 import type { Edit } from '../../../film/edit.ts';
 import { HAIR, isHeard, isTrack, skipOf, type Film, type Layer, type Media } from '../../../film/format.ts';
+import { contentAt, coverOf, isBent } from '../../../film/pace.ts';
 import { inOrder, startOf } from '../../../film/tracks.ts';
+import { heldIn, jointsOf } from '../../../film/transitions.ts';
 import { toast } from '../client.ts';
 import { drag, useCanvas } from '../hooks.ts';
 import { Button, Icon, inSeconds, Item, kindIcon } from './bits.tsx';
-import { alone, clipsOf, deeds, leads, rippling, slipsOf, tracksOf, type On } from './deeds.ts';
+import { alone, clipsOf, deeds, jointNow, leads, plays, rippling, slipsOf, tracksOf, type On } from './deeds.ts';
 import { footageIn, onFootage, peakOf, smallAt, stillOf, waveOf, type Small, type Wave } from './footage.ts';
 import { spanNow, useSpan } from './lane.ts';
 import { openMenu } from './menu.ts';
 import { player } from './player.ts';
 import { frames, pull } from './pull.ts';
+import { JointView, pickJoint } from './joints.tsx';
+import { gainLine, Level } from './levels.tsx';
+import { Meter } from './meters.tsx';
+import { Alone } from './mixer.tsx';
 import { clock, magnets, marksOf, matesOf, movingOf, ROW, rowsOf, snap, type Clip, type Row } from './rows.ts';
-import { edit, select, studio, toggle, view } from './store.ts';
+import { edit, pickedWith, select, studio, toggle, view } from './store.ts';
 
 /** Tracks: footage and sound as an editor sees them. */
 
@@ -86,14 +92,17 @@ function shapeOf(context: CanvasRenderingContext2D, layer: Layer, wave: Wave | n
   context.fillStyle = GRAY.middle;
   context.fillRect(left, Math.round(middle), right - left, 1);
   if (!wave) return;
-  const skip = layer.make ? 0 : skipOf(layer);
-  const gain = typeof layer.gain === 'number' ? Math.min(2, 10 ** (layer.gain / 20)) : 1;
+  const heard = (t: number) => (layer.make ? t : contentAt(layer, t)) / 10;
+  const line = gainLine(layer, studio.get().film!);
+  const gainAt = (t: number) => Math.min(2, 10 ** (line(t) / 20));
+  const same = typeof layer.gain === 'object' ? null : gainAt(0);
   const [fadeIn, fadeOut] = [Number(layer.fadeIn) || 0, Number(layer.fadeOut) || 0];
   context.fillStyle = color;
   for (let x = Math.floor(left); x < right; x++) {
     const t = (x - x0) / px;
-    const [low, up] = peakOf(wave, (skip + t) / 10, (skip + t + 1 / px) / 10);
-    const loud = gain * Math.min(1, fadeIn ? Math.max(0, t / fadeIn) : 1, fadeOut ? Math.max(0, (length - t) / fadeOut) : 1);
+    const [a, b] = [heard(t), heard(t + 1 / px)];
+    const [low, up] = Math.abs(b - a) * px < 0.002 ? [0, 0] : peakOf(wave, Math.min(a, b), Math.max(a, b));
+    const loud = (same ?? gainAt(t)) * Math.min(1, fadeIn ? Math.max(0, t / fadeIn) : 1, fadeOut ? Math.max(0, (length - t) / fadeOut) : 1);
     // Quiet sounds are heard well, so they are drawn larger than they are.
     const [y0, y1] = [Math.min(1, up * loud) ** 0.7, Math.min(1, -low * loud) ** 0.7];
     context.fillRect(x, middle - y0 * (high / 2 - 1), 1, Math.max(1, (y0 + y1) * (high / 2 - 1)));
@@ -108,9 +117,11 @@ interface TrackProps {
   chosen: string; mates: string; fresh: string;
   /** How far sounds are out of step, as ,one 120,two -40, */
   slips: string;
+  /** The clip whose transition is picked, with the side it is on. */
+  joint: string;
   selected: boolean; hover: boolean; gap: { from: number; to: number } | null; tool: string; onTree(event: Press<HTMLElement>): void;
 }
-export const TrackView = memo(function TrackView({ row, files, chosen, mates, slips, selected, hover, fresh, gap, tool, onTree }: TrackProps) {
+export const TrackView = memo(function TrackView({ row, files, chosen, mates, slips, joint: picked, selected, hover, fresh, gap, tool, onTree }: TrackProps) {
   const { layer: track, top, height } = row;
   const clips = row.clips!;
   const sound = track.track === 'sound';
@@ -119,19 +130,25 @@ export const TrackView = memo(function TrackView({ row, files, chosen, mates, sl
   const media = useMemo(() => new Map((files ?? []).map((m) => [m.id, m])), [files]);
   const slipped = useMemo(() => new Map(slips.split(',').filter(Boolean).map((one): [string, number] => { const i = one.lastIndexOf(' '); return [one.slice(0, i), Number(one.slice(i + 1))]; })), [slips]);
   const seen = clips.filter((c) => (c.end - span.from) * span.px > -40 && (c.start - span.from) * span.px < width + 40);
+  const joints = useMemo(() => {
+    const film = studio.get().film!;
+    const when = clips[0]?.outer.film ?? ((t: number) => t);
+    return jointsOf(track, film.fps).map((joint) => { const held = heldIn(film, joint); return { joint, from: when(joint.from), to: when(joint.to), held: held.a + held.b }; });
+  }, [track, files, row.start]);
   const cuts = seen.flatMap((c, i) => { const next = seen[i + 1]; return next && next.start - c.end <= HAIR && (c.end - c.start) * span.px > 14 && (next.end - next.start) * span.px > 14 ? [{ T: next.start, id: next.layer.id }] : []; });
   return (
     <div className="track clips" data-kind={sound ? 'sound' : 'picture'} data-track={track.id} data-selected={selected || undefined} data-hover={hover || undefined} data-hidden={track.hidden || undefined} data-locked={track.locked || undefined} data-fresh={fresh.includes(`,${track.id},`) || undefined} data-flat={height < ROW + 8 || undefined} style={{ top, height }}>
       <Head row={row} onTree={onTree} />
       <div className="lane" onPointerDown={(event) => pressLane(event, row)} onPointerMove={(event) => hoverLane(event)} onPointerLeave={() => { if (view.get().tool === 'blade') view.set({ line: null, reading: null }); }} onContextMenu={(event) => openMenu(event, { track: track.id })}>
         <Contents clips={seen} sound={sound} media={media} height={height - 1} chosen={chosen} />
-        {seen.map((c) => <ClipView key={c.layer.id} clip={c} selected={chosen.includes(`,${c.layer.id},`)} mate={mates.includes(`,${c.layer.id},`)} fresh={fresh.includes(`,${c.layer.id},`)} slip={slipped.get(c.layer.id) ?? 0} media={media} wide={(c.end - c.start) * span.px} before={(span.from - c.start) * span.px} />)}
-        {tool !== 'blade' && !track.locked && cuts.map(({ T, id }) => <i key={id} className="cut at" style={at(T)} title="Drag to move the cut" onPointerDown={(event) => rollCut(event, id)} />)}
+        {seen.map((c) => <ClipView key={c.layer.id} clip={c} selected={chosen.includes(`,${c.layer.id},`)} mate={mates.includes(`,${c.layer.id},`)} fresh={fresh.includes(`,${c.layer.id},`)} slip={slipped.get(c.layer.id) ?? 0} media={media} wide={(c.end - c.start) * span.px} before={(span.from - c.start) * span.px} high={height < ROW + 8 ? 0 : height - 21} locked={track.locked === true} joined={sound ? { from: joints.some((j) => j.joint.b === c.layer), to: joints.some((j) => j.joint.a === c.layer) } : NEVER} />)}
+        {joints.filter((j) => (j.to - span.from) * span.px > -20 && (j.from - span.from) * span.px < width + 20).map(({ joint, from, to, held }) => <JointView key={`${joint.b?.id ?? ''} ${joint.a?.id ?? ''}`} joint={joint} from={from} to={to} held={held} sound={sound} picked={picked === (joint.b ? `transition ${joint.b.id}` : `ending ${joint.a!.id}`)} wide={(to - from) * span.px} onRoll={joint.a && joint.b && !track.locked ? (event, click) => rollCut(event, joint.b!.id, click) : null} />)}
+        {tool !== 'blade' && !track.locked && cuts.map(({ T, id }) => <i key={id} className="cut at" style={at(T)} title="Drag to move the cut" onPointerDown={(event) => rollCut(event, id)} onContextMenu={(event) => openMenu(event, { joint: { id, side: 'transition' } })} />)}
         {gap && <i className="gap at long" style={at(gap.from, gap.to - gap.from)} />}
       </div>
     </div>
   );
-}, (a, b) => a.files === b.files && a.row.top === b.row.top && a.row.height === b.row.height && a.row.open === b.row.open && a.row.depth === b.row.depth && a.row.layer === b.row.layer && a.row.start === b.row.start && a.row.end === b.row.end && a.row.clips!.length === b.row.clips!.length && a.chosen === b.chosen && a.mates === b.mates && a.slips === b.slips && a.selected === b.selected && a.hover === b.hover && a.fresh === b.fresh && a.gap?.from === b.gap?.from && a.gap?.to === b.gap?.to && a.tool === b.tool);
+}, (a, b) => a.files === b.files && a.row.top === b.row.top && a.row.height === b.row.height && a.row.open === b.row.open && a.row.depth === b.row.depth && a.row.layer === b.row.layer && a.row.start === b.row.start && a.row.end === b.row.end && a.row.clips!.length === b.row.clips!.length && a.chosen === b.chosen && a.mates === b.mates && a.slips === b.slips && a.selected === b.selected && a.hover === b.hover && a.fresh === b.fresh && a.joint === b.joint && a.gap?.from === b.gap?.from && a.gap?.to === b.gap?.to && a.tool === b.tool);
 
 function Head({ row: { layer: track, foldable, open, depth, height }, onTree }: { row: Row; onTree(event: Press<HTMLElement>): void }) {
   const { id } = track;
@@ -150,7 +167,9 @@ function Head({ row: { layer: track, foldable, open, depth, height }, onTree }: 
       <Name id={id} note={track.note} renaming={renaming} onDone={() => setRenaming(false)} />
       <Button icon="pin" label={track.steady ? 'Let it follow the other tracks' : 'Keep it steady when other tracks get longer or shorter'} data-off={track.steady || undefined} onClick={() => void edit([{ set: id, steady: track.steady ? null : true }], `${id} ${track.steady ? 'follows the other tracks' : 'stays as it is'}`)} />
       <Button icon={sound ? (off ? 'mute' : 'speaker') : off ? 'shut' : 'eye'} label={sound ? (off ? 'Let it be heard' : 'Mute') : off ? 'Show' : 'Hide'} data-off={off || undefined} onClick={() => void edit([{ set: id, hidden: !off }], `${off ? (sound ? 'Unmuted' : 'Showed') : sound ? 'Muted' : 'Hid'} ${id}`)} />
+      {sound && !depth && <Alone id={id} name={id} />}
       <Button icon={track.locked ? 'lock' : 'unlock'} label={track.locked ? 'Unlock' : 'Lock'} data-off={track.locked || undefined} onClick={() => void edit([{ set: id, locked: !track.locked }], `${track.locked ? 'Unlocked' : 'Locked'} ${id}`)} />
+      {sound && !depth && <Meter id={id} label={`Level of ${id}`} />}
       <i className="taller" title="Drag for a taller or flatter track" onPointerDown={taller} />
     </div>
   );
@@ -164,21 +183,27 @@ export function Name({ id, note, renaming, onDone }: { id: string; note: unknown
     onBlur={(event) => { onDone(); const to = event.target.value.trim().replace(/[^\w-]+/g, '_'); if (to && to !== id) void edit([{ rename: id, to }], `Named ${id} ${to}`).then((done) => { if (done) select([to]); }); }} />;
 }
 
-interface ClipProps { clip: Clip; selected: boolean; mate: boolean; fresh: boolean; slip: number; media: ReadonlyMap<string, Media>; /** Pixels it is wide, and how many of them lie before what is shown. */ wide: number; before: number }
-function ClipView({ clip, selected, mate, fresh, slip, media, wide, before }: ClipProps) {
+/** How fast a clip plays, as short as can be: 2×, −1×, a pause for one that stands still, or a wave for a ramp. */
+const paceMark = ({ speed }: Layer): string => (typeof speed !== 'number' ? '∿' : speed === 0 ? 'II' : `${speed < 0 ? '◂ ' : ''}${Number(Math.abs(speed).toFixed(2))}×`);
+export const paceWords = ({ speed }: Layer): string => (typeof speed !== 'number' ? 'its speed changes' : speed === 0 ? 'stands still' : `${speed < 0 ? 'backwards' : 'plays'}${Math.abs(speed) === 1 ? '' : ` at ${Number(Math.abs(speed).toFixed(2))}× its speed`}`);
+
+const NEVER = { from: false, to: false };
+interface ClipProps { clip: Clip; selected: boolean; mate: boolean; fresh: boolean; slip: number; /** How much room there is below its name. */ high: number; locked: boolean; joined: { from: boolean; to: boolean }; media: ReadonlyMap<string, Media>; /** Pixels it is wide, and how many of them lie before what is shown. */ wide: number; before: number }
+function ClipView({ clip, selected, mate, fresh, slip, media, wide, before, high, locked, joined }: ClipProps) {
   const { layer, start, end } = clip;
   const { id } = layer;
   const file = media.get(String(layer.src));
-  const marks = useMemo(() => (layer.type === 'group' ? marksOf(clip) : movingOf(layer).flatMap((m) => m.keys.map((k) => start + k.t)).filter((T) => T >= start && T <= end)), [clip, layer, start, end]);
+  const marks = useMemo(() => (layer.type === 'group' ? marksOf(clip) : movingOf(layer).filter((m) => layer.type !== 'sound' || m.name !== 'gain').flatMap((m) => m.keys.map((k) => clip.outer.film((layer.at ?? 0) + k.t))).filter((T) => T >= start && T <= end)), [clip, layer, start, end]);
   const words = layer.type === 'text' && typeof layer.text === 'string' ? layer.text.replace(/\s+/g, ' ') : null;
-  const about = [id, `${inSeconds(end - start)} long`, ...(file && (layer.type === 'video' || layer.type === 'sound') ? [`${clock(skipOf(layer))} to ${clock(skipOf(layer) + end - start)} of ${file.name ?? file.id}`] : []), ...(slip ? [`heard ${Math.round(Math.abs(slip))} ms ${slip > 0 ? 'after' : 'before'} its picture`] : []), ...(typeof layer.note === 'string' && layer.note ? [layer.note] : [])].join('\n');
+  const about = [id, `${inSeconds(end - start)} long`, ...(file && (layer.type === 'video' || layer.type === 'sound') ? [`${coverOf(layer, 0, layer.length ?? end - start).map((t) => clock(t)).join(' to ')} of ${file.name ?? file.id}`] : []), ...(isBent(layer) ? [paceWords(layer)] : []), ...(slip ? [`heard ${Math.round(Math.abs(slip))} ms ${slip > 0 ? 'after' : 'before'} its picture`] : []), ...(typeof layer.note === 'string' && layer.note ? [layer.note] : [])].join('\n');
   return (
     <div className="clip at long" data-clip={id} data-type={layer.type} data-selected={selected || undefined} data-mate={mate || undefined} data-fresh={fresh || undefined} data-hidden={layer.hidden || undefined} style={at(start, end - start)} title={about}
       onPointerDown={(event) => pressClip(event, id)} onDoubleClick={() => view.set({ open: toggle(view.get().open, id) })} onContextMenu={(event) => { event.stopPropagation(); if (!view.get().selected.includes(id)) select([id]); openMenu(event, { clip: id }); }}>
       <span className="label" style={before > 0 ? { paddingLeft: Math.min(before + 5, Math.max(5, wide - 40)) } : undefined}>
-        {wide > 40 && layer.type !== 'video' && layer.type !== 'sound' && <Icon name={kindIcon(layer)} />}<b>{id}</b>{!!layer.effects?.length && wide > 70 && <em title={layer.effects.map((e) => e.type).join(', ')}>fx</em>}{slip !== 0 && <em className="slipped">{frames(slip)}</em>}
+        {wide > 40 && layer.type !== 'video' && layer.type !== 'sound' && <Icon name={kindIcon(layer)} />}<b>{id}</b>{!!layer.effects?.length && wide > 70 && <em title={layer.effects.map((e) => e.type).join(', ')}>fx</em>}{isBent(layer) && wide > 44 && <em className="pace" title={paceWords(layer)}>{paceMark(layer)}</em>}{slip !== 0 && <em className="slipped">{frames(slip)}</em>}
       </span>
       {words && <span className="words">{words}</span>}
+      {layer.type === 'sound' && high > 0 && wide > 24 && <Level layer={layer} length={end - start} high={high} joined={joined} locked={locked} />}
       {wide > 24 && marks.map((T) => <i key={T} className="mark" style={{ '--t0': T - start } as CSSProperties} />)}
       <i className="edge" data-side="from" onPointerDown={(event) => trimEdge(event, id, 'from')} />
       <i className="edge" data-side="to" onPointerDown={(event) => trimEdge(event, id, 'to')} />
@@ -188,7 +213,6 @@ function ClipView({ clip, selected, mate, fresh, slip, media, wide, before }: Cl
 
 // What can be done with the pointer
 
-const pickedWith = (event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => event.shiftKey || event.ctrlKey || event.metaKey;
 const here = (id: string): On | undefined => clipsOf(studio.get().film!).get(id);
 const withMates = (film: Film, ids: string[]): Set<string> => new Set([...ids, ...(view.get().linked ? matesOf(film, ids) : [])]);
 const lengthNow = (film: Film, id: string): string => { const own = clipsOf(film).get(id); return own ? inSeconds(own.end - own.start) : ''; };
@@ -326,6 +350,18 @@ export function trimEdge(event: Press<HTMLElement>, id: string, side: 'from' | '
   const ripple = rippling(event);
   if (!view.get().selected.includes(id)) select([id]);
   const T = side === 'from' ? own.start : own.end;
+  // With Shift the end takes the speed along: the clip shows the same in more or less time.
+  if (event.shiftKey && side === 'to' && plays(own.clip)) {
+    const long = (after: Film) => { const c = clipsOf(after).get(id); return c ? c.end - c.start : 0; };
+    const speed = (after: Film) => { const now = clipsOf(after).get(id)?.clip.speed ?? 1; return typeof now === 'number' ? `${Number((now * 100).toFixed(1))} %` : ''; };
+    pull(event, {
+      edges: [T], without: withMates(film, [id]),
+      make: (by) => [{ speed: id, length: own.end - own.start + by, ...(ripple ? { ripple: true } : {}), ...alone() }],
+      line: (_by, after) => own.start + long(after), say: (_by, after) => `${speed(after)}, ${lengthNow(after, id)}`,
+      what: (_by, after) => `${id} plays at ${speed(after)}, ${lengthNow(after, id)}`,
+    });
+    return;
+  }
   pull(event, {
     edges: [T], without: withMates(film, [id]),
     make: (by) => [{ trim: id, [side]: T + by, ...(ripple ? { ripple: true } : {}), ...alone() }],
@@ -337,8 +373,8 @@ export function trimEdge(event: Press<HTMLElement>, id: string, side: 'from' | '
   });
 }
 
-/** Moves the cut between two clips that touch. */
-function rollCut(event: Press<HTMLElement>, id: string) {
+/** Moves the cut between two clips that touch. A click picks the transition there, or both clips. */
+function rollCut(event: Press<HTMLElement>, id: string, click?: () => void) {
   if (event.button !== 0) return;
   event.stopPropagation();
   const film = studio.get().film!;
@@ -349,7 +385,7 @@ function rollCut(event: Press<HTMLElement>, id: string) {
     make: (by) => [{ roll: id, by, ...alone() }],
     say: (by) => frames(by), show: (after) => clipsOf(after).get(id)?.start ?? null,
     what: (by) => `Moved the cut between ${left.id} and ${id} ${frames(by)}`,
-    click: () => { player.pause(); player.seek(own.start); select([left.id, id]); },
+    click: click ?? (() => { if (jointNow(film, { id, side: 'transition' })) { pickJoint({ id, side: 'transition' }); return; } player.pause(); player.seek(own.start); select([left.id, id]); }),
   });
 }
 
@@ -404,6 +440,14 @@ export function ClipItems({ id }: { id: string }) {
       <Item note="Ctrl X" onClick={() => deeds.cut(ids)}>Cut out</Item>
       <Item note="Ctrl D" onClick={() => deeds.copy(ids)}>Another one after it</Item>
       <hr />
+      <Item icon="joint" note="Ctrl T" onClick={() => deeds.fade(ids)}>{several ? 'Let them fade into each other' : 'Fade at the nearest end'}</Item>
+      <hr />
+      {plays(clip) && <>
+        <div className="speeds"><span>Speed</span>{[0.25, 0.5, 1, 2, 4].map((by) => <button key={by} type="button" aria-pressed={(clip.speed ?? 1) === by} onClick={() => deeds.pace(ids, by)}>{by * 100}</button>)}<small>%</small></div>
+        <Item icon="undo" on={typeof clip.speed === 'number' && clip.speed < 0} onClick={() => deeds.turn(ids)}>{typeof clip.speed === 'number' && clip.speed < 0 ? 'Play it forwards again' : 'Play it backwards'}</Item>
+        {own.track.track === 'picture' && <><Item icon="pause" note="Shift R" onClick={() => deeds.still(ids, 1000)}>Hold this picture for a second</Item><Item onClick={() => deeds.still(ids)}>Stand still from here on</Item></>}
+        <hr />
+      </>}
       {off !== 0 && <Item icon="link" onClick={() => deeds.step(id, off)}>Bring back in step with its picture</Item>}
       {(linked || several) && <Item icon="link" note="Ctrl L" onClick={() => deeds.link(ids)}>{linked ? 'Unlink picture and sound' : 'Link'}</Item>}
       {(several || clip.type !== 'group') && <Item icon="folder" note="Ctrl G" onClick={() => deeds.group(ids)}>{several ? 'Make one clip of them' : 'Make a compound clip'}</Item>}

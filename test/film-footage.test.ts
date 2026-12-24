@@ -22,12 +22,15 @@ const make = (file: string, ...args: string[]) => run('ffmpeg', ['-v', 'error', 
 /** Frame n has brightness 20 + n, up to 200 and then from the start again. */
 const counted = (frames: number, fps = 30) => ['-f', 'lavfi', '-i', `color=black:s=64x64:r=${fps}:d=${(frames / fps).toFixed(4)},format=yuv420p,geq=lum=20+mod(N\\,200):cb=128:cr=128`];
 const h264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-qp', '1', '-g', '40', '-pix_fmt', 'yuv420p'];
+/** As most H.265 files are: pictures just before a whole one are read after it, but cannot be drawn from it alone. */
+const h265 = ['-c:v', 'libx265', '-preset', 'veryfast', '-x265-params', 'lossless=1:keyint=40:open-gop=1:log-level=none', '-pix_fmt', 'yuv420p'];
 const tone = (seconds: number) => ['-f', 'lavfi', '-i', `sine=f=300:d=${seconds}:r=${RATE}`];
 /** The numbers of the frames in these pictures. */
 const numbers = async (pictures: Buffer[]) => [...(await run('ffmpeg', ['-v', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', '-', '-vf', 'crop=32:32,scale=1:1:flags=area,format=gray', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], { input: Buffer.concat(pictures) })).stdout].map((v) => Math.round((v * 219) / 255 + 16 - 20));
 
 const FILES: Array<{ file: string; about: string; fps: number; made: string[]; /** Which frame is seen at a number. */ seen(n: number): number }> = [
   { file: 'usual.mp4', about: 'an ordinary clip', fps: 30, made: [...counted(130), ...h264], seen: (n) => n },
+  { file: 'open.mp4', about: 'a clip whose parts lean on each other', fps: 30, made: [...counted(130), ...h265], seen: (n) => n },
   { file: 'late.mkv', about: 'its picture begins half a second after its sound', fps: 30, made: ['-itsoffset', '0.5', ...counted(130), ...tone(5), '-map', '0:v', '-map', '1:a', ...h264, '-c:a', 'pcm_s16le'], seen: (n) => Math.max(0, n - 15) },
   { file: 'camera.ts', about: 'a camcorder file, which does not say where its whole pictures are', fps: 30, made: [...counted(600), ...h264], seen: (n) => n % 200 },
   { file: 'phone.mp4', about: 'a phone that drops every ninth frame', fps: 30, made: [...counted(130), '-vf', "select='gt(mod(n,9),0)+eq(n,0)'", '-fps_mode', 'vfr', ...h264], seen: (n) => (n % 9 || !n ? n : n - 1) },
@@ -39,7 +42,7 @@ test('a frame of a clip is the same one wherever reading begins', async (t) => {
     await make(file, ...made);
     const media = { id: 'x', file, ...(await examine(at(file))) } as Media;
     assert.equal(media.fps, fps);
-    const starts = file === 'camera.ts' ? [0, 7, 119, 120, 433, 590] : [0, 1, 7, 29, 39, 40, 79, 110];
+    const starts = file === 'camera.ts' ? [0, 7, 119, 120, 433, 590] : [0, 1, 7, 29, 36, 39, 40, 79, 110];
     const [pictures, expected]: [Buffer[], number[]] = [[], []];
     for (const start of starts) {
       const clips = new Clips(); // knows nothing yet, so it begins there
@@ -69,6 +72,27 @@ test('many places at once are all answered, and after the last frame the picture
   writeFileSync(at('broken.mp4'), 'not a clip');
   await assert.rejects(clips.frame(at('broken.mp4'), media, 3));
   clips.close(); fresh.close();
+});
+
+test('a clip can be read backwards, and in steps, without beginning again for every picture', async () => {
+  await make('ways.mp4', ...counted(190), ...h264);
+  const media = { id: 'x', file: 'ways.mp4', ...(await examine(at('ways.mp4'))) } as Media;
+  const asked: Array<[way: { step?: number; back?: boolean }, frames: number[]]> = [
+    [{ back: true }, Array.from({ length: 150 }, (_, i) => 185 - i)],
+    [{ step: 7 }, Array.from({ length: 27 }, (_, i) => 3 + i * 7)],
+    [{ step: 3, back: true }, Array.from({ length: 60 }, (_, i) => 188 - i * 3)],
+    // Beyond its end the last picture stays, also when only every so many are read.
+    [{ step: 8 }, [168, 176, 184, 192, 200]],
+  ];
+  await Promise.all(asked.map(async ([way, frames]) => {
+    const clips = new Clips();
+    const pictures: Buffer[] = [];
+    for (const n of frames) pictures.push((await clips.frame(at('ways.mp4'), media, n, way)).body);
+    const due = frames.map((n) => Math.min(189, n));
+    assert.deepEqual((await numbers(pictures)).map((v, i) => (Math.abs(v - due[i]!) <= (way.step === 8 && frames[i]! > 189 ? 6 : 1) ? due[i] : v)), due, JSON.stringify(way));
+    assert.ok(clips.begun <= 5, `${JSON.stringify(way)} began ${clips.begun} times`);
+    clips.close();
+  }));
 });
 
 test('small pictures on a sheet show the moments they stand for', async () => {
@@ -183,4 +207,32 @@ test('a large file on the same disk is linked, not copied, and is known when it 
   assert.equal((await bringIn(folder, film, at('recording.wav'))).known, true);
   rmSync(at('recording.wav'));
   assert.equal(statSync(join(folder, media.file)).size > 38e6, true, 'it stays when the other one is deleted');
+});
+
+test('footage with ten bits comes with all its steps, the same frame in any order', async () => {
+  // Frame n is as bright as 100 + n of 1023, and from left to right each column is one step brighter.
+  const counting = ['-f', 'lavfi', '-i', 'color=black:s=64x32:r=30:d=4,format=yuv444p10le,geq=lum=100+N+X:cb=512:cr=512'];
+  const told = ['-color_range', 'tv', '-colorspace', 'bt709', '-color_trc', 'bt709', '-color_primaries', 'bt709'];
+  await Promise.all([make('ten.mp4', ...counting, '-c:v', 'libx265', '-x265-params', 'lossless=1:log-level=none:keyint=25', ...told), make('clear.mov', '-f', 'lavfi', '-i', 'color=black:s=64x32:r=30:d=1,format=yuva444p10le,geq=lum=100+N+X:cb=512:cr=512:a=512', '-c:v', 'prores_ks', '-profile:v', '4444', '-alpha_bits', '16', ...told), make('eight.mp4', ...counted(30), ...h264)]);
+  const media = async (file: string) => ({ id: 'x', file, ...(await examine(at(file))) }) as Media;
+  const full = (video: number) => ((video - 64) / 876) * 1023;
+  const ten = await media('ten.mp4');
+  const [first, ...rest] = await Promise.all([[0, 1, 2, 3, 60, 61, 24, 25, 119, 500], Array.from({ length: 100 }, (_, i) => 110 - i), [3, 10, 17, 24, 31]].map(async (frames, way) => {
+    const clips = new Clips();
+    for (const n of frames) {
+      const { body, pixels } = await clips.frame(at('ten.mp4'), ten, n, { deep: true, ...(way === 1 ? { back: true } : way === 2 ? { step: 7 } : {}) });
+      assert.deepEqual([pixels, body.length], [{ kind: 'rgb10', width: 64, height: 32 }, 64 * 32 * 4]);
+      for (const x of [0, 1, 2, 30, 63]) { const v = body.readUInt32LE((16 * 64 + x) * 4); for (const c of [v & 1023, (v >> 10) & 1023, (v >> 20) & 1023]) assert.ok(Math.abs(c - full(100 + Math.min(n, 119) + x)) <= 2, `frame ${n}, column ${x}: ${c} and not ${full(100 + n + x)}`); }
+    }
+    clips.close();
+    return clips.begun;
+  }));
+  assert.ok(first! <= 6 && rest.every((n) => n <= 4), `reading began ${first} and ${rest} times`);
+  const clips = new Clips();
+  const { body, pixels } = await clips.frame(at('clear.mov'), await media('clear.mov'), 5, { deep: true });
+  assert.deepEqual([pixels?.kind, body.length], ['rgba16', 64 * 32 * 8]);
+  const [r, , , a] = [0, 1, 2, 3].map((c) => body.readUInt16LE((16 * 64 + 20) * 8 + c * 2) / 65535);
+  assert.ok(Math.abs(a! - 0.5) < 0.004 && Math.abs(r! - full(125) / 1023) < 0.006, `${r} with alpha ${a}`);
+  assert.equal((await clips.frame(at('eight.mp4'), await media('eight.mp4'), 5, { deep: true })).type, 'image/jpeg', 'what has no more steps comes as a picture');
+  clips.close();
 });

@@ -6,6 +6,7 @@ import test from 'node:test';
 import './own-cache.ts';
 import { applyEdits } from '../src/film/edit.ts';
 import { newFilm } from '../src/film/format.ts';
+import { bend } from '../src/film/sound/bend.ts';
 import { listen } from '../src/film/sound/listen.ts';
 import { hold, loudness, master } from '../src/film/sound/loudness.ts';
 import { makeSound } from '../src/film/sound/make.ts';
@@ -89,4 +90,52 @@ test('a steady beat is found, with its tempo and its moments', () => {
   const off = heard.beats.filter((b) => { const n = (b - 0.3) / spacing; return Math.abs(n - Math.round(n)) * spacing > 0.03; });
   assert.ok(off.length <= 1, `${off.length} of ${heard.beats.length} beats are off: ${off}`);
   assert.ok(heard.beats.length > 28);
+});
+
+/** How often a sound goes through zero upwards in a second. */
+const pitch = (x: Float32Array, from: number, to: number) => { let n = 0; for (let i = Math.round(from * RATE) + 1; i < to * RATE; i++) if (x[i - 1]! < 0 && x[i]! >= 0) n++; return n / (to - from); };
+/** The sharpest bend in a wave. A click shows as one. */
+const roughest = (x: Float32Array, from = 0, to = x.length / RATE) => { let most = 0; for (let i = Math.round(from * RATE) + 2; i < to * RATE; i++) most = Math.max(most, Math.abs(x[i]! - 2 * x[i - 1]! + x[i - 2]!)); return most; };
+
+test('sound at another speed keeps its pitch, or changes it like a tape', () => {
+  const source = tone(220, 10, 0.5);
+  for (const speed of [2, 1.37, 0.5, -1]) {
+    const { left } = bend(source, (i) => (speed < 0 ? 9 * RATE : 0) + i * speed, 0, 3 * RATE, true);
+    assert.ok(Math.abs(pitch(left, 0.1, 2.9) - 220) < 1.5, `${speed}: ${pitch(left, 0.1, 2.9)}`);
+    assert.ok(Math.abs(rms(left, 0.1, 2.9) - 0.5 * Math.SQRT1_2) < 0.005, `${speed}: ${rms(left, 0.1, 2.9)}`);
+    assert.ok(roughest(left) < 0.001, `${speed}: ${roughest(left)}`);
+  }
+  for (const speed of [2, 0.5, -1.5]) assert.ok(Math.abs(pitch(bend(source, (i) => (speed < 0 ? 9 * RATE : 0) + i * speed, 0, 3 * RATE, false).left, 0.1, 2.9) - 220 * Math.abs(speed)) < 1.5);
+  // A short knock is not left out, and comes when it is due.
+  const quiet = tone(200, 20, 0.05);
+  const knocks = Array.from({ length: 40 }, (_, k) => 0.4 + k * 0.437);
+  for (const s of knocks) for (let i = 0; i < 300; i++) quiet.left[Math.round(s * RATE) + i] = 0.8 * Math.sin((Math.PI * i) / 10) * (1 - i / 300);
+  for (const speed of [1.5, 2.6, 4]) {
+    const { left } = bend(quiet, (i) => i * speed, 0, Math.floor((18 / speed) * RATE), true);
+    for (const s of knocks) { const part = left.slice(Math.round((s / speed - 0.005) * RATE), Math.round((s / speed + 0.005) * RATE)); assert.ok(Math.max(...part) > 0.4, `the knock at ${s} at speed ${speed}`); }
+  }
+  // As it was, to the last bit; and nothing at all when it stands still or rushes by.
+  assert.deepEqual(bend(source, (i) => 4800 + i, 0, RATE, true).left, source.left.slice(4800, 4800 + RATE));
+  for (const speed of [0, 40]) assert.equal(rms(bend(source, (i) => i * speed, 0, RATE / 5, true).left, 0, 0.2), 0);
+});
+
+test('a sound at another speed is heard where its picture is, and no cut in it is heard', () => {
+  // A quiet tone, with a knock every second.
+  const file = tone(200, 20, 0.05);
+  for (let s = 1; s < 20; s++) for (let i = 0; i < 300; i++) file.left[s * RATE + i] = 0.8 * Math.sin((Math.PI * i) / 10) * (1 - i / 300);
+  const media = [{ id: 'song', file: 'media/song.wav', kind: 'sound' as const, length: 20_000 }];
+  const knocks = (x: Float32Array) => { const found: number[] = []; for (let i = 0; i < x.length; i++) if (Math.abs(x[i]!) > 0.3 && i / RATE - (found.at(-1) ?? -1) > 0.1) found.push(i / RATE); return found; };
+  const heard = (...edits: Array<Record<string, unknown>>) => mix(applyEdits(newFilm('Speed', { length: 6000, media }), [{ add: { id: 'a', type: 'sound', src: 'song', length: 3900 } }, ...edits] as Parameters<typeof applyEdits>[1]).film, () => file).left;
+  const at = (list: number[], ...due: number[]) => { assert.equal(list.length, due.length, `${list} for ${due}`); due.forEach((T, i) => assert.ok(Math.abs(list[i]! - T) < 0.025, `${list[i]} for ${T}`)); };
+  at(knocks(heard({ set: 'a', speed: 2 })), 0.5, 1, 1.5, 2, 2.5, 3, 3.5);
+  at(knocks(heard({ set: 'a', speed: 2, keepPitch: false })), 0.5, 1, 1.5, 2, 2.5, 3, 3.5);
+  at(knocks(heard({ set: 'a', speed: -1, skip: 4500 })), 0.5, 1.5, 2.5, 3.5);
+  // Inside a group that plays faster, from its own beginning.
+  at(knocks(heard({ group: ['a'], as: 'scene' }, { set: 'scene', at: 1000, speed: 2 })), 1.5, 2, 2.5);
+  // Speeding up from 1 to 3 in 4 seconds: t + t²/4 seconds of the file are gone after t.
+  at(knocks(heard({ set: 'a', speed: [[0, 1], [4000, 3, 'linear']] })), ...[1, 2, 3, 4, 5, 6, 7].map((c) => 2 * (Math.sqrt(1 + c) - 1)));
+  // Cut in the middle of the quiet tone, it is the same as before.
+  const cut = (...edits: Array<Record<string, unknown>>) => heard({ remove: 'a' }, { add: { id: 'track', type: 'group', track: 'sound', layers: [] } }, { clip: 'song', on: 'track', at: 0, from: 0, to: 4500 }, { speed: 'song', by: 1.5 }, ...edits);
+  const [whole, parts] = [cut(), cut({ split: 'song', T: 1500 }, { split: 'song2', T: 2100 })];
+  for (let i = 0; i < whole.length; i++) assert.ok(Math.abs(whole[i]! - parts[i]!) < 1e-6, `${whole[i]} and ${parts[i]} at ${i / RATE}`);
 });

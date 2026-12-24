@@ -98,6 +98,12 @@ test('a film takes on the colours of a picture, and its look can leave as a LUT'
   const cube = readCube(readFileSync(join(desk.folder, file), 'utf8'));
   for (const [i, c] of cool.entries()) for (const [k, v] of Array.from(throughCube(cube, c as [number, number, number])).entries()) near(v, graded[i]![k]!, 0.016, `field ${i} through the saved LUT`);
   await assert.rejects(saveCube(rig, 'f0'), /has no effect that a LUT can hold/);
+
+  // What works only on a part of the picture is no matter of colour alone. Curves are.
+  desk.edit(null, [{ set: 'f3', effects: [{ type: 'grade', curveAll: [[0, 0], [0.8, 0.4], [1, 1]] }, { type: 'grade', id: 'sky', exposure: -2, mask: 'ellipse' }, { type: 'blur' }] }]);
+  const part = await saveCube(rig, 'f3', 'renders/part');
+  assert.deepEqual([part.file, part.left], ['renders/part.cube', ['sky (works only on a part of the picture)', 'blur']]);
+  for (const c of throughCube(readCube(readFileSync(join(desk.folder, part.file), 'utf8')), [0.8, 0.8, 0.8])) near(c, 0.4, 0.004, 'the curve is in it');
 });
 
 test('looks of other programs and pictures in linear light can be added', { skip }, async () => {

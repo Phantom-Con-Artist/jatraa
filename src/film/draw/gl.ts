@@ -64,7 +64,7 @@ export class Gl {
       const value = values[name];
       if (size > 1 && !value) continue; // an unused list
       switch (type) {
-        case gl.SAMPLER_2D: case gl.SAMPLER_3D: {
+        case gl.SAMPLER_2D: case gl.SAMPLER_3D: case gl.UNSIGNED_INT_SAMPLER_2D: {
           gl.activeTexture(gl.TEXTURE0 + unit);
           const texture = value && typeof value === 'object' && 'texture' in value ? value.texture : (value as WebGLTexture | null | undefined);
           gl.bindTexture(type === gl.SAMPLER_3D ? gl.TEXTURE_3D : gl.TEXTURE_2D, texture ?? (type === gl.SAMPLER_3D ? null : this.#none));
@@ -167,6 +167,47 @@ export class Gl {
     gl.generateMipmap(gl.TEXTURE_2D);
     this.#sampling(true);
     return ready;
+  }
+
+  /** The same for a picture with more steps than a screen has: ten bits a colour, or sixteen with alpha. It keeps them all. */
+  fine(bytes: ArrayBuffer, width: number, height: number, alpha: boolean): WebGLTexture {
+    const { gl } = this;
+    const texture = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    if (alpha) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16UI, width, height, 0, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, new Uint16Array(bytes));
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB10_A2, width, height, 0, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, new Uint32Array(bytes));
+    for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, name, gl.NEAREST);
+    const ready = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, ready);
+    gl.texStorage2D(gl.TEXTURE_2D, Math.floor(Math.log2(Math.max(width, height))) + 1, gl.RGBA16F, width, height);
+    const frame = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, ready, 0);
+    gl.disable(gl.BLEND);
+    gl.viewport(0, 0, width, height);
+    this.#cover(`out vec4 o; uniform highp ${alpha ? 'u' : ''}sampler2D uTex;
+void main() {
+  vec4 c = vec4(texelFetch(uTex, ivec2(gl_FragCoord.xy), 0))${alpha ? ' / 65535.0' : ''};
+  vec3 light = mix(c.rgb / 12.92, pow((c.rgb + 0.055) / 1.055, vec3(2.4)), step(0.04045, c.rgb));
+  o = ${alpha ? 'vec4(light * c.a, c.a)' : 'vec4(light, 1.0)'};
+}`, { uTex: texture });
+    gl.deleteFramebuffer(frame);
+    gl.deleteTexture(texture);
+    gl.bindTexture(gl.TEXTURE_2D, ready);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    this.#sampling(true);
+    return ready;
+  }
+
+  /** Numbers for a shader to look up, four to a texel. */
+  table(numbers: Float32Array, width: number, height: number): WebGLTexture {
+    const { gl } = this;
+    const texture = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, numbers);
+    for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, name, gl.NEAREST);
+    for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, side, gl.CLAMP_TO_EDGE);
+    return texture;
   }
 
   #cover(fragment: string, uniforms: Record<string, Uniform>) {

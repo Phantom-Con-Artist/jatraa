@@ -20,7 +20,7 @@ const HEARD = ['.wav', '.mp3', '.flac', '.ogg', '.oga', '.opus', '.m4a', '.aac',
 /** Whether a film can use a file of this name. */
 export const isUsable = (name: string): boolean => { const kind = extname(name).toLowerCase(); return [...PICTURES, '.svg', ...OTHER_PICTURES, ...FONTS, ...MOVING, ...HEARD, '.cube', ...OTHER_LUTS].includes(kind); };
 
-export interface Stream { codec_type: string; codec_name: string; width?: number; height?: number; pix_fmt?: string; avg_frame_rate?: string; r_frame_rate?: string; duration?: string; nb_frames?: string; sample_aspect_ratio?: string; color_space?: string; color_transfer?: string; color_range?: string; disposition?: { attached_pic?: number }; side_data_list?: Array<{ rotation?: number }>; channels?: number; sample_rate?: string }
+export interface Stream { codec_type: string; codec_name: string; /** How many pictures are read before the first of them is shown. */ has_b_frames?: number; width?: number; height?: number; pix_fmt?: string; avg_frame_rate?: string; r_frame_rate?: string; duration?: string; nb_frames?: string; sample_aspect_ratio?: string; color_space?: string; color_transfer?: string; color_range?: string; disposition?: { attached_pic?: number }; side_data_list?: Array<{ rotation?: number }>; channels?: number; sample_rate?: string }
 export interface Probe { streams: Stream[]; format: { duration?: string; format_name?: string; size?: string; bit_rate?: string } }
 export const probe = async (path: string): Promise<Probe> => JSON.parse((await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', path], { seconds: 60 })).stdout.toString()) as Probe;
 
@@ -51,6 +51,7 @@ export async function examine(path: string): Promise<Omit<Media, 'id' | 'file'>>
   const seconds = Number(format.duration ?? video?.duration ?? audio?.duration ?? 0);
   if (!video && !audio) throw new EditError(`${basename(path)} is neither a picture, a clip, a sound, a font nor a .cube file`);
   if (!video) return { kind: 'sound', length: Math.round(seconds * 1000) };
+  if (!video.width || !video.height) throw new EditError(`${basename(path)} cannot be read: it is damaged, or not what its name says`);
   const [sw, sh] = (video.sample_aspect_ratio ?? '1:1').split(':').map(Number);
   let [width, height] = [Math.round(video.width! * (sw && sh ? sw / sh : 1)), video.height!];
   if (Math.abs(video.side_data_list?.find((d) => d.rotation)?.rotation ?? 0) % 180 === 90) [width, height] = [height, width];

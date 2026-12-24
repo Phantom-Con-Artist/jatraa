@@ -7,7 +7,7 @@ import { closest } from '../check-value.ts';
 import { makeCube, readCube, writeCube, type Cube } from '../cube.ts';
 import type { Desk, Guest, Step } from '../desk.ts';
 import { applyEdits, EditError } from '../edit.ts';
-import { newFilm, walk, type Effect, type Film, type Layer } from '../format.ts';
+import { isLocal, newFilm, walk, type Effect, type Film, type Layer } from '../format.ts';
 import { describeLikeness, likeness, matching, type Likeness } from '../match.ts';
 import { moments } from '../outline.ts';
 import { pathIn } from '../project.ts';
@@ -203,8 +203,8 @@ export async function saveCube(rig: Rig, id: string, file?: string, size = 33, s
   const { film, folder } = rig.desk;
   const layer = layerOf(film, id);
   const effects = (layer.effects ?? []).filter((e) => !e.off);
-  const held = effects.filter((e) => HELD.includes(e.type) && !(e.type === 'lut' && e.takes === 'ACEScct'));
-  if (!held.length) throw new EditError(`${id} has no effect that a LUT can hold. These can: ${HELD.join(', ')}`);
+  const held = effects.filter((e) => HELD.includes(e.type) && !(e.type === 'lut' && e.takes === 'ACEScct') && !isLocal(e));
+  if (!held.length) throw new EditError(`${id} has no effect that a LUT can hold. These can, when they work on the whole picture: ${HELD.join(', ')}`);
   // Every colour of the cube is drawn as one pixel and goes through the very effects the film uses.
   const code = `vec4 paint(vec2 p, vec2 uv, float t) { vec2 q = floor(uv * vec2(${size * size}.0, ${size}.0)); return vec4(decode(vec3(mod(q.x, ${size}.0), floor(q.x / ${size}.0), q.y) / ${size - 1}.0), 1.0); }`;
   const chart: Film = { ...newFilm('chart', { width: size * size, height: size, length: 1000, background: '#000000' }), media: film.media, values: film.values, layers: [{ id: 'chart', type: 'shader', code, width: size * size, height: size }, { id, type: 'adjust', effects: held, ...(layer.type === 'adjust' && typeof layer.opacity === 'number' ? { opacity: layer.opacity } : {}) }] };
@@ -217,5 +217,5 @@ export async function saveCube(rig: Rig, id: string, file?: string, size = 33, s
   const path = pathIn(folder, name);
   await mkdir(join(path, '..'), { recursive: true });
   await writeFile(path, writeCube({ size, data, low: [0, 0, 0], high: [1, 1, 1] }, `${film.name} ${id}`));
-  return { file: name, left: effects.filter((e) => !held.includes(e)).map((e) => e.type) };
+  return { file: name, left: effects.filter((e) => !held.includes(e)).map((e) => `${e.id ?? e.type}${isLocal(e) ? ' (works only on a part of the picture)' : ''}`) };
 }

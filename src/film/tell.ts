@@ -1,5 +1,6 @@
 import type { Seen } from './draw/measure.ts';
 import type { Colors } from './draw/pixels.ts';
+import { tellLevels } from './draw/scopes.ts';
 import type { Film } from './format.ts';
 import type { Heard } from './sound/listen.ts';
 
@@ -96,10 +97,12 @@ export function spark(values: number[], columns = 60, top = Math.max(...values, 
   return line;
 }
 
-export function tellColors({ main, points, light, crushed, blown }: Colors, name: (color: string) => string): string[] {
+export function tellColors({ main, points, light, crushed, blown, levels }: Colors, name: (color: string) => string): string[] {
   return [
     ...main.map(({ color, share }) => `  ${color}  ${n(share * 100, 1)}%  ${name(color)}`),
     `Light: on average ${n(light.mean, 2)}, darkest ${n(light.dark, 2)}, brightest ${n(light.bright, 2)} (0 black, 1 white)${crushed > 0.02 ? `; ${n(crushed * 100)}% is pure black` : ''}${blown > 0.02 ? `; ${n(blown * 100)}% is pure white` : ''}`,
+    'On the scopes',
+    ...tellLevels(levels),
     ...points.map(({ at, color }) => `At ${n(at[0])}, ${n(at[1])}: ${color}  ${name(color)}`),
   ];
 }
@@ -120,17 +123,17 @@ export function tellChange({ at, change }: { at: number[]; change: number[] }, f
   ];
 }
 
-/** What a sound does, with times counted from `start`. */
-export function tellHeard(id: string, heard: Heard, start = 0, end = Infinity): string[] {
-  const T = (s: number) => start + s * 1000;
-  const within = (s: number) => T(s) >= -1 && T(s) <= end;
+/** What a sound does. `film` says when a moment of it is heard in the film, or null when it is not, and `start` when it begins there. */
+export function tellHeard(id: string, heard: Heard, film: (ms: number) => number | null = (ms) => ms, start = 0): string[] {
+  const T = (s: number) => film(s * 1000) ?? 0;
+  const within = (s: number) => film(s * 1000) !== null;
   const beats = heard.beats.filter(within);
   const hits = heard.onsets.filter(([s]) => within(s)).sort((a, b) => b[1] - a[1]).slice(0, 32).sort((a, b) => a[0] - b[0]);
   return [
     `${id}  ${n(heard.seconds, 2)} s${start ? `, begins at ${n(start)} ms` : ''}`,
     `  loudness ${spark(heard.all)}`,
     `  bass     ${spark(heard.low)}`,
-    heard.tempo ? `  ${n(heard.tempo, 1)} beats a minute, ${heard.sure > 0.6 ? 'clear' : heard.sure > 0.35 ? 'fairly clear' : 'uncertain'} (${n(heard.sure, 2)}). Beats at ${beats.slice(0, 96).map((s) => n(T(s))).join(' ')}${beats.length > 96 ? ` … ${beats.length} in all` : ''}` : '  no steady beat',
-    hits.length ? `  clearest hits at ${hits.map(([s, strength]) => `${n(T(s))}${strength > 0.8 ? '!' : ''}`).join(' ')}` : '  no clear hits',
+    heard.tempo ? `  ${n(heard.tempo, 1)} beats a minute, ${heard.sure > 0.6 ? 'clear' : heard.sure > 0.35 ? 'fairly clear' : 'uncertain'} (${n(heard.sure, 2)}). Beats at ${beats.map(T).sort((a, b) => a - b).slice(0, 96).map((t) => n(t)).join(' ')}${beats.length > 96 ? ` … ${beats.length} in all` : ''}` : '  no steady beat',
+    hits.length ? `  clearest hits at ${hits.sort((a, b) => T(a[0]) - T(b[0])).map(([s, strength]) => `${n(T(s))}${strength > 0.8 ? '!' : ''}`).join(' ')}` : '  no clear hits',
   ];
 }

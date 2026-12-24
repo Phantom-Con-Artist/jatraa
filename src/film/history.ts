@@ -185,6 +185,14 @@ const value = (v: unknown): string => {
   return text.length > 40 ? `${text.slice(0, 38)}…` : text;
 };
 
+/** A property in words. How clips come and go is told as people say it. */
+function ofLayer({ name, to }: Change & { kind: 'set' }): string {
+  if (name !== 'transition' && name !== 'ending') return `${name} ${value(to)}`;
+  const [does, how] = [name === 'ending' ? 'goes' : 'comes', to as { type?: string; length?: number } | undefined];
+  const type = how?.type ?? 'dissolve';
+  return how ? `${does} with ${['ink', 'pixels'].includes(type) ? type : `a${type === 'iris' ? 'n' : ''} ${type}`}, ${how.length ?? 500} ms` : `${does} with a plain cut`;
+}
+
 /** Lists are told by what is new in them. */
 function ofFilm({ name, from, to }: Change & { kind: 'film' }): string[] {
   if (name.startsWith('$')) return [`${name}: ${value(to)}`];
@@ -230,6 +238,6 @@ export function describe(changes: Change[], most = 12): string[] {
   const along = new Map<number, string[]>();
   for (const [id, list] of sets) { const [{ name, from, to }] = list as [Change & { kind: 'set' }]; if (list.length === 1 && name === 'at') { const by = Number((Number(to ?? 0) - Number(from ?? 0)).toFixed(3)); along.set(by, [...(along.get(by) ?? []), id]); } }
   for (const [by, ids] of along) if (ids.length > 2) { for (const id of ids) sets.delete(id); lines.push(`${ids.slice(0, 3).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''} moved by ${by > 0 ? '+' : '−'}${Math.abs(by)} ms`); }
-  for (const [id, list] of sets) lines.push(`${id}: ${list.slice(0, 5).map((c) => `${c.name} ${value(c.to)}`).join('; ')}${list.length > 5 ? `; and ${list.length - 5} more` : ''}`);
+  for (const [id, list] of sets) lines.push(`${id}: ${list.slice(0, 5).map(ofLayer).join('; ')}${list.length > 5 ? `; and ${list.length - 5} more` : ''}`);
   return lines.length > most ? [...lines.slice(0, most), `and ${lines.length - most} more changes`] : lines;
 }

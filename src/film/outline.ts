@@ -1,7 +1,9 @@
 import { bezierOf } from './ease.ts';
 import { happenings, type Happening } from './events.ts';
 import { isAnimated, isTrack, skipOf, STRUCTURE, walk, type Animated, type Film, type Key, type Layer, type Media } from './format.ts';
+import { filmTime, innerOf, lifeIn, roomOf, type Inner } from './pace.ts';
 import { endOf, gapsOf, inOrder, startOf } from './tracks.ts';
+import { crossingsOf, jointsOf, nameOf, type Joint } from './transitions.ts';
 
 const num = (n: number) => String(Number(n.toFixed(1)));
 const cut = (text: string, most: number) => { const line = text.replace(/\s+/g, ' ').trim(); return line.length > most ? `${line.slice(0, most - 1)}…` : line; };
@@ -28,9 +30,12 @@ export function writeLayer(layer: Layer, whole = false, indent = ''): string {
 
 const still = (value: unknown) => (typeof value === 'number' || typeof value === 'string' ? value : null);
 
+/** How fast it plays, when that is not as it was made. A speed that changes is told among what moves. */
+const speedOf = ({ speed }: Layer): string => (typeof speed !== 'number' || speed === 1 ? '' : speed === 0 ? ', standing still' : speed === -1 ? ', backwards' : `, ${speed < 0 ? 'backwards ' : ''}at ${Number(Math.abs(speed).toFixed(2))}×`);
+
 function whatItIs(layer: Layer, media: Map<string, Media>): string {
   if (isTrack(layer)) return `track for ${layer.track === 'sound' ? 'sound' : 'pictures'}, ${layer.layers.length} ${layer.layers.length === 1 ? 'clip' : 'clips'}${layer.steady ? ', steady' : ''}`;
-  const from = skipOf(layer) ? ` from ${num(skipOf(layer))}` : '';
+  const from = `${skipOf(layer) ? ` from ${num(skipOf(layer))}` : ''}${speedOf(layer)}`;
   const size = () => { const [w, h] = [still(layer.width), still(layer.height)]; return w || h ? ` ${w ?? '?'}×${h ?? '?'}` : ''; };
   switch (layer.type) {
     case 'text': return `text “${cut(String(layer.text ?? ''), 48)}” ${still(layer.size) ?? 120} px ${String(layer.font ?? 'Archivo')} ${still(layer.weight) ?? 600}`;
@@ -48,28 +53,32 @@ function whatItIs(layer: Layer, media: Map<string, Media>): string {
 export function outline(film: Film, { from = 0, to = Infinity, depth = Infinity }: { from?: number; to?: number; depth?: number } = {}): string[] {
   const media = new Map((film.media ?? []).map((m) => [m.id, m]));
   const lines: string[] = [];
-  // Inside a group time counts from its zero, and what lies outside its opening is not seen.
-  const visit = (layers: Layer[], zero: number, open: [number, number], level: number) => {
+  // Inside a group time counts by its own content, and what lies outside its opening is not seen.
+  const visit = (layers: Layer[], inner: Inner, level: number) => {
     const linked = new Map<string, string[]>();
     for (const t of layers) if (isTrack(t)) for (const l of t.layers) if (l.link) linked.set(String(l.link), [...(linked.get(String(l.link)) ?? []), l.id]);
-    walkThrough(layers, zero, open, level, linked);
+    walkThrough(layers, inner, level, linked);
   };
-  const walkThrough = (layers: Layer[], zero: number, open: [number, number], level: number, linked: Map<string, string[]>) => {
+  const walkThrough = (layers: Layer[], inner: Inner, level: number, linked: Map<string, string[]>, joints: Joint[] = []) => {
+    const { open } = inner;
     for (const layer of layers) {
-      const clip = layer.type === 'sound' && layer.src ? media.get(String(layer.src))?.length : undefined;
-      const start = zero + (layer.at ?? 0);
-      const end = layer.length !== undefined ? start + layer.length : clip !== undefined ? start + clip - skipOf(layer) : open[1];
+      const file = layer.type === 'sound' && layer.src ? media.get(String(layer.src))?.length : undefined;
+      // A sound is over when its file is.
+      const rest = layer.length === undefined && file !== undefined ? roomOf(layer, file).after : Infinity;
+      const [start, end] = lifeIn(inner, Number.isFinite(rest) ? { ...layer, length: rest } : layer);
       const [at, until] = [Math.max(open[0], start), Math.min(open[1], end)];
       const unseen = until <= at && end > start;
       if (unseen ? end < from || start > to : until < from || at > to) continue;
-      const lands = layer.type === 'sound' && layer.make && typeof layer.lands === 'number' && layer.lands >= 0 ? zero + layer.lands : null;
+      const when = (t: number) => inner.film((layer.at ?? 0) + t);
+      const lands = layer.type === 'sound' && layer.make && typeof layer.lands === 'number' && layer.lands >= 0 ? inner.film(layer.lands) : null;
       const place = (['x', 'y', 'z', 'scale', 'rotation'] as const).filter((n) => still(layer[n]) !== null).map((n) => `${n} ${still(layer[n])}`);
       const colour = still(layer.fill);
-      const moving = Object.entries(layer).filter(([name, v]) => !STRUCTURE.includes(name) && isAnimated(v)).map(([name, v]) => { const { keys, expr } = v as { keys?: Key[]; expr?: string }; return keys?.length ? `${name} (${keys.length} keys, ${num(start + keys[0]!.t)} to ${num(start + keys.at(-1)!.t)}${expr ? ', with a rule' : ''})` : `${name} (rule)`; });
+      const moving = Object.entries(layer).filter(([name, v]) => !STRUCTURE.includes(name) && isAnimated(v)).map(([name, v]) => { const { keys, expr } = v as { keys?: Key[]; expr?: string }; return keys?.length ? `${name} (${keys.length} keys, ${num(when(keys[0]!.t))} to ${num(when(keys.at(-1)!.t))}${expr ? ', with a rule' : ''})` : `${name} (rule)`; });
       const mates = layer.link ? (linked.get(String(layer.link)) ?? []).filter((id) => id !== layer.id) : [];
-      const gaps = isTrack(layer) ? gapsOf(layer, film).map(([a, b]) => `${num(zero + a)}–${num(zero + b)}`) : [];
+      const gaps = isTrack(layer) ? gapsOf(layer, film).map(([a, b]) => inner.span(a, b).map(num).join('–')) : [];
+      const passing = joints.filter((j) => j.b === layer || (j.a === layer && !j.b)).map((j) => `${nameOf(j, layer.type === 'sound')} ${!j.b ? 'at its end' : j.a ? `from ${j.a.id}` : 'at its start'} ${inner.span(j.from, j.to).map(num).join('–')}`);
       const more = [
-        unseen ? 'outside what the group shows' : '', mates.length ? `with ${mates.slice(0, 3).join(', ')}` : '', gaps.length ? `gaps ${gaps.slice(0, 8).join(', ')}${gaps.length > 8 ? ` and ${gaps.length - 8} more` : ''}` : '',
+        unseen ? 'outside what the group shows' : '', ...passing, mates.length ? `with ${mates.slice(0, 3).join(', ')}` : '', gaps.length ? `gaps ${gaps.slice(0, 8).join(', ')}${gaps.length > 8 ? ` and ${gaps.length - 8} more` : ''}` : '',
         layer.pin && layer.pin !== 'center' ? `pinned ${String(layer.pin)}` : '', ...place, colour === null ? '' : String(colour),
         moving.length ? `moving: ${moving.join(', ')}` : '',
         layer.units?.length ? `${layer.units.map((u) => `${u.by} by ${u.by} ${u.from ? 'in' : u.to ? 'out' : 'effect'}`).join(', ')}` : '',
@@ -77,11 +86,11 @@ export function outline(film: Film, { from = 0, to = Infinity, depth = Infinity 
         layer.effects?.length ? `effects: ${layer.effects.map((e) => `${e.id && e.id !== e.type ? `${e.id} (${e.type})` : e.type}${e.off ? ' off' : ''}`).join(', ')}` : '',
         layer.matte ? `shown through ${String(layer.matte)}` : '', layer.hidden ? 'hidden' : '', layer.locked ? 'locked by the person' : '', layer.note ? `(${cut(String(layer.note), 60)})` : '',
       ].filter(Boolean);
-      lines.push(`${'  '.repeat(level)}${layer.id}  ${whatItIs(layer, media)}  ${lands === null ? `${num(unseen ? start : at)}–${num(isTrack(layer) ? zero + Math.max(0, ...layer.layers.map(endOf)) : unseen ? end : until)}` : `lands at ${num(lands)}`}${more.length ? `  ${more.join(' · ')}` : ''}`);
-      if (layer.layers?.length) { if (isTrack(layer) && level + 1 < depth) walkThrough(inOrder(layer.layers), zero, open, level + 1, linked); else if (level + 1 < depth) visit(layer.layers, start - skipOf(layer), [at, until], level + 1); else lines.push(`${'  '.repeat(level + 1)}… ${[...walk(layer.layers)].length} layers inside`); }
+      lines.push(`${'  '.repeat(level)}${layer.id}  ${whatItIs(layer, media)}  ${lands === null ? `${num(unseen ? start : at)}–${num(isTrack(layer) ? inner.span(0, Math.max(0, ...layer.layers.map(endOf)))[1] : unseen ? end : until)}` : `lands at ${num(lands)}`}${more.length ? `  ${more.join(' · ')}` : ''}`);
+      if (layer.layers?.length) { if (isTrack(layer) && level + 1 < depth) walkThrough(inOrder(layer.layers), inner, level + 1, linked, jointsOf(layer, film.fps)); else if (level + 1 < depth) visit(layer.layers, innerOf(inner, layer), level + 1); else lines.push(`${'  '.repeat(level + 1)}… ${[...walk(layer.layers)].length} layers inside`); }
     }
   };
-  visit(film.layers, 0, [0, film.length], 0);
+  visit(film.layers, filmTime(film.length), 0);
   return lines;
 }
 
@@ -98,7 +107,9 @@ export function clipsAround(film: Film, ids: string[], before?: Film, most = 9):
     const near = at.flatMap((i) => [i - 1, i, i + 1]).filter((i) => i >= 0 && i < clips.length);
     if (!near.length) return at.length ? [`${track.id}  empty`] : [];
     const [first, last] = [near[0]!, Math.min(near.at(-1)!, near[0]! + most - 1)];
-    const words = clips.slice(first, last + 1).flatMap((l, i) => { const earlier = clips[first + i - 1]; const gap = startOf(l) - (earlier ? endOf(earlier) : 0); return [...(gap > 500 / film.fps ? [`${num(gap)} ms gap`] : []), `${l.id} ${num(startOf(l))}–${num(endOf(l))}`]; });
+    const joints = jointsOf(track, film.fps);
+    const passing = (j: Joint | undefined, way = '') => (j ? [`${nameOf(j, track.track === 'sound')} ${num(j.to - j.from)}${way}`] : []);
+    const words = clips.slice(first, last + 1).flatMap((l, i) => { const earlier = clips[first + i - 1]; const gap = startOf(l) - (earlier ? endOf(earlier) : 0); const comes = joints.find((j) => j.b === l); return [...(gap > 500 / film.fps ? [`${num(gap)} ms gap`] : []), ...passing(comes, comes?.a ? '' : ' in'), `${l.id} ${num(startOf(l))}–${num(endOf(l))}`, ...passing(joints.find((j) => j.a === l && !j.b), ' out')]; });
     return [`${track.id}${parent ? ` in ${parent.id}` : ''}  ${first ? '… ' : ''}${words.join(' | ')}${last < clips.length - 1 ? ' …' : ''}`];
   });
 }
@@ -133,6 +144,7 @@ export function moments(film: Film, from: number, to: number, most: number): num
   }
   // What a piece of footage shows is seen best in its middle.
   for (const t of film.layers) if (isTrack(t) && t.track === 'picture' && !t.hidden) for (const l of t.layers) { const T = (startOf(l) + endOf(l)) / 2; if (T >= from && T <= to) want(T, 2.5); }
+  for (const { track, from: a, to: b } of crossingsOf(film)) if (track.track === 'picture' && (a + b) / 2 >= from && (a + b) / 2 <= to) want((a + b) / 2, 2);
   for (const m of film.markers ?? []) if (m.at >= from && m.at <= to) want(m.at, m.kind === 'scene' ? 2.5 : 0.5);
   // Spread out: the strongest first, and none too close to one that has been chosen.
   const chosen: number[] = [];

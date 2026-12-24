@@ -3,15 +3,16 @@ import { EventEmitter } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { Desk } from '../desk.ts';
-import { walk, type Film, type Media } from '../format.ts';
+import { LOUDNESS, walk, type Film, type Media } from '../format.ts';
 import { pathIn } from '../project.ts';
 import { MOST_LEVEL } from '../sheets.ts';
-import { listen, type Heard } from '../sound/listen.ts';
-import { loudness, hold, type Loudness } from '../sound/loudness.ts';
-import { mix, placeSounds } from '../sound/mix.ts';
-import { RATE, type Samples } from '../sound/samples.ts';
+import type { Heard } from '../sound/listen.ts';
+import { CEILING, gainFor } from '../sound/loudness.ts';
+import { RATE } from '../sound/samples.ts';
+import type { Stem } from './mix-worker.ts';
+import { Dropped, Mixer, type Mix } from './mixer.ts';
 import { wav } from './sound-files.ts';
-import { Sounds, type Piece } from './sounds.ts';
+import { Sounds } from './sounds.ts';
 import { Camera } from './camera.ts';
 import { Clips } from './clips.ts';
 import { Sheets } from './sheets.ts';
@@ -20,8 +21,7 @@ import { LocalServer, NotFound, sendFile } from './server.ts';
 /** How many seconds of a file are listened to at a time. */
 const PIECE = 10;
 
-export interface Mixed { key: string; samples: Samples; loudness: Loudness }
-interface Events { sound: [{ key: string; lufs: number; peak: number } | null]; download: [number] }
+interface Events { download: [number] }
 
 /** Everything around an open film that draws, plays and serves it: files, clips, sound and the hidden camera. */
 export class Rig extends EventEmitter<Events> {
@@ -32,10 +32,9 @@ export class Rig extends EventEmitter<Events> {
   #files = new Map<string, Media>();
   readonly #sounds = new Sounds();
   #heard = new Map<string, Promise<Heard>>();
-  /** The film's sound as it is now, and the one that was listened to last: that one is heard until the window has the new one. */
-  #mixes = new Map<string, { mix: Promise<Mixed>; length: number }>();
-  #mixedKey = '';
-  #listened = '';
+  readonly #mixer = new Mixer(async (media, from, to) => { try { return await this.#sounds.piece(this.fileOf(media), from, to); } catch (error) { if (error instanceof NotFound) return null; throw new Error(`${media}: ${(error as Error).message}`); } });
+  /** The film's sound as it is now, and as it was a moment ago: that is heard until the window has the new one. */
+  readonly #mixes: Mix[] = [];
   #camera: Promise<Camera> | null = null;
   #loaded: Film | null = null;
   #pictures = new Map<string, { type: string; body: Buffer }>();
@@ -51,8 +50,8 @@ export class Rig extends EventEmitter<Events> {
     server.on('frame', async (_, response, [id, n], how) => {
       const media = this.#media(id ?? '');
       const [path, frame] = [this.fileOf(media.id), Math.max(0, Math.floor(Number(n)) || 0)];
-      const { type, body } = how.has('single') ? await this.#clips.single(path, media, frame, Math.max(0, Math.min(4320, Math.floor(Number(how.get('high'))) || 0))) : await this.#clips.frame(path, media, frame);
-      response.writeHead(200, { 'content-type': type, 'content-length': body.length, 'cache-control': 'max-age=3600' }).end(body);
+      const { type, body, pixels } = how.has('single') ? await this.#clips.single(path, media, frame, Math.max(0, Math.min(4320, Math.floor(Number(how.get('high'))) || 0))) : await this.#clips.frame(path, media, frame, { step: Math.max(1, Math.floor(Number(how.get('step'))) || 1), back: how.has('back'), deep: how.has('deep') });
+      response.writeHead(200, { 'content-type': type, 'content-length': body.length, 'cache-control': pixels ? 'no-store' : 'max-age=3600', ...(pixels ? { 'x-pixels': `${pixels.kind} ${pixels.width} ${pixels.height}` } : {}) }).end(body);
     });
     server.on('sheet', async (_, response, [id, level, block]) => {
       const media = this.#media(id ?? '');
@@ -65,14 +64,27 @@ export class Rig extends EventEmitter<Events> {
     server.on('wave', async (_, response, [id]) => bytes(response, await this.#sounds.wave(this.fileOf(id ?? ''))));
     // Ten seconds of a file as WAV, for listening to it by itself.
     server.on('piece.wav', async (_, response, [id, n]) => { const at = Math.max(0, Math.floor(Number(n)) || 0) * PIECE * RATE; bytes(response, wav(await this.#sounds.piece(this.fileOf(id ?? ''), at, at + PIECE * RATE))); });
-    // The film's sound in the same way. By its key, since a film that was changed sounds different.
-    server.on('sound', async (_, response, [key, n]) => {
-      const found = this.#mixes.get(key ?? '');
-      if (!found) { response.writeHead(204).end(); return; } // it sounds different by now, and the window is about to hear of it
-      if (this.#listened !== key) { this.#listened = key!; this.#forget(); }
-      const { samples: { left, right } } = await found.mix;
-      const at = Math.max(0, Math.floor(Number(n)) || 0) * PIECE * RATE;
-      bytes(response, wav({ left: left.subarray(at, at + PIECE * RATE), right: right.subarray(at, at + PIECE * RATE) }));
+    // The film's sound, every track by itself. By its key, since a film that was changed sounds different.
+    server.on('sound', async (_, response, [key, n], how) => {
+      const place = Math.max(0, Math.floor(Number(n)) || 0);
+      let stems: Stem[] | null = null;
+      for (let mix = this.#mixes.find((m) => m.key === key); mix && !stems;) {
+        try {
+          const by = how.has('file') ? { by: 10 ** (this.gainOf(mix.film, (await mix.loudness()).lufs) / 20), most: 10 ** (CEILING / 20) } : undefined;
+          stems = await mix.stems(place, by);
+        } catch (error) {
+          if (!(error instanceof Dropped)) throw error;
+          // The film was changed meanwhile. Where it still sounds the same, the newest mix goes on with it.
+          const newest: Mix | undefined = this.#mixes.at(-1);
+          mix = newest !== mix && newest?.pieces[place] === mix.pieces[place] ? newest : undefined;
+        }
+      }
+      if (!stems) { response.writeHead(204).end(); return; } // it sounds different by now, and the window is about to hear of it
+      const sidesOf = ({ left, right }: Stem) => (left === right ? [left] : [left, right]);
+      const names = Buffer.from(JSON.stringify(stems.map((s) => [s.id, sidesOf(s).length])));
+      const head = Buffer.concat([Buffer.alloc(4), names, Buffer.alloc((4 - (names.length % 4)) % 4, ' ')]);
+      head.writeUInt32LE(head.length - 4);
+      bytes(response, Buffer.concat([head, ...stems.flatMap((s) => sidesOf(s).map((x) => Buffer.from(x.buffer, x.byteOffset, x.byteLength)))]));
     });
     server.on('picture', (_, response, [key]) => { const picture = this.#pictures.get(key ?? ''); if (!picture) throw new NotFound('This picture is no longer kept'); response.writeHead(200, { 'content-type': picture.type, 'content-length': picture.body.length, 'cache-control': 'max-age=86400' }).end(picture.body); });
   }
@@ -90,33 +102,21 @@ export class Rig extends EventEmitter<Events> {
   heard(id: string): Promise<Heard> {
     const { file } = this.#media(id);
     let heard = this.#heard.get(file);
-    if (!heard) { heard = this.#sounds.piece(this.fileOf(id), 0, 1800 * RATE).then(listen); this.#heard.set(file, heard); heard.catch(() => this.#heard.delete(file)); }
+    if (!heard) { heard = this.#mixer.heard(id, 1800 * RATE); this.#heard.set(file, heard); heard.catch(() => this.#heard.delete(file)); }
     return heard;
   }
 
-  /** The film's sound, mixed again only when something about it changed. */
-  mixed(film = this.desk.film): Promise<Mixed> {
-    const key = soundKey(film);
-    const known = this.#mixes.get(key);
-    if (film === this.desk.film) { this.#mixedKey = key; this.#forget(); }
-    if (known) return known.mix;
-    const made = this.mix(film).then((samples) => {
-      hold(samples, 0.97);
-      return { key, samples, loudness: loudness(samples) };
-    });
-    if (film === this.desk.film) { this.#mixes.set(key, { mix: made, length: film.length }); made.catch(() => this.#mixes.delete(key)); }
-    return made;
+  /** The film's sound, which is mixed bit by bit when it is wanted. With `only`, what some layers do to it by themselves. What is to be `played` is kept for the window to fetch, the newest last. Everyone else gets one of their own, so that nobody's is dropped along with that of the window. */
+  sound(film = this.desk.film, only?: ReadonlySet<string>, played = false): Mix {
+    const mix = this.#mixer.of(film, only);
+    if (!played) return mix;
+    const known = this.#mixes.findIndex((m) => m.key === mix.key);
+    const [own = mix] = known < 0 ? [] : this.#mixes.splice(known, 1);
+    for (this.#mixes.push(own); this.#mixes.length > 4;) this.#mixes.shift();
+    return own;
   }
-  /** Lets go of mixes nobody needs. A long one takes too much room to be kept only for a moment more. */
-  #forget() { for (const [key, { length }] of this.#mixes) if (key !== this.#mixedKey && (key !== this.#listened || length > 600_000)) this.#mixes.delete(key); }
-  async mix(film: Film, only?: ReadonlySet<string>): Promise<Samples> {
-    const pieces = new Map<string, Piece>();
-    // Only what is heard of each file is read, with a little on both sides for where one sound takes over from another.
-    await Promise.all(placeSounds(film).filter((p) => p.media && (!only || only.has(p.id))).map(async ({ id, media, zero, from, to }) => {
-      try { pieces.set(id, await this.#sounds.piece(this.fileOf(media!), ((from - zero) / 1000) * RATE - 480, ((to - zero) / 1000) * RATE + 480)); } catch (error) { if (!(error instanceof NotFound)) throw new Error(`${media}: ${(error as Error).message}`); }
-    }));
-    return mix(film, (_, part) => pieces.get(part.id) ?? null, { only });
-  }
+  /** By how much a film is turned up or down in a finished file. */
+  gainOf(film: Film, lufs: number, target: number | null = film.loudness === undefined ? LOUDNESS : film.loudness): number { return target === null ? 0 : gainFor(lufs, target); }
   get hasSound(): boolean { return hasSound(this.desk.film); }
 
   // Pictures
@@ -156,6 +156,7 @@ export class Rig extends EventEmitter<Events> {
     this.#clips.close();
     this.#sheets.close();
     this.#sounds.close();
+    this.#mixer.close();
     const camera = await this.#camera?.catch(() => null);
     await camera?.close().catch(() => {});
     this.server.close();
@@ -164,13 +165,3 @@ export class Rig extends EventEmitter<Events> {
 }
 
 export const hasSound = (film: Film): boolean => [...walk(film.layers)].some(({ layer }) => layer.type === 'sound' && !layer.hidden && (layer.src || layer.make));
-
-/** Changes whenever the film would sound different. */
-export function soundKey(film: Film): string {
-  const sounding = new Set<string>();
-  const parents = new Map<string, string | null>();
-  for (const { layer, parent } of walk(film.layers)) { parents.set(layer.id, parent?.id ?? null); if (layer.type === 'sound') for (let id: string | null = layer.id; id; id = parents.get(id) ?? null) sounding.add(id); }
-  const parts = [...walk(film.layers)].filter(({ layer }) => sounding.has(layer.id)).map(({ layer }) => (layer.type === 'sound' ? layer : [layer.id, layer.at, layer.length, layer.skip, layer.hidden, layer.clock]));
-  const media = (film.media ?? []).filter((m) => m.kind === 'sound' || m.sound).map((m) => m.file);
-  return createHash('sha1').update(JSON.stringify([film.length, film.values, media, parts])).digest('hex').slice(0, 16);
-}

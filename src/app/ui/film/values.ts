@@ -1,5 +1,5 @@
 import type { Edit } from '../../../film/edit.ts';
-import { COPIES, EFFECTS, isAnimated, specsOf, walk, type Effect, type Film, type Key, type Layer, type Spec } from '../../../film/format.ts';
+import { COPIES, EFFECTS, effectSpecs, isAnimated, PART, SOUND_EFFECTS, specsOf, walk, type Effect, type Film, type Key, type Layer, type Spec } from '../../../film/format.ts';
 
 /** One value of a layer as the inspector shows it. */
 export interface Property { address: string; name: string; label: string; spec: Spec; raw: unknown }
@@ -8,7 +8,7 @@ export type State = 'still' | 'moves' | 'here' | 'rule';
 /** Keys this close to the playhead count as being under it. */
 const NEAR = 0.6;
 
-const WORDS: Record<string, string> = { scaleX: 'scale x', scaleY: 'scale y', rotationX: 'tip', rotationY: 'turn', anchorX: 'anchor x', anchorY: 'anchor y', strokeWidth: 'line width', stroke: 'line', trimStart: 'from', trimEnd: 'to', trimOffset: 'offset', dashOffset: 'dash offset', motionBlur: 'motion blur', matteBy: 'matte by', fadeIn: 'fade in', fadeOut: 'fade out', tracking: 'spacing', leading: 'line height', orient: 'points along', along: 'path to follow', progress: 'along the path', svg: 'drawing', src: 'file' };
+const WORDS: Record<string, string> = { between: 'slow motion', mix: 'how much', mask: 'shape', maskX: 'x', maskY: 'y', maskWidth: 'width', maskHeight: 'height', maskScale: 'size', maskRotation: 'rotation', maskPath: 'outline', maskSoftness: 'soft edge', maskInvert: 'outside', pick: 'colour', pickHue: 'hue ±', pickSat: 'strength ±', pickLight: 'light ±', pickSoftness: 'soft', pickBlur: 'blur', pickInvert: 'all others', scaleX: 'scale x', scaleY: 'scale y', rotationX: 'tip', rotationY: 'turn', anchorX: 'anchor x', anchorY: 'anchor y', strokeWidth: 'line width', stroke: 'line', trimStart: 'from', trimEnd: 'to', trimOffset: 'offset', dashOffset: 'dash offset', motionBlur: 'motion blur', matteBy: 'matte by', fadeIn: 'fade in', fadeOut: 'fade out', tracking: 'spacing', leading: 'line height', orient: 'points along', along: 'path to follow', progress: 'along the path', svg: 'drawing', src: 'file' };
 /** shadowsHue becomes shadows hue. */
 export const wordsFor = (name: string): string => WORDS[name] ?? name.replace(/([A-Z])/g, (c) => ` ${c.toLowerCase()}`);
 
@@ -20,7 +20,11 @@ export function groupsOf(layer: Layer): Array<{ id: string; title: string; items
   return GROUPS.map(([id, title]) => ({ id, title, items: Object.entries(specs).filter(([, spec]) => spec.group === id).map(([name, spec]) => ({ address: `${layer.id}.${name}`, name, label: wordsFor(name), spec, raw: layer[name] })) })).filter((g) => g.items.length);
 }
 export const effectName = (effect: Effect): string => effect.id ?? effect.type;
-export const effectItems = (layer: Layer, effect: Effect): Property[] => Object.entries(EFFECTS[effect.type]?.params ?? {}).map(([name, spec]) => ({ address: `${layer.id}.${effectName(effect)}.${name}`, name, label: wordsFor(name), spec, raw: effect[name] }));
+const itemsOf = (layer: Layer, effect: Effect, specs: Record<string, Spec>): Property[] => Object.entries(specs).map(([name, spec]) => ({ address: `${layer.id}.${effectName(effect)}.${name}`, name, label: wordsFor(name), spec, raw: effect[name] }));
+/** What an effect of this kind has. One on a sound also has how much of it counts, which for pictures is among what every effect has. */
+export const effectItems = (layer: Layer, effect: Effect): Property[] => itemsOf(layer, effect, effect.type in SOUND_EFFECTS ? effectSpecs(effect.type) : EFFECTS[effect.type]?.params ?? {});
+/** What every effect has: on which part of the picture it works, and how much. */
+export const partItems = (layer: Layer, effect: Effect): Property[] => itemsOf(layer, effect, PART);
 export const copyItems = (layer: Layer): Property[] => Object.entries(COPIES).map(([name, spec]) => ({ address: `${layer.id}.copies.${name}`, name, label: wordsFor(name), spec, raw: (layer.copies as Record<string, unknown> | undefined)?.[name] }));
 
 export const keysOf = (raw: unknown): Key[] => (isAnimated(raw) ? (raw.keys as Key[] | undefined) ?? [] : []);

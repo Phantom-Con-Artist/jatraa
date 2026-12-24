@@ -11,7 +11,7 @@ Watch the **whole** clip on a sheet, not its middle frame. Note the good seconds
 
 ## 2. Frame rate
 Mixing 24 or 25 fps clips into a 30 fps film repeats frames unevenly and judders on pans. Choose per clip:
-- **Play it faster:** show every source frame once. 24 in 30 runs 1.25 times faster; aerials, crowds, water and clouds accept it, people walking and talking often do not.
+- **Play it faster:** show every source frame once. 24 in 30 runs 1.25 times faster (`speed`, library "cutting"); aerials, crowds, water and clouds accept it, people walking and talking often do not.
 - **Choose the film's rate to match most of the clips** when nothing forces 30.
 - **Accept the repeats** on near-still shots.
 - Optical-flow interpolation (`minterpolate`) only after looking at the result: it tears at edges.
@@ -25,7 +25,7 @@ Never change rate twice. Speed ramps need motion blur and a source with enough f
 
 ## 4. One look
 Order and tools: grade (library "grade").
-Match first, style second: exposure, then white balance, then contrast, then one shared grade at low strength. Keep skin believable. Add light grain last, over everything, to hide differences in sharpness and banding.
+Match first, style second: exposure, then white balance, then contrast, then one shared grade at low strength. Put a frame of every shot next to each other with `look {"as": "scopes", "at": […]}` and bring them to one height; `color {"like": …, "on": […]}` does the first rough step. Keep skin believable. Add light grain last, over everything, to hide differences in sharpness and banding.
 
 ## 5. Editing the music
 - Map the song (`measure sound`); pick the section with a **rise and a landing**, not the first 30 seconds.

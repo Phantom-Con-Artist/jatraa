@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as Press } from 'react';
 import type { Edit } from '../../../film/edit.ts';
 import { isHeard, isTrack, type Film, type Layer, type Marker } from '../../../film/format.ts';
+import { contentAt } from '../../../film/pace.ts';
 import { drag, useCanvas, useSize, useWheel } from '../hooks.ts';
 import { Button, Icon, Item, kindIcon, Menu, timecode, type IconName } from './bits.tsx';
 import { at, board, heightAt, moveClip, Name, takePressed, TrackView, trimEdge } from './clips.tsx';
@@ -13,6 +14,8 @@ import { player, useFrame, usePlayer, usePlaying } from './player.ts';
 import { clock, magnets, matesOf, ROW, rowsOf, rulerSteps, snap, type Row } from './rows.ts';
 import { noLine, Strip } from './strip.tsx';
 import { showFilm } from './source.ts';
+import { Mixer, MixerButton } from './mixer.tsx';
+import { mixing } from './mixing.ts';
 import { attempt, draft, edit, select, showTalk, studio, toggle, useFilm, view } from './store.ts';
 import { changeKeys, keyName, wordsFor } from './values.ts';
 
@@ -23,6 +26,7 @@ export function Timeline() {
   const [ref, { width }] = useSize<HTMLDivElement>();
   const graph = view.use((s) => s.graph);
   const tool = view.use((s) => s.tool);
+  const mixer = mixing.use((s) => s.open);
   useLayoutEffect(() => { if (width) view.set({ lane: width }); }, [width]);
   const span = useSpan();
   const tracks = useRef<HTMLDivElement>(null);
@@ -35,6 +39,7 @@ export function Timeline() {
   return (
     <footer className="timeline" aria-label="Timeline">
       <Transport />
+      <div className="low">
       <div className="tracks" ref={tracks} data-graph={graph || undefined} data-tool={tool} style={{ '--from': span.from, '--px': span.px } as CSSProperties}
         onPointerDownCapture={(event) => { if (event.button === 0 && (event.target as Element).closest('.lane')) showFilm(); }}>
         <div className="tree corner"><b>{graph ? 'Curves' : 'Layers'}</b><AddLayer /></div>
@@ -45,6 +50,8 @@ export function Timeline() {
         <div className="lane"><Strip film={film} span={span} width={width} height={STRIP} /></div>
         {graph ? <Curves film={film} span={span} width={width} /> : <Rows film={film} />}
         <Over film={film} />
+      </div>
+      {mixer && <Mixer />}
       </div>
     </footer>
   );
@@ -94,6 +101,7 @@ function Transport() {
       <i className="rule" />
       <Button icon="layers" on={!graph} onClick={() => view.set({ graph: false })} title="Layers (Shift G)">Layers</Button>
       <Button icon="curve" on={graph} onClick={() => view.set({ graph: true })} title="Curves (Shift G)">Curves</Button>
+      <MixerButton />
       <i className="rule" />
       <Button icon="zoom" label="Show the whole film" hint="0" onClick={zoomAll} />
       <input type="range" className="zoom" aria-label="Zoom of the timeline" min={0} max={1} step={0.001} value={zoomShare(span)} onChange={(event) => zoomTo(Number(event.target.value))} />
@@ -188,8 +196,8 @@ function Ruler({ film, span, width }: { film: Film; span: Span; width: number })
     }
     const was = player.playing;
     player.pause();
-    player.seek(start);
-    drag(event, { move: (_dx, _dy, e) => { player.seek(time(e.clientX, e.altKey)); keepInView(player.T); }, end: () => { if (was) player.play(); }, click: () => { if (was) player.play(); } });
+    player.scrub(start);
+    drag(event, { move: (_dx, _dy, e) => { player.scrub(time(e.clientX, e.altKey)); keepInView(player.T); }, end: () => { if (was) player.play(); }, click: () => { if (was) player.play(); } });
   };
   return (
     <div className="ruler" onPointerDown={press} title={pointing ? 'Click a moment or drag over a stretch' : undefined} data-pointing={pointing || undefined}>
@@ -267,6 +275,7 @@ function Rows({ film }: { film: Film }) {
   const hover = view.use((s) => s.hover);
   const heights = view.use((s) => s.heights);
   const gap = view.use((s) => s.gap);
+  const joint = view.use((s) => s.joint);
   const tool = view.use((s) => s.tool);
   const fresh = studio.use((s) => s.fresh);
   const rows = useMemo(() => rowsOf(film, open, heights), [film, open, heights]);
@@ -325,7 +334,7 @@ function Rows({ film }: { film: Film }) {
   const lasso = (event: Press<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
     const pressed = takePressed();
-    if (event.button !== 0 || target.closest('.tree, .bar, .clip, .key, .cut, button, input')) return;
+    if (event.button !== 0 || target.closest('.tree, .bar, .clip, .key, .cut, .joint, button, input')) return;
     const left = event.currentTarget.getBoundingClientRect().left + event.currentTarget.querySelector<HTMLElement>('.tree')!.offsetWidth;
     const more = event.shiftKey || event.ctrlKey || event.metaKey;
     const before = more ? view.get().selected : [];
@@ -350,7 +359,7 @@ function Rows({ film }: { film: Film }) {
       <div className="all" style={{ height: whole }}>
         {seen.map((row) => (row.clips
           ? <TrackView key={row.key} row={row} files={film.media} chosen={among(row.clips.map((c) => c.layer.id), chosen)} mates={among(row.clips.map((c) => c.layer.id), mates)} slips={slips.size ? row.clips.flatMap((c) => { const off = slips.get(c.layer.id); return off ? [`${c.layer.id} ${off}`] : []; }).join() : ''}
-              fresh={among([row.key, ...row.clips.map((c) => c.layer.id)], { has: (id) => id in fresh })} selected={chosen.has(row.key)} hover={hover === row.key} gap={gap?.track === row.key ? gap : null} tool={tool} onTree={reorder(row)} />
+              fresh={among([row.key, ...row.clips.map((c) => c.layer.id)], { has: (id) => id in fresh })} selected={chosen.has(row.key)} hover={hover === row.key} gap={gap?.track === row.key ? gap : null} joint={joint && row.clips.some((c) => c.layer.id === joint.id) ? `${joint.side} ${joint.id}` : ''} tool={tool} onTree={reorder(row)} />
           : <RowView key={row.key} row={row} top={row.top} selected={chosen.has(row.layer.id)} hover={hover === row.layer.id} keys={keys} fresh={fresh[row.layer.id]?.who ?? null} onTree={reorder(row)} length={film.length} />))}
         {drop && <i className={drop.into ? 'drop into' : 'drop'} style={{ top: rows[drop.row]?.top ?? whole, ...(drop.into ? { height: rows[drop.row]!.height } : {}) }} />}
         {box && <div className="box"><i className="at long" style={{ ...at(box.T0, box.T1 - box.T0), top: box.y0, height: box.y1 - box.y0 }} /></div>}
@@ -431,14 +440,14 @@ function dragKeys(event: Press<HTMLElement>, row: Row, t: number, names: string[
   const on = names.every((n) => had.includes(n));
   const keys = more ? (on ? had.filter((k) => !names.includes(k)) : [...new Set([...had, ...names])]) : on ? had : names;
   view.set({ keys, selected: more || view.get().selected.includes(row.layer.id) ? [...new Set([...view.get().selected, row.layer.id])] : [row.layer.id], tab: 'layer' });
-  const start = row.start + t;
+  const start = row.when(t);
   const targets = magnets(film, rowsOf(film, view.get().open), new Set([row.layer.id]), player.shown);
   let result: ReturnType<typeof changeKeys> | null = null;
   drag(event, {
     move: (dx, _dy, e) => {
       const { px } = spanNow();
       const { T, met } = snap(start + dx / px, view.get().snapping && !e.altKey ? targets : [], 6 / px, e.altKey ? 1 : player.frame);
-      result = changeKeys(film, keys, (k) => ({ ...k, t: k.t + T - start }));
+      result = changeKeys(film, keys, (k) => ({ ...k, t: k.t + row.own(T) - t }));
       draft(result.edits);
       view.set({ line: met ?? T, keys: result.keys });
     },
@@ -456,7 +465,7 @@ const RowView = memo(function RowView({ row, top, selected, hover, keys, fresh, 
   if (property) return (
     <div className="track property" data-selected={selected || undefined} style={{ top }}>
       <div className="tree" style={{ paddingLeft: 30 + depth * 18 }} onPointerDown={() => { select([id]); view.set({ curve: property.address }); }}><span className="name">{wordsFor(property.name)}</span>{property.rule && <small className="rule-text" title={property.rule}>ƒ {property.rule}</small>}<Button icon="curve" label="Show its curve" onClick={() => { select([id]); view.set({ curve: property.address, graph: true }); }} /></div>
-      <div className="lane">{property.keys.length > 0 && <i className="line at long" style={at(row.start + property.keys[0]!.t, property.keys.at(-1)!.t - property.keys[0]!.t)} />}<Keys row={row} times={property.keys.map((k) => ({ t: k.t, names: [keyName(property.address, k.t)] }))} keys={keys} /></div>
+      <div className="lane">{property.keys.length > 0 && <i className="line at long" style={at(Math.min(row.when(property.keys[0]!.t), row.when(property.keys.at(-1)!.t)), Math.abs(row.when(property.keys.at(-1)!.t) - row.when(property.keys[0]!.t)))} />}<Keys row={row} times={property.keys.map((k) => ({ t: k.t, names: [keyName(property.address, k.t)] }))} keys={keys} /></div>
     </div>
   );
   const hidden = layer.hidden === true;
@@ -482,7 +491,7 @@ function merged(row: Row): Array<{ t: number; names: string[] }> {
   return [...times].map(([t, names]) => ({ t, names }));
 }
 function Keys({ row, times, keys }: { row: Row; times: Array<{ t: number; names: string[] }>; keys: string[] }) {
-  return times.map(({ t, names }) => <button key={t} type="button" tabIndex={-1} className="key at" style={at(row.start + t)} data-on={names.some((n) => keys.includes(n)) || undefined} aria-label={`Key at ${clock(row.start + t)}`} title={`${names.map((n) => n.slice(n.indexOf('.') + 1, n.lastIndexOf('@'))).join(', ')} at ${clock(row.start + t)}`} onPointerDown={(event) => dragKeys(event, row, t, names)} />);
+  return times.map(({ t, names }) => <button key={t} type="button" tabIndex={-1} className="key at" style={at(row.when(t))} data-on={names.some((n) => keys.includes(n)) || undefined} aria-label={`Key at ${clock(row.when(t))}`} title={`${names.map((n) => n.slice(n.indexOf('.') + 1, n.lastIndexOf('@'))).join(', ')} at ${clock(row.when(t))}`} onPointerDown={(event) => dragKeys(event, row, t, names)} />);
 }
 
 function Bar({ row, length }: { row: Row; length: number }) {
@@ -522,13 +531,14 @@ function Wave({ row: { layer, start, end } }: { row: Row }) {
   const x1 = Math.min((end - start) * span.px, (span.from - start) * span.px + view.get().lane);
   const width = Math.max(0, Math.ceil(x1 - x0));
   useCanvas(canvas, width, 18, (context) => {
-    const skip = typeof layer.skip === 'number' && !layer.make ? layer.skip : 0;
+    const heard = (x: number) => (layer.make ? x / span.px : contentAt(layer, x / span.px)) / 10;
     context.fillStyle = '#6d6d6d';
     for (let x = 0; x < width; x++) {
-      const [low, high] = wave ? peakOf(wave, (skip + (x0 + x) / span.px) / 10, (skip + (x0 + x + 1) / span.px) / 10) : [0, 0];
+      const [a, b] = [heard(x0 + x), heard(x0 + x + 1)];
+      const [low, high] = wave && a !== b ? peakOf(wave, Math.min(a, b), Math.max(a, b)) : [0, 0];
       const [up, down] = [high ** 0.7, (-low) ** 0.7];
       context.fillRect(x, 9 - up * 8.5, 1, Math.max(1, (up + down) * 8.5));
     }
-  }, [wave, span, x0, layer.skip]);
+  }, [wave, span, x0, layer.skip, layer.speed]);
   return <canvas ref={canvas} className="wave" style={{ left: x0, width }} aria-hidden="true" />;
 }

@@ -27,6 +27,8 @@ Each join names a **payoff**: what the viewer gets that a hard cut would not giv
 
 If you cannot name what is carried, use a hard cut.
 
+Between clips on tracks, `{"transition": id, "type": …}` does the plain ones: dissolve, dip, flash, blur, wipe, iris, clock, ink, push, slide, reveal, zoom, whip, pixels, glitch. They need no layers of their own and move along when the cut does. A join that carries an object, a word or a shape is built from layers, or with the joins of library "moves".
+
 ## 3. Choose by section energy
 The library holds about 60 joins, each with what it carries, its length, its sound and the energy it suits: `library deal`. The direction sheet deals three that fit the direction.
 - **Calm stretches** (holds, voice, the slow part of a song): light, focus, mask, type and morph joins: light sweep, rack focus, ink bleed, type bridge, entering a reflection, crane rise. They may take 18 to 45 frames.

@@ -218,6 +218,27 @@ export function compile(source: string): Expression {
   return expression;
 }
 
+/** The same rule for something that begins so many seconds later: its t counts on from there. A rule that has been moved before gets a new number instead of one more. */
+export function laterRule(source: string, seconds: number): string {
+  if (Math.abs(seconds) < 1e-6) return source;
+  let list: Token[];
+  try { list = tokens(source); } catch { return source; }
+  const sign = (i: number, ...texts: string[]) => list[i]?.kind === 'sign' && texts.includes(list[i]!.text);
+  const start = ({ at }: Token) => at + /^\s*/.exec(source.slice(at))![0].length;
+  let [made, done] = ['', 0];
+  for (const [i, token] of list.entries()) {
+    if (token.kind !== 'name' || token.text !== 't' || sign(i + 1, '(')) continue;
+    const known = sign(i - 1, '(', ',') && sign(i + 1, '+', '-') && list[i + 2]!.kind === 'number' && sign(i + 3, ')', ',');
+    const by = Number((seconds + (known ? Number(list[i + 2]!.text) * (sign(i + 1, '-') ? -1 : 1) : 0)).toFixed(6));
+    const words = by ? `t ${by < 0 ? '-' : '+'} ${Math.abs(by)}` : 't';
+    made += source.slice(done, start(token)) + (known || !by ? words : `(${words})`);
+    done = known ? start(list[i + 2]!) + list[i + 2]!.text.length : start(token) + 1;
+  }
+  return made + source.slice(done);
+}
+/** The same for text with rules in it. */
+export const laterText = (template: string, seconds: number): string => template.replace(/\{([^{}]+)\}/g, (_, source: string) => `{${laterRule(source, seconds)}}`);
+
 /** Text with {expressions} in it. */
 export function fillIn(template: string, env: Env): string {
   return template.includes('{') ? template.replace(/\{([^{}]+)\}/g, (_, source: string) => { const v = compile(source)(env); return typeof v === 'number' ? String(Number(v.toFixed(3))) : String(v); }) : template;

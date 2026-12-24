@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { EFFECTS, newFilm, type Film, type Layer } from '../src/film/format.ts';
+import { formatColor, parseColor, toEncoded, toLinear, type Rgba } from '../src/film/color.ts';
+import { EFFECTS, newFilm, type Effect, type Film, type Layer } from '../src/film/format.ts';
+import { applyGrade, readGrade } from '../src/film/grade.ts';
 import { Camera } from '../src/film/host/camera.ts';
 import { LocalServer } from '../src/film/host/server.ts';
 
@@ -9,6 +11,7 @@ let camera: Camera;
 before(async () => { server = await LocalServer.start(); camera = await Camera.open(server); });
 after(async () => { await camera.close(); server.close(); });
 
+type Rgb = [number, number, number];
 const [W, H] = [160, 90];
 /** The picture at a moment, and a way to read its pixels. */
 async function look(layers: Layer[], T = 0, more: Partial<Film> = {}, params: object = {}) {
@@ -50,6 +53,56 @@ test('blend modes, mattes and adjustment layers', async () => {
   near(graded(80, 45)[0], 176, 2); // twice the light
 });
 
+test('a grade on the graphics card gives the colours it gives in numbers, with every kind of curve', async () => {
+  const colours: Rgb[] = [[0.8, 0.3, 0.1], [0.1, 0.4, 0.9], [0.45, 0.62, 0.2], [0.5, 0.5, 0.5], [0.95, 0.85, 0.7], [0.05, 0.08, 0.03]];
+  const grades: Array<Record<string, unknown>> = [
+    { curveAll: [[0, 0.04], [0.25, 0.15], [0.75, 0.85], [1, 0.98]] }, { curveRed: [[0, 0], [0.5, 0.6], [1, 1]], curveBlue: [[0, 0.1], [1, 0.8]] },
+    { curveHueHue: [[29, 0], [55, 30], [105, 0]] }, { curveHueSat: [[264, 0.2], [55, 1.6]] }, { curveHueLight: [[145, 0.1]] }, { curveLightSat: [[0, 0], [0.6, 1.5], [1, 0]], curveSatSat: [[0, 2], [1, 0.5]] },
+    { exposure: 0.4, contrast: 1.2, curve: [[0, 0], [0.5, 0.6], [1, 1]], shadowsHue: 220, shadowsColor: 0.4, curveGreen: [[0, 0], [0.4, 0.3], [1, 1]], curveHueSat: [[29, 0.5]], redSat: 1.3, saturation: 0.8 },
+  ];
+  for (const grade of grades) {
+    const at = await look(colours.map((c, i): Layer => ({ id: `c${i}`, type: 'shape', width: 20, height: 90, x: -70 + i * 26, fill: formatColor([...c.map(toLinear), 1] as Rgba) })).concat({ id: 'over', type: 'adjust', effects: [{ type: 'grade', ...grade } as Effect] }));
+    for (const [i, c] of colours.entries()) {
+      const want = applyGrade((parseColor(formatColor([...c.map(toLinear), 1] as Rgba))!).slice(0, 3) as Rgb, readGrade(grade)).map((v) => Math.round(255 * Math.max(0, Math.min(1, toEncoded(Math.max(0, v))))));
+      const got = at(10 + i * 26, 45).slice(0, 3);
+      assert.ok(got.every((v, k) => Math.abs(v - want[k]!) <= 1), `${JSON.stringify(grade)}: ${c} became ${got}, not ${want}`);
+    }
+  }
+});
+
+test('an effect works only inside its shape, only on the colour that was picked, and only so much', async () => {
+  /** The ordered noise that hides steps may move a value by one. */
+  const same = (got: number[], want: number[], why?: string) => assert.ok(got.every((v, i) => Math.abs(v - want[i]!) <= 1), `${why ?? ''}: ${got} is not ${want}`);
+  const grey = box('grey', '#808080');
+  const darker = async (more: object, ...layers: Layer[]) => look([...(layers.length ? layers : [grey]), { id: 'over', type: 'adjust', effects: [{ type: 'grade', exposure: -2, ...more } as Effect] }]);
+  const [full, dark] = [128, (await darker({}))(80, 45)[0]];
+  assert.ok(dark < 75);
+  let at = await darker({ mask: 'ellipse', maskWidth: 60, maskHeight: 40, maskX: 20, maskSoftness: 0 });
+  same([at(100, 45)[0], at(127, 45)[0], at(100, 27)[0], at(74, 60)[0], at(66, 45)[0], at(133, 45)[0]], [dark, dark, dark, full, full, full]);
+  at = await darker({ mask: 'rect', maskWidth: 80, maskHeight: 20, maskRotation: 90, maskSoftness: 0, maskInvert: true });
+  same([at(80, 10)[0], at(80, 80)[0], at(95, 45)[0], at(40, 45)[0]], [full, full, dark, dark], 'turned, and the other way round');
+  at = await darker({ mask: 'line', maskY: -10, maskSoftness: 20 });
+  same([at(80, 10)[0], at(80, 60)[0]], [dark, full], 'above the line');
+  assert.ok(at(80, 35)[0] > dark + 10 && at(80, 35)[0] < full - 10, 'with a gradual edge');
+  at = await darker({ mask: 'path', maskPath: 'M-20 -20 L20 -20 L20 20 L-20 20 Z', maskX: 30, maskScale: 0.5, maskSoftness: 0 });
+  same([at(110, 45)[0], at(102, 38)[0], at(97, 45)[0], at(124, 45)[0]], [dark, dark, full, full], 'a drawn shape, moved and half as large');
+  near((await darker({ mix: 0.5 }))(80, 45)[0], 101, 3); // half the light between them
+  // Sky and skin: only the one like the colour changes.
+  const two = [box('sky', '#5b9bd5', { width: 80, x: -40 }), box('skin', '#c98f6b', { width: 80, x: 40 })];
+  const plain = await look(two);
+  at = await darker({ pick: '#4f8fd0' }, ...two);
+  assert.ok(at(30, 45)[2] < plain(30, 45)[2] - 60);
+  same(at(120, 45), plain(120, 45));
+  at = await darker({ pick: '#4f8fd0', pickInvert: true }, ...two);
+  same(at(30, 45), plain(30, 45));
+  assert.ok(at(120, 45)[0] < plain(120, 45)[0] - 60);
+  // What it works on can be shown.
+  await camera.load(newFilm('test', { width: W, height: H, background: '#000000', layers: [...two, { id: 'over', type: 'adjust', effects: [{ type: 'grade', exposure: -2, pick: '#4f8fd0' }] }] }));
+  const { body } = await camera.ask('frame', { T: 0, scale: 1, pixels: 'rgba', bare: false, reveal: 'over.grade' });
+  assert.deepEqual([...body.subarray((45 * W + 120) * 4, (45 * W + 120) * 4 + 3)], [118, 118, 118]);
+  near(body[(45 * W + 30) * 4 + 2]!, plain(30, 45)[2], 2);
+});
+
 test('fast things blur along their way by half the frame', async () => {
   const at = await look([box('ball', '#ffffff', { width: 10, height: 40, x: { keys: [{ t: 0, v: -60 }, { t: 100, v: 60, ease: 'linear' }] } })], 50, { fps: 25 });
   // 48 px in a frame, 24 px while the shutter is open: 10 of 34 px are lit at any moment.
@@ -57,6 +110,17 @@ test('fast things blur along their way by half the frame', async () => {
   assert.equal(at(50, 45)[0], 0);
   const sharp = await look([box('ball', '#ffffff', { width: 10, height: 40, motionBlur: false, x: { keys: [{ t: 0, v: -60 }, { t: 100, v: 60, ease: 'linear' }] } })], 50, { fps: 25 });
   assert.equal(sharp(80, 45)[0], 255);
+});
+
+test('on the first frame after a cut nothing of the old shot is left, however fast it moved', async () => {
+  const moving = (id: string, fill: string, at: number): Layer => box(id, fill, { at, length: 400, width: 40, x: { keys: [{ t: 0, v: -60 }, { t: 400, v: 60, ease: 'linear' }] } });
+  const track: Layer = { id: 'V1', type: 'group', track: 'picture', layers: [moving('red', '#ff0000', 0), moving('green', '#00ff00', 400)] };
+  for (const [T, lit, dark] of [[360, 0, 1], [400, 1, 0]] as const) {
+    const at = await look([track], T, { fps: 25 });
+    let [most, other] = [0, 0];
+    for (let x = 0; x < W; x++) { most = Math.max(most, at(x, 45)[lit]!); other = Math.max(other, at(x, 45)[dark]!); }
+    assert.ok(most > 200 && other === 0, `at ${T} ms: ${most} of its own, ${other} of the other`);
+  }
 });
 
 test('text is drawn with the fonts that come along, whole or in parts', async () => {

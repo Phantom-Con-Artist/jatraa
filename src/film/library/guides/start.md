@@ -76,6 +76,8 @@ On a layer an effect changes that layer; on an `adjust` layer it changes everyth
 {"clip": "street", "from": 2000, "to": 5000}                      // follows it
 {"trim": "street", "to": 6500, "ripple": true}                    // ends sooner, and what comes later moves up
 {"cut": [3000, 3400]}                                             // a stretch out of all tracks
+{"speed": "street", "by": 2, "ripple": true}                      // twice as fast, so it is over sooner
+{"transition": "street", "type": "dissolve", "length": 400}      // the clip before it fades into it, and so does its sound
 ```
 Clips on a track never overlap, and picture and sound are cut together. `library "cutting"` is the way to a finished cut, `library "tracks"` lists every edit.
 

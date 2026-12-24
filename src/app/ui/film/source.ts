@@ -1,10 +1,10 @@
 import { newFilm, type Film, type Media } from '../../../film/format.ts';
 import { STILL } from '../../../film/tracks.ts';
 import { clipsOf, inFront, type Piece } from './deeds.ts';
-import { footageIn } from './footage.ts';
+import { footageIn, whenShown } from './footage.ts';
 import { player, Player } from './player.ts';
 import { Screen } from './screen.ts';
-import { Speaker } from './speaker.ts';
+import { fileTape } from './speaker.ts';
 import { select, studio, view, type Wanted } from './store.ts';
 
 /** A file by itself, to look through it and to choose the part that is wanted, before any of it is in the film. */
@@ -44,9 +44,9 @@ export function openSource(id: string, wanted: Partial<Kept> = {}) {
     deck.reset(known.T);
     sourceScreen.show(filmOf(media), true);
     const { url } = studio.get();
-    void deck.hear(media.kind === 'sound' || media.sound ? new Speaker((n) => `${url}piece.wav/${encodeURIComponent(id)}/${n}`) : null);
+    void deck.hear(media.kind === 'sound' || media.sound ? fileTape(`${url}piece.wav/${encodeURIComponent(id)}/`) : null);
   } else if (wanted.T !== undefined) { deck.pause(); deck.seek(known.T); }
-  view.set({ source: { id, from: known.from, to: known.to, sound: known.sound }, shows: 'source', gap: null });
+  view.set({ source: { id, from: known.from, to: known.to, sound: known.sound }, shows: 'source', gap: null, joint: null });
 }
 function keepPlace() { const { source } = view.get(); if (source) { const { id, ...rest } = source; kept.set(keyOf(id), { T: deck.shown, ...rest }); } }
 export function closeSource() { keepPlace(); deck.pause(); view.set({ source: null, shows: 'film' }); }
@@ -85,11 +85,11 @@ export function matchFrame() {
   const on = [...clipsOf(film).values()].filter((c) => c.scope === null);
   if (shows === 'source' && source) {
     const T = deck.shown + deck.frame / 2;
-    const own = on.find((c) => { const seen = footageIn(c.clip, 0, media); return seen?.media.id === source.id && T >= seen.t && T < seen.t + c.end - c.start; });
+    const own = on.find((c) => whenShown(c.clip, source.id, T) !== null);
     if (!own) return false;
     showFilm();
     select([own.clip.id]);
-    player.seek(own.start + T - footageIn(own.clip, 0, media)!.t);
+    player.seek(own.start + whenShown(own.clip, source.id, T)!);
     return true;
   }
   const here = (c: { start: number; end: number }) => c.start <= player.shown + 0.5 && c.end > player.shown + 0.5;

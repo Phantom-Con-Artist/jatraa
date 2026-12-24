@@ -1,7 +1,7 @@
 import { parseColor } from './color.ts';
 import { canonicalEase, CURVES, SPECIAL, type Ease } from './ease.ts';
 import { compile } from './expr.ts';
-import { COPIES, EFFECTS, isAnimated, specsOf, STRUCTURE, TYPES, walk, type Effect, type Film, type Key, type Layer, type LayerType, type Spec } from './format.ts';
+import { COPIES, EFFECTS, effectsFor, effectSpecs, isAnimated, isHeard, SOUND_EFFECTS, specsOf, STRUCTURE, TRANSITION, TYPES, walk, type Effect, type Film, type Key, type Layer, type LayerType, type Spec } from './format.ts';
 import { parsePath } from './path.ts';
 import { lookUp, parsePaint } from './track.ts';
 
@@ -59,6 +59,7 @@ export function readEase(value: unknown, what: string): Ease {
 /** One plain value, checked against what the property can hold. */
 function readPlain(spec: Spec, value: unknown, film: Film, what: string): unknown {
   if (typeof value === 'string' && /^\$[A-Za-z_]\w*$/.test(value) && spec.kind !== 'code') {
+    if (spec.keyed) throw new EditError(`${what} takes a number${spec.still ? '' : ' or keys'}, not a value of the film`);
     if (!(value.slice(1) in (film.values ?? {}))) throw new EditError(`${what}: the film has no value ${value}.${meant(value.slice(1), Object.keys(film.values ?? {}))} Define it first: {"film": {"values": {"${value.slice(1)}": …}}}`);
     if (['number', 'color', 'paint'].includes(spec.kind)) { const found = lookUp(film.values, value); if (spec.kind === 'number' ? typeof found !== 'number' : !parsePaint(found)) throw new EditError(`${what} needs a ${spec.kind === 'number' ? 'number' : 'colour'}, but ${value} is ${short(found)}`); }
     return value;
@@ -106,20 +107,36 @@ export function readKeys(spec: Spec, list: unknown, film: Film, what: string): K
     const at = Number(readTime(film, t, `${what}, a key’s time`).toFixed(3));
     const key: Key = { t: at, v: readPlain(spec, v, film, `${what} at ${at} ms`) };
     if (ease !== undefined && ease !== null) key.ease = readEase(ease, `${what} at ${at} ms`);
+    if (spec.keyed && typeof key.ease === 'string' && /^(spring|elastic|bounce)/.test(key.ease)) throw new EditError(`${what} cannot swing. Use smooth, linear, hold, power2.inOut or a bezier`);
     keys.set(at, key);
   }
   return [...keys.values()].sort((a, b) => a.t - b.t);
 }
 
+/** The points of a curve, from left to right. */
+function readCurve({ over, min = 0, max = 1 }: Spec, value: unknown, what: string): Array<[number, number]> {
+  const [end, least, usual] = [over === 'hue' ? 360 : 1, over === 'level' ? 2 : 1, over === 'hue' ? '[[29, 1], [55, 1.3], [105, 1]], with hues from 0 to 360' : over === 'level' ? '[[0, 0], [0.25, 0.18], [0.75, 0.83], [1, 1]]' : '[[0, 0.6], [0.4, 1], [1, 1]]'];
+  if (!Array.isArray(value) || value.length < least || value.length > 16 || value.some((p) => !Array.isArray(p) || p.length !== 2 || p.some((n) => typeof n !== 'number' || !Number.isFinite(n)))) throw new EditError(`${what} is a curve: ${least} to 16 points such as ${usual}, not ${short(value)}`);
+  const points = (value as Array<[number, number]>).map(([x, y]): [number, number] => [x, y]).sort((a, b) => a[0] - b[0]);
+  for (const [i, [x, y]] of points.entries()) {
+    if (x < 0 || x > end) throw new EditError(`${what}: the first number of a point is from 0 to ${end}, not ${x}`);
+    if (y < min || y > max) throw new EditError(`${what}: the second number of a point is from ${min} to ${max}, not ${y}`);
+    if (i && x - points[i - 1]![0] < 1e-6) throw new EditError(`${what}: two points lie at ${x}`);
+  }
+  return points;
+}
+
 /** A property as it is stored, from any accepted spelling. */
 export function readValue(spec: Spec, value: unknown, film: Film, what: string): unknown {
   if (spec.kind === 'object') return value;
+  if (spec.kind === 'curve') return readCurve(spec, value, what);
   if (looksLikeKeys(value)) return { keys: readKeys(spec, value, film, what) };
   if (typeof value === 'object' && value !== null && !Array.isArray(value) && ('keys' in value || 'expr' in value)) {
     const { keys, expr, value: base, ...rest } = value as { keys?: unknown; expr?: unknown; value?: unknown };
     const odd = Object.keys(rest)[0];
     if (odd) throw new EditError(`${what}: a moving value has keys, expr and value, not "${odd}"`);
     if (spec.still) throw new EditError(`${what} cannot change over time`);
+    if (spec.keyed && expr) throw new EditError(`${what} cannot follow a rule, as its length and its sound depend on it. Give it a number or keys`);
     if (expr !== undefined && typeof expr !== 'string') throw new EditError(`${what}: expr must be text`);
     if (expr) checkRule(expr as string, what, film);
     return { ...(keys === undefined ? {} : { keys: readKeys(spec, keys, film, what) }), ...(expr ? { expr } : {}), ...(base === undefined ? {} : { value: readPlain(spec, base, film, what) }) };
@@ -161,21 +178,32 @@ export function readUnits(list: unknown, layer: { id: string; type: string }, fi
   });
 }
 
-export function readEffect(raw: unknown, film: Film, what: string): Record<string, unknown> {
+/** The effects of sounds are not those of pictures. */
+type Bearer = Pick<Layer, 'id' | 'type'> & Partial<Pick<Layer, 'track' | 'layers'>>;
+/** Says why a layer cannot have an effect, if it cannot. */
+export function checkEffect(layer: Bearer, type: string, what: string): void {
+  const list = effectsFor(layer as Layer);
+  if (type in list) return;
+  const names = Object.keys(list);
+  if (type in SOUND_EFFECTS) throw new EditError(`${what}: "${type}" is an effect for sounds, and ${layer.id} is no sound and no sound track. For pictures there are ${names.join(', ')}`);
+  if (type in EFFECTS) throw new EditError(`${what}: "${type}" is an effect for pictures, and ${layer.id} is heard, not seen. For sounds there are ${names.join(', ')}`);
+  throw new EditError(`${what}: there is no effect ${short(type)}.${meant(type, names)} There are ${names.join(', ')}`);
+}
+
+export function readEffect(raw: unknown, film: Film, what: string, layer: Bearer): Record<string, unknown> {
   if (typeof raw === 'string') raw = { type: raw };
-  if (typeof raw !== 'object' || raw === null) throw new EditError(`${what} must be an object such as {"type": "glow", "radius": 40}`);
+  if (typeof raw !== 'object' || raw === null) throw new EditError(`${what} must be an object such as ${isHeard(layer as Layer) ? '{"type": "eq", "cutLow": 80}' : '{"type": "glow", "radius": 40}'}`);
   const { type, id, off, ...params } = raw as Record<string, unknown>;
-  const effect = EFFECTS[type as string];
-  if (!effect) throw new EditError(`${what}: there is no effect ${short(type)}.${meant(String(type), Object.keys(EFFECTS))} There are ${Object.keys(EFFECTS).join(', ')}`);
-  return { type, ...(id === undefined ? {} : { id }), ...(off ? { off: true } : {}), ...readParams(effect.params, params, film, what, String(type)) };
+  checkEffect(layer, String(type), what);
+  return { type, ...(id === undefined ? {} : { id }), ...(off ? { off: true } : {}), ...readParams(effectSpecs(type as string), params, film, what, String(type)) };
 }
 
 /** An effect by its own name, as in {"glow": {"radius": 60}}: does this name mean one on this type of layer? */
-export const isEffectName = (type: LayerType, name: string) => name in EFFECTS && !(name in specsOf(type)) && !STRUCTURE.includes(name);
+export const isEffectName = (type: LayerType, name: string) => (name in EFFECTS || name in SOUND_EFFECTS) && !(name in specsOf(type)) && !STRUCTURE.includes(name);
 /** What stands next to that name, put on top of what the effect was. */
-export function readNamedEffect(name: string, value: unknown, now: Effect | undefined, film: Film, what: string): Effect {
-  if (value !== true && (typeof value !== 'object' || value === null || Array.isArray(value))) throw new EditError(`${what}: ${name} is an effect here and takes an object, such as ${JSON.stringify({ [name]: Object.fromEntries(Object.entries(EFFECTS[name]!.params).slice(0, 2).map(([key, spec]) => [key, spec.rest])) })}`);
-  return readEffect({ ...now, ...(value === true ? {} : value), type: name }, film, what) as Effect;
+export function readNamedEffect(name: string, value: unknown, now: Effect | undefined, film: Film, what: string, layer: Bearer): Effect {
+  if (value !== true && (typeof value !== 'object' || value === null || Array.isArray(value))) throw new EditError(`${what}: ${name} is an effect here and takes an object, such as ${JSON.stringify({ [name]: Object.fromEntries(Object.entries((EFFECTS[name] ?? SOUND_EFFECTS[name])!.params).slice(0, 2).map(([key, spec]) => [key, spec.rest])) })}`);
+  return readEffect({ ...now, ...(value === true ? {} : value), type: name }, film, what, layer) as Effect;
 }
 
 export function readParams(specs: Record<string, Spec>, params: Record<string, unknown>, film: Film, what: string, owner: string): Record<string, unknown> {
@@ -185,6 +213,19 @@ export function readParams(specs: Record<string, Spec>, params: Record<string, u
     if (!spec) throw new EditError(`${what}: ${owner} has no "${name}".${meant(name, Object.keys(specs))} It has ${Object.keys(specs).slice(0, 40).join(', ')}`);
     if (value !== null && value !== undefined) out[name] = readValue(spec, value, film, `${what}.${name}`);
   }
+  return out;
+}
+
+/** How a clip comes or goes: true, a word such as "wipe", or an object with more. */
+export function readTransition(value: unknown, layer: { id: string; type: string }, film: Film, what: string): Record<string, unknown> {
+  if (value === true) value = {};
+  if (typeof value === 'string') value = { type: value };
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new EditError(`${what} must be an object such as {"type": "dissolve", "length": 500}`);
+  const { ease, ...params } = value as Record<string, unknown>;
+  const heard = layer.type === 'sound';
+  if (heard && params.type !== undefined && params.type !== null) throw new EditError(`${what}: ${layer.id} is a sound, and sounds always fade from one to the other. Give only its length and align`);
+  const out = readParams(heard ? { length: TRANSITION.length!, align: TRANSITION.align! } : TRANSITION, params, film, what, 'a transition');
+  if (ease !== undefined && ease !== null) out.ease = readEase(ease, `${what}.ease`);
   return out;
 }
 
@@ -209,14 +250,15 @@ export function checkId(id: unknown, taken: { has(id: string): boolean }): strin
 }
 
 /** Reads one named property of a layer, wherever it lives. */
-export function readProperty(layer: { id: string; type: LayerType }, name: string, value: unknown, film: Film): unknown {
+export function readProperty(layer: Bearer, name: string, value: unknown, film: Film): unknown {
   const what = `${layer.id}.${name}`;
   if (name === 'at') return readTime(film, value, what);
   if (name === 'length') { const n = readTime(film, value, what); if (n <= 0) throw new EditError(`${what} must be more than 0`); return n; }
   if (name === 'units') return readUnits(value, layer, film);
-  if (name === 'effects') { if (!Array.isArray(value)) throw new EditError(`${what} must be a list`); return value.map((e, i) => readEffect(e, film, `${what}.${i}`)); }
+  if (name === 'effects') { if (!Array.isArray(value)) throw new EditError(`${what} must be a list`); return value.map((e, i) => readEffect(e, film, `${what}.${i}`, layer)); }
   if (name === 'copies') { if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new EditError(`${what} must be an object such as {"count": 5, "x": 120}`); return readParams(COPIES, value as Record<string, unknown>, film, what, 'copies'); }
   if (name === 'cels') return readCels(value, what, film);
+  if ((name === 'transition' || name === 'ending') && name in specsOf(layer.type)) return readTransition(value, layer, film, what);
   const specs = specsOf(layer.type);
   const spec = specs[name];
   if (!spec) {
@@ -277,15 +319,18 @@ export function readLayer(raw: unknown, film: Film, taken: Set<string>, faults?:
   const id = checkId(given ?? nameFor(type, properties, taken), taken);
   taken.add(id);
   const layer: Layer = { id, type: type as LayerType };
-  const named: Effect[] = [];
-  for (const [name, value] of Object.entries(properties)) if (value !== null && value !== undefined) attempt(`${id}.${name}`, faults, () => { if (isEffectName(layer.type, name)) named.push(readNamedEffect(name, value, undefined, film, `${id}.${name}`)); else layer[name] = readProperty(layer, name, value, film); });
-  if (named.length) layer.effects = [...(layer.effects ?? []), ...named];
+  const isEffect = (name: string) => name === 'effects' || isEffectName(layer.type, name);
+  for (const [name, value] of Object.entries(properties)) if (value !== null && value !== undefined && !isEffect(name)) attempt(`${id}.${name}`, faults, () => { layer[name] = readProperty(layer, name, value, film); });
   if (type === 'shape' && layer.path !== undefined) layer.shape ??= 'path'; // whoever gives a path wants to see it
   if (layers !== undefined) {
     if (type !== 'group') throw new EditError(`${id}: only a group can hold layers`);
     if (!Array.isArray(layers)) throw new EditError(`${id}.layers must be a list`);
     layer.layers = layers.flatMap((child) => attempt(String((child as Layer | null)?.id ?? `a layer in ${id}`), faults, () => readLayer(child, film, taken, faults)) ?? []);
   } else if (type === 'group') layer.layers = [];
+  // Which effects it can have depends on whether it is seen or heard, and that on what is in it.
+  const named: Effect[] = [];
+  for (const [name, value] of Object.entries(properties)) if (value !== null && value !== undefined && isEffect(name)) attempt(`${id}.${name}`, faults, () => { if (name === 'effects') layer.effects = readProperty(layer, name, value, film) as Effect[]; else named.push(readNamedEffect(name, value, undefined, film, `${id}.${name}`, layer)); });
+  if (named.length) layer.effects = [...(layer.effects ?? []), ...named];
   return layer;
 }
 

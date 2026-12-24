@@ -1,10 +1,11 @@
 import { CURVES } from '../ease.ts';
 import { FUNCTION_NOTES } from '../expr.ts';
 import { FONTS } from '../fonts.ts';
-import { COMMON, COPIES, EFFECTS, TYPES, type LayerType, type Spec } from '../format.ts';
+import { COMMON, COPIES, EFFECTS, effectSpecs, PART, PASSAGE_NOTES, SOUND_EFFECTS, TRANSITION, TYPES, type LayerType, type Passage, type Spec } from '../format.ts';
 import { HARMONIES } from '../palette.ts';
 import { LOOKS } from './looks.ts';
 import { MOVES, type Move } from './moves.ts';
+import { TREATMENT_KINDS, TREATMENTS } from './treatments.ts';
 
 /** The reference, written from the same tables that check every edit, so that it is never wrong. */
 export const TYPE_NOTES: Record<LayerType, string> = {
@@ -76,6 +77,10 @@ Picture and sound of one file have the same link and are edited together, unless
 {"roll": id, "by": 200}  moves the cut before it, or with "edge": "end" the one after it; also "to": time      alone
 {"slip": id, "by": 300}  shows a later part of the file in the same place      alone
 {"slide": id, "by": -400}  moves it between its neighbours, which get longer and shorter      alone
+{"speed": id, "by": 2}  twice as fast, 0.5 half, -1 backwards, 1 as it was made: it shows the same and gets shorter or longer      length  or how long it shall last      reverse  true or false
+    keys  a ramp, [[0, 1], [800, 3, "smooth"]]      ripple      alone      Layers beside the tracks take it too: videos, sounds, groups, shaders
+{"freeze": id, "T": 5000, "length": 1000}  holds the picture of that moment, and what comes after moves on      without length the rest of the clip stands still      as
+{"transition": id, "type": "dissolve", "length": 500}  how it takes over from the clip before it: library "transitions"
 {"split": id, "T": 5000}  cuts in two; a track or a list works too      as  name of the second part      alone
 {"remove": id}  leaves a gap; ripple closes it      alone
 {"cut": [from, to]}  takes a stretch of time out of all tracks      gap: true leaves it empty      on  only these tracks      in
@@ -90,6 +95,25 @@ Picture and sound of one file have the same link and are edited together, unless
 Of a track: {"set": "A2", "steady": true} lets it stay as it is when time is put in or taken out elsewhere, as music does by itself; locked keeps everyone away from it; hidden switches it off.
 With a ripple, layers beside the tracks and markers follow too; beats stay with the music. The film ends with its clips, unless its length was set.`,
   },
+  transitions: {
+    about: 'how one clip of a track becomes the next: dissolve, dip, wipe, push and more',
+    text: () => `Transitions: the clips stay where they are, and for its length both are seen, and heard
+{"transition": id, "type": "wipe", "length": 600, "angle": 90}  where this clip meets the one before it. With nothing before it, it comes out of what lies behind
+    for a list of clips at once, or for "V1": every cut of that track      "edge": "end"  where the clip goes
+    "type": "cut"  makes a plain cut of it again      "alone": true  leaves the sound that is cut with it as it is
+{"clip": "street", "transition": "dissolve"}  comes with a new clip; {"set": id, "transition": {…}} works too
+
+Kinds, and the fields that say more about each
+${Object.entries(PASSAGE_NOTES).map(([name, { about, uses }]) => `  ${name}  ${about}${uses.length ? `: ${uses.join(', ')}` : ''}`).join('\n')}
+
+Fields, none of which can move
+${table(TRANSITION)}
+  ease  how it gets from one to the other: library "eases". Pushes and slides start and stop with weight, the others go evenly
+
+Each clip plays on for its half of the time, so its file needs that much more: before its start, or after its end. Where there is nothing more, its picture stands still, and the answer says so.
+Sound that is cut at the same place fades across along with it. On a sound track {"transition": id, "length": 400} is a crossfade.
+A clip that is cut anew keeps its transition with the end it belongs to. For layers beside the tracks, library "moves" has joins from one scene to the next.`,
+  },
   copies: { about: 'one layer many times', text: () => `copies: {…} repeats a layer\n${table(COPIES)}\n\nunits with "by": "copy" move the copies one after another. In rules, i is the number of a copy and n the count.` },
   units: {
     about: 'letters, words, lines, copies and children that move one after another',
@@ -103,7 +127,36 @@ With a ripple, layers beside the tracks and markers follow too; beats stay with 
   only  [0, 3] only these parts      range  {start, end, feather} from 0 to 1 along the text, can move: a wave that runs through it
 Example: {"set": "title", "units": [{"by": "glyph", "step": 24, "length": 600, "ease": "settle", "from": {"y": 60, "opacity": 0}}, {"by": "word", "only": [1], "add": {"color": "$accent"}}]}`,
   },
-  effects: { about: 'what can be done to the picture of a layer', text: () => `Effects, in the order they are listed on the layer\n${Object.entries(EFFECTS).map(([name, { about, params: p }]) => `  ${name}  ${about}: ${Object.entries(p).slice(0, 8).map(([key, spec]) => `${key} ${plain(spec.rest)}`).join(', ')}${Object.keys(p).length > 8 ? ', …' : ''}`).join('\n')}\n\nSet one by its name: {"set": id, "glow": {"radius": 60}}. Move one of its numbers: {"key": "id.glow.radius", …}. Take it off: {"remove": "id.glow"}. Two of a kind need ids: {"type": "glow", "id": "rim"}.` },
+  effects: { about: 'what can be done to the picture of a layer', text: () => `Effects, in the order they are listed on the layer\n${Object.entries(EFFECTS).map(([name, { about, params: p }]) => `  ${name}  ${about}: ${Object.entries(p).slice(0, 8).map(([key, spec]) => `${key} ${plain(spec.rest)}`).join(', ')}${Object.keys(p).length > 8 ? ', …' : ''}`).join('\n')}\n\nSet one by its name: {"set": id, "glow": {"radius": 60}}. Move one of its numbers: {"key": "id.glow.radius", …}. Take it off: {"remove": "id.glow"}. Two of a kind need ids: {"type": "glow", "id": "rim"}.\nOnly on a part of the picture, or on one colour: library "masks". How much of it counts: "mix".` },
+  masks: {
+    about: 'an effect on a part of the picture: inside a shape, or on one colour',
+    text: () => `Masks: every effect, a grade as well as a blur, can work on a part of the picture only
+{"set": "shot", "grade": {"exposure": -0.6, "mask": "line", "maskY": -120, "maskSoftness": 300}}  a darker sky
+{"set": "shot", "blur": {"radius": 30, "mask": "ellipse", "maskX": 210, "maskY": -80, "maskWidth": 180, "maskHeight": 240}}  a face nobody is to know
+{"set": "shot", "grade": {"saturation": 1.3, "pick": "#2f7f9d", "pickHue": 20}}  only the blue-green of the water
+
+${table(PART)}
+
+A shape and a colour together mean this colour inside this shape. Pixels are those of the layer itself, from its middle; on an adjust layer those of the frame.
+Two parts that change in different ways are two effects with ids: {"type": "grade", "id": "face", …}. Keys on maskX, maskY, maskScale and maskRotation let a shape go along with what moves.
+See what it works on: look {"reveal": "shot.grade"} leaves that part in colour and turns the rest grey. The colour to pick: palette {"from": …} here, or measure color.`,
+  },
+  mixing: {
+    about: 'effects on sounds and sound tracks, treatments, loudness of the film',
+    text: () => `Sounds, sound tracks and groups of sounds have gain (dB), pan and effects; fades and duck belong to them too. What is on a track is heard through the effects of its clips first, then through those of the track.
+{"treatment": "clear voice", "on": "A1"}  a ready-made chain of ordinary effects      amount  0 to 1      null takes it off. Noise reduction stays
+{"set": "A1", "eq": {"cutLow": 80, "highMid": 3}}  one effect by its name      {"key": "A1.eq.cutHigh", …}  moves one of its numbers      {"remove": "A1.eq"}
+{"key": "music.gain", "at": 4000, "v": -18}  loudness that moves      {"film": {"loudness": -16}}  what finished files are brought to, in LUFS: -14 unless said, null leaves it as mixed
+
+Effects, in the order they are listed on the sound
+${Object.entries(SOUND_EFFECTS).map(([name, { about, params: p }]) => `  ${name}  ${about}: ${Object.entries(p).slice(0, 6).map(([key, spec]) => `${key} ${plain(spec.rest)}`).join(', ')}${Object.keys(p).length > 6 ? ', …' : ''}`).join('\n')}
+mix, 0 to 1, says how much of an effect counts.
+
+Treatments
+${TREATMENT_KINDS.map(([kind, title]) => `${title}\n${Object.entries(TREATMENTS).filter(([, t]) => t.kind === kind).map(([name, t]) => `  ${name}  ${t.about}. For ${t.for}`).join('\n')}`).join('\n')}
+
+You cannot hear it, so measure sound: it tells the loudness, peak, gain and effects of every sound track, and by how much a file is turned up or down.`,
+  },
   moves: { about: 'ready-made movements', text: () => `${([['in and out', 'In, or out with "out": true'], ['accent', 'Accents, at a moment'], ['loop', 'For as long as the layer is there'], ['camera', 'The camera (without "on" the film’s own, added when there is none)'], ['join', 'From one scene to the next: {"move": …, "on": scene, "to": next scene}']] as const).map(([kind, title]) => `${title}\n${Object.entries(MOVES).filter(([, m]) => m.kind === kind).map(moveLine).join('\n')}`).join('\n\n')}\n\nAll take "at" (from the layer’s start) or "T" (film time), and "length". Several layers in "on" start one after another, "step" apart. library "rise" lists the settings of a move.` },
   eases: {
     about: 'how a value gets from one key to the next',
@@ -130,10 +183,18 @@ export function page(word: string): string | null {
   if (word in TYPES) return typePage(word as LayerType);
   const look = LOOKS[word];
   if (look) return `${word}: ${look.about}. For ${look.for}.\n{"look": "${word}", "amount": ${look.amount ?? 1}} sets these effects on an adjust layer:\n${look.effects.map((e) => `  ${JSON.stringify(e)}`).join('\n')}`;
+  // Some words are also a way from one clip to the next.
+  const passage = PASSAGE_NOTES[word as Passage];
+  const between = passage ? `\n\nBetween clips on a track {"transition": id, "type": "${word}"} does it: ${passage.about}. See library "transitions".` : '';
   const effect = EFFECTS[word];
-  if (effect) return `${word}: ${effect.about}\n${table(effect.params)}\n\n{"set": id, "${word}": {…}} puts it on a layer.`;
+  if (effect) return `${word}: ${effect.about}\n${table(effect.params)}\n\n{"set": id, "${word}": {…}} puts it on a layer. mix, mask, pick and what belongs to them, for a part of the picture: library "masks".${between}`;
+  const heard = SOUND_EFFECTS[word];
+  if (heard) return `${word}: ${heard.about}\n${table(effectSpecs(word))}\n\n{"set": id, "${word}": {…}} puts it on a sound or a sound track. See library "mixing".`;
+  const treatment = TREATMENTS[word];
+  if (treatment) return `${word}: ${treatment.about}. For ${treatment.for}.\n{"treatment": "${word}", "on": id} sets these effects on a sound or a sound track:\n${treatment.effects.map((e) => `  ${JSON.stringify(e)}`).join('\n')}`;
   const move = MOVES[word];
-  if (move) return `${word}: ${move.about}\nA ${move.kind === 'join' ? 'join from one scene to the next' : move.kind === 'in and out' ? 'way in or out' : move.kind === 'camera' ? 'camera move' : move.kind}${move.on ? ` for ${move.on.join(' and ')} layers` : ''}${move.length > 1 ? `, usually ${move.length} ms` : ''}.\n${params(move)}\n\n{"move": "${word}"${move.kind === 'camera' ? '' : ', "on": id'}${move.kind === 'join' ? ', "to": next' : move.kind === 'accent' ? ', "at": 1000' : ''}}`;
+  if (move) return `${word}: ${move.about}\nA ${move.kind === 'join' ? 'join from one scene to the next' : move.kind === 'in and out' ? 'way in or out' : move.kind === 'camera' ? 'camera move' : move.kind}${move.on ? ` for ${move.on.join(' and ')} layers` : ''}${move.length > 1 ? `, usually ${move.length} ms` : ''}.\n${params(move)}\n\n{"move": "${word}"${move.kind === 'camera' ? '' : ', "on": id'}${move.kind === 'join' ? ', "to": next' : move.kind === 'accent' ? ', "at": 1000' : ''}}${between}`;
+  if (passage) return `${word}: ${passage.about}\nA transition from one clip of a track to the next: {"transition": id, "type": "${word}"}\n${table(Object.fromEntries(['length', 'align', ...passage.uses].map((name) => [name, TRANSITION[name]!])))}\n\nlibrary "transitions" tells more.`;
   return null;
 }
 
@@ -141,5 +202,5 @@ export const PAGE_NOTES: Array<[string, string]> = Object.entries(PAGES).map(([n
 
 /** Every word there is a page for, with a line about it. */
 export function words(): Array<[string, string]> {
-  return [...PAGE_NOTES, ...Object.entries(TYPE_NOTES), ...Object.entries(EFFECTS).map(([name, { about }]): [string, string] => [name, `effect: ${about}`]), ...Object.entries(LOOKS).map(([name, l]): [string, string] => [name, `look: ${l.about}. For ${l.for}`]), ...Object.entries(MOVES).map(([name, m]): [string, string] => [name, `${m.kind === 'join' ? 'join' : 'move'}: ${m.about}`])];
+  return [...PAGE_NOTES, ...Object.entries(TYPE_NOTES), ...Object.entries(EFFECTS).map(([name, { about }]): [string, string] => [name, `effect: ${about}`]), ...Object.entries(SOUND_EFFECTS).map(([name, { about }]): [string, string] => [name, `effect on sounds: ${about}`]), ...Object.entries(TREATMENTS).map(([name, t]): [string, string] => [name, `treatment of sounds: ${t.about}. For ${t.for}`]), ...Object.entries(LOOKS).map(([name, l]): [string, string] => [name, `look: ${l.about}. For ${l.for}`]), ...Object.entries(PASSAGE_NOTES).map(([name, { about }]): [string, string] => [name, `transition between clips: ${about}`]), ...Object.entries(MOVES).map(([name, m]): [string, string] => [name, `${m.kind === 'join' ? 'join' : 'move'}: ${m.about}`])];
 }

@@ -1,12 +1,16 @@
-import { brokenBy, checkId, closest, EditError, isEffectName, looseKeys, nameFor, readKeys, readLayer, readNamedEffect, readParams, readProperty, readTime, readUnits, readValue } from './check-value.ts';
+import { brokenBy, checkEffect, checkId, closest, EditError, isEffectName, looseKeys, nameFor, readKeys, readLayer, readNamedEffect, readParams, readProperty, readTime, readUnits, readValue } from './check-value.ts';
 import { cloneOf, closeCels, divide, Draft, everyAnimated, insert, list, nextName, only, openCels, reachOf, renameIn, shiftInside, someOf, tidy, type Cel, type Edit } from './draft.ts';
 import { addClips, addTracks, closeGaps, compound, copyClip, cutTime, onTracks, openCompound, removeClips, reorderClips, rollCut, shiftClips, slideClip, slipClip, splitClips, trackNamed, trimClip } from './cutting.ts';
+import { setTransition } from './joining.ts';
+import { changeSpeed, freeze } from './speeding.ts';
 import { arrivalOf } from './events.ts';
 import { rand } from './expr.ts';
-import { COPIES, EFFECTS, exactRate, HAIR, isAnimated, isTrack, skipOf, specsOf, usersOf, walk, type Animated, type Effect, type Film, type Key, type Layer, type Marker, type Spec } from './format.ts';
+import { COPIES, effectSpecs, exactRate, HAIR, isAnimated, isHeard, isTrack, skipOf, specsOf, usersOf, walk, type Animated, type Effect, type Film, type Key, type Layer, type Marker, type Spec } from './format.ts';
 import { LOOKS } from './library/looks.ts';
+import { treated, TREATMENTS } from './library/treatments.ts';
 import { MOVES, type Making } from './library/moves.ts';
 import { invert, multiply, place, project } from './matrix.ts';
+import { isBent } from './pace.ts';
 import { Scene } from './scene.ts';
 import { layersFromSvg } from './svg.ts';
 import { fitFilm, naturalLength, outOfStep, settle, trackOf } from './tracks.ts';
@@ -15,7 +19,7 @@ export { EditError } from './check-value.ts';
 export { nextName, someOf, type Edit } from './draft.ts';
 export interface Outcome { film: Film; /** What to know besides that it worked. */ notes: string[]; /** Layers touched, for whoever is watching. */ touched: string[] }
 
-const VERBS = ['add', 'set', 'key', 'unkey', 'move', 'remove', 'order', 'shift', 'trim', 'stagger', 'land', 'retime', 'copy', 'rename', 'group', 'ungroup', 'split', 'clip', 'cut', 'close', 'roll', 'slip', 'slide', 'draw', 'undraw', 'film', 'file', 'mark', 'unmark', 'look'] as const;
+const VERBS = ['add', 'set', 'key', 'unkey', 'move', 'remove', 'order', 'shift', 'trim', 'stagger', 'land', 'retime', 'copy', 'rename', 'group', 'ungroup', 'split', 'clip', 'cut', 'close', 'roll', 'slip', 'slide', 'speed', 'freeze', 'transition', 'draw', 'undraw', 'film', 'file', 'mark', 'unmark', 'look', 'treatment'] as const;
 type Verb = (typeof VERBS)[number];
 /** The first known verb in the order it was written decides; "in", "at" and others are helpers. A group also has a property called clip, which is true or false. */
 const verbOf = (edit: Edit): Verb | undefined => Object.keys(edit).find((name): name is Verb => (VERBS as readonly string[]).includes(name) && !(name === 'clip' && typeof edit.clip === 'boolean'));
@@ -63,9 +67,9 @@ function slotOf(draft: Draft, address: unknown): Slot {
   const effects = () => draft.peek(id).effects ?? [];
   const index = () => { const i = effects().findIndex((e) => (e.id ?? e.type) === head); return i >= 0 ? i : effects().findIndex((e) => e.type === head); };
   const type = effects()[index()]?.type ?? head;
-  if (!EFFECTS[type]) throw new EditError(`${id} has no effect "${head}", and there is no effect of that name. There are ${Object.keys(EFFECTS).join(', ')}`);
-  const spec: Spec | undefined = name === 'off' ? { kind: 'flag', rest: false, about: 'switched off', still: true } : EFFECTS[type]!.params[name];
-  if (!spec) readParams(EFFECTS[type]!.params, { [name]: 0 }, film, address, type);
+  checkEffect(draft.peek(id), type, address);
+  const spec: Spec | undefined = name === 'off' ? { kind: 'flag', rest: false, about: 'switched off', still: true } : effectSpecs(type)[name];
+  if (!spec) readParams(effectSpecs(type), { [name]: 0 }, film, address, type);
   return {
     get: () => effects()[index()]?.[name],
     put: (value) => {
@@ -107,7 +111,7 @@ function setProperties(draft: Draft, id: string, properties: Record<string, unkn
       const effects = l.effects ?? [];
       const i = effects.findIndex((e) => (e.id ?? e.type) === name);
       if (value === null) l.effects = effects.filter((_, k) => k !== i);
-      else { const next = readNamedEffect(name, value, effects[i], draft.film, `${id}.${name}`); l.effects = i >= 0 ? effects.map((e, k) => (k === i ? next : e)) : [...effects, next]; }
+      else { const next = readNamedEffect(name, value, effects[i], draft.film, `${id}.${name}`, l); l.effects = i >= 0 ? effects.map((e, k) => (k === i ? next : e)) : [...effects, next]; }
       continue;
     }
     const before = layer[name];
@@ -142,7 +146,15 @@ const onTrack = (draft: Draft, id: string) => trackOf(draft, id) !== null;
 /** Clips and other layers are dealt with differently. */
 const sorted = (draft: Draft, ids: string[]): [clips: string[], others: string[]] => [ids.filter((id) => onTrack(draft, id)), ids.filter((id) => !onTrack(draft, id))];
 const clipsOnly = (edit: Edit, verb: string, others: string[], names: string[]) => { const name = names.find((n) => edit[n] !== undefined); if (name && others.length) throw new EditError(`"${name}" is for clips on tracks, and ${someOf(others)} ${others.length > 1 ? 'are' : 'is'} on none. Use ${verb} without it`); };
-const setAll = (draft: Draft, wishes: Array<[id: string, properties: Edit]>) => { for (const [id, properties] of wishes) setProperties(draft, id, properties); };
+/** Sets the properties that were written next to new clips. How one comes goes for its sound as well. */
+const setAll = (draft: Draft, wishes: Array<[id: string, properties: Edit]>) => {
+  for (const [id, { transition, ...properties }] of wishes) {
+    setProperties(draft, id, properties);
+    if (transition === undefined) continue;
+    if (transition === null || !onTrack(draft, id)) setProperties(draft, id, { transition });
+    else ACTIONS.transition(draft, { transition: id, ...(typeof transition === 'object' ? transition : typeof transition === 'string' ? { type: transition } : {}) });
+  }
+};
 
 const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
   add(draft, edit) {
@@ -174,10 +186,10 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     only(edit, 'key', ['at', 'T', 'v', 'ease', 'keys']);
     for (const address of Array.isArray(edit.key) ? edit.key : [edit.key]) {
       const slot = slotOf(draft, address);
-      const start = slot.layer ? draft.startOf(slot.layer) : 0;
+      const own = (T: number) => (slot.layer ? draft.timeIn(draft.parentOf(slot.layer), T) - (draft.peek(slot.layer).at ?? 0) : T);
       if (edit.keys !== undefined) { mergeKeys(slot, readKeys(slot.spec, edit.keys, draft.film, slot.what)); continue; }
       if (edit.v === undefined && edit.ease === undefined) throw new EditError(`key needs v, the value, or an ease: {"key": "${slot.what}", "at": 500, "v": 0, "ease": "settle"}`);
-      const at = edit.T !== undefined ? tidy(readTime(draft.film, edit.T, 'T') - start) : tidy(readTime(draft.film, edit.at ?? 0, 'at'));
+      const at = edit.T !== undefined ? tidy(own(readTime(draft.film, edit.T, 'T'))) : tidy(readTime(draft.film, edit.at ?? 0, 'at'));
       const now = slot.get();
       let v = edit.v;
       if (v === undefined) {
@@ -263,7 +275,7 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     const mixed = ids.map((_, i) => i).sort((a, b) => rand(a, Number(edit.seed ?? 1)) - rand(b, Number(edit.seed ?? 1)));
     for (const [i, id] of ids.entries()) {
       const rank = order === 'backward' ? ids.length - 1 - i : order === 'center' ? Math.abs(i - middle) - (ids.length % 2 ? 0 : 0.5) : order === 'edges' ? middle - Math.abs(i - middle) : order === 'random' ? mixed.indexOf(i) : i;
-      draft.layer(id).at = tidy(first + rank * by - draft.zeroOf(draft.parentOf(id)));
+      draft.layer(id).at = tidy(draft.timeIn(draft.parentOf(id), first + rank * by));
     }
   },
 
@@ -274,10 +286,11 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     for (const id of list(edit.land, 'land').map((name) => draft.find(name))) {
       const layer = draft.peek(id);
       const arrives = layer.type === 'sound' ? (typeof layer.lands === 'number' && layer.lands >= 0 ? layer.lands : draft.startOf(id)) : arrivalOf(draft.film, id) ?? (onTrack(draft, id) ? draft.startOf(id) : null); // a clip that stands still arrives with its cut
+      const by = (to: number, from: number) => draft.timeIn(draft.parentOf(id), to) - draft.timeIn(draft.parentOf(id), from);
       if (arrives === null) throw new EditError(`Nothing in ${id} arrives anywhere, so it cannot land. Give it keys first, or use shift`);
-      if (layer.type === 'sound' && typeof layer.lands === 'number' && layer.lands >= 0) { draft.layer(id).lands = tidy(T - draft.zeroOf(draft.parentOf(id))); continue; }
-      if (onTrack(draft, id)) { onTracks(draft, (told) => shiftClips(draft, [id], { by: T - arrives }, told)); continue; }
-      const at = tidy((layer.at ?? 0) + T - arrives);
+      if (layer.type === 'sound' && typeof layer.lands === 'number' && layer.lands >= 0) { draft.layer(id).lands = tidy(draft.timeIn(draft.parentOf(id), T)); continue; }
+      if (onTrack(draft, id)) { onTracks(draft, (told) => shiftClips(draft, [id], { by: by(T, arrives) }, told)); continue; }
+      const at = tidy((layer.at ?? 0) + by(T, arrives));
       if (at) draft.layer(id).at = at; else delete (draft.layer(id) as Partial<Layer>).at;
     }
   },
@@ -332,7 +345,7 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     if (!scene) return;
     const after = new Scene(draft.film);
     for (const { layer, start } of moving) {
-      const at = tidy(start - draft.zeroOf(draft.parentOf(layer.id)));
+      const at = tidy(draft.timeIn(draft.parentOf(layer.id), start));
       if (at) layer.at = at; else delete layer.at;
       keepPose(draft, layer, scene, after, start);
     }
@@ -361,10 +374,11 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     const time = (name: 'from' | 'to') => (edit[name] === undefined ? {} : { [name]: readTime(draft.film, edit[name], name) });
     if (clips.length) onTracks(draft, (told) => { for (const id of clips) trimClip(draft, id, { ...time('from'), ...time('to'), ripple: !!edit.ripple, alone: !!edit.alone }, told); });
     for (const id of others) {
-      const [start, whole] = [draft.startOf(id), draft.lengthOf(id)];
-      const from = edit.from === undefined ? start : readTime(draft.film, edit.from, 'from');
-      const to = edit.to === undefined ? start + whole : readTime(draft.film, edit.to, 'to');
       const layer = draft.peek(id);
+      const [start, whole] = [layer.at ?? 0, draft.lengthOf(id)];
+      const own = (name: 'from' | 'to') => draft.timeIn(draft.parentOf(id), readTime(draft.film, edit[name], name));
+      const from = edit.from === undefined ? start : own('from');
+      const to = edit.to === undefined ? start + whole : own('to');
       if (typeof layer.lands === 'number' && layer.lands >= 0) throw new EditError(`${id} starts by where it lands, so it cannot be trimmed. Change its length`);
       if (to - from < 1) throw new EditError(`${id} would have no length: from ${tidy(from)} to ${tidy(to)}`);
       const by = tidy(from - start);
@@ -443,6 +457,7 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     if (onTrack(draft, id)) { onTracks(draft, () => openCompound(draft, id)); return; }
     const plain = Object.keys(group).filter((k) => !['id', 'type', 'layers', 'at', 'length', 'note', 'skip', 'track', 'steady'].includes(k));
     if (plain.length) draft.notes.push(`${id} had ${plain.join(', ')}, which the layers no longer get`);
+    if (isBent(group)) throw new EditError(`${id} plays at another speed, which its layers cannot take along. Give it its own speed back first: {"speed": "${id}", "by": 1}`);
     const [start, skip] = [group.at ?? 0, skipOf(group)];
     const siblings = draft.list(draft.parentOf(id));
     siblings.splice(siblings.findIndex((l) => l.id === id), 1, ...(group.layers ?? []).flatMap((l) => {
@@ -464,7 +479,7 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     if (ids.length > 1 && edit.as !== undefined) throw new EditError('"as" names the later half of one layer, not of several');
     if (ids.some((id) => onTrack(draft, id) || isTrack(draft.peek(id)))) { onTracks(draft, () => splitClips(draft, ids, edit)); return; }
     clipsOnly(edit, 'split', ids, ['alone']);
-    for (const id of ids) divide(draft, id, edit.T !== undefined ? tidy(readTime(draft.film, edit.T, 'T') - draft.startOf(id)) : readTime(draft.film, edit.at, 'at'), edit.as);
+    for (const id of ids) divide(draft, id, edit.T !== undefined ? tidy(draft.timeIn(draft.parentOf(id), readTime(draft.film, edit.T, 'T')) - (draft.peek(id).at ?? 0)) : readTime(draft.film, edit.at, 'at'), edit.as);
   },
 
   /** A piece of a file, or a new layer, put on the tracks. */
@@ -474,6 +489,12 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
   roll(draft, edit) { onTracks(draft, () => rollCut(draft, edit)); },
   slip(draft, edit) { onTracks(draft, () => slipClip(draft, edit)); },
   slide(draft, edit) { onTracks(draft, () => slideClip(draft, edit)); },
+
+  /** How fast a clip or a layer plays what is in it. */
+  speed(draft, edit) { onTracks(draft, (told) => changeSpeed(draft, edit, told)); },
+  freeze(draft, edit) { onTracks(draft, (told) => freeze(draft, edit, told)); },
+  /** How a clip takes over from the one before it. */
+  transition(draft, edit) { onTracks(draft, () => setTransition(draft, edit)); },
 
   draw(draft, edit) {
     only(edit, 'draw', ['at', 'T', 'svg', 'use']);
@@ -485,7 +506,7 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     const id = draft.find(name);
     const layer = draft.layer(id);
     if (layer.type !== 'cels') throw new EditError(`${id} is a ${layer.type} layer; only a cels layer holds drawings`);
-    const at = tidy(edit.T !== undefined ? readTime(draft.film, edit.T, 'T') - draft.startOf(id) : readTime(draft.film, edit.at ?? 0, 'at'));
+    const at = tidy(edit.T !== undefined ? draft.timeIn(draft.parentOf(id), readTime(draft.film, edit.T, 'T')) - (layer.at ?? 0) : readTime(draft.film, edit.at ?? 0, 'at'));
     const cels = openCels(layer.cels);
     let svg = edit.svg;
     if (edit.use !== undefined) {
@@ -511,7 +532,7 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     only(edit, 'film', []);
     const changes = edit.film as Record<string, unknown>;
     if (typeof changes !== 'object' || changes === null) throw new EditError('film needs an object such as {"length": 8000, "background": "#101014"}');
-    const names = ['name', 'width', 'height', 'fps', 'length', 'background', 'values', 'shutter', 'brand', 'plan'];
+    const names = ['name', 'width', 'height', 'fps', 'length', 'background', 'values', 'shutter', 'loudness', 'brand', 'plan'];
     // The rest may speak of frames and of values, whichever was written first.
     const early = (name: string) => ['fps', 'values'].indexOf(name) >>> 0;
     for (const [name, value] of Object.entries(changes).sort(([a], [b]) => early(a) - early(b))) {
@@ -532,6 +553,7 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
           film.values = next;
           break;
         }
+        case 'loudness': { if (value !== null && !(Number(value) >= -40 && Number(value) <= -5)) throw new EditError('film.loudness is how loud a finished file is, from -40 to -5 LUFS: -14 for the web, -16 for podcasts, -23 for television. null leaves the sound as it was mixed'); film.loudness = value === null ? null : Number(value); break; }
         case 'shutter': { const { angle = 180, phase } = (value ?? {}) as { angle?: number; phase?: number }; if (!(angle >= 0 && angle <= 720)) throw new EditError('film.shutter.angle must be from 0 (no motion blur) to 720'); film.shutter = { angle, ...(phase === undefined ? {} : { phase }) }; break; }
         case 'brand': film.brand = value === null ? undefined : { ...film.brand, ...(value as object) }; break;
         case 'plan': film.plan = value === null ? undefined : { ...film.plan, ...(value as object) }; break;
@@ -594,6 +616,25 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     draft.notes.push(`${id} is an adjust layer over everything with ${look.effects.map((e) => e.type).join(', ')}. Its opacity, ${amount}, is how much of the look shows`);
   },
 
+  /** Ready-made effects for sounds. What takes noise out of a recording stays. */
+  treatment(draft, edit) {
+    only(edit, 'treatment', ['on', 'amount']);
+    const name = edit.treatment as string | null;
+    if (name !== null && !TREATMENTS[name]) { const near = closest(String(name), Object.keys(TREATMENTS)); throw new EditError(`There is no treatment "${String(name)}".${near ? ` Did you mean "${near}"?` : ''} There are ${Object.keys(TREATMENTS).join(', ')}`); }
+    if (edit.on === undefined) throw new EditError('Say which sounds or sound tracks it is for, such as {"treatment": "clear voice", "on": "A1"}');
+    if (edit.amount !== undefined && !(Number(edit.amount) > 0 && Number(edit.amount) <= 1)) throw new EditError('amount is from 0 to 1');
+    for (const id of list(edit.on, 'treatment: on').map((one) => draft.find(one))) {
+      const layer = draft.peek(id);
+      if (!isHeard(layer)) {
+        const sounds = typeof layer.link === 'string' ? [...walk(draft.film.layers)].filter((w) => w.layer.link === layer.link && w.layer.type === 'sound').map((w) => w.layer.id) : [];
+        throw new EditError(`${id} is seen, not heard. ${sounds.length ? `Its sound is ${sounds.join(' and ')}` : 'A treatment is for a sound, a sound track or a group of sounds'}`);
+      }
+      const effects = treated(layer.effects ?? [], name, Number(edit.amount ?? 1));
+      setProperties(draft, id, { effects: effects.length ? effects : null });
+      if (name !== null) draft.notes.push(`${id} has ${effects.map((e) => e.type).join(', ')} now, in this order`);
+    }
+  },
+
   unmark(draft, edit) {
     only(edit, 'unmark', []);
     const names = Array.isArray(edit.unmark) ? edit.unmark : [edit.unmark];
@@ -641,6 +682,7 @@ export function applyEdits(film: Film, edits: unknown): Outcome {
     attempt(where, () => ACTIONS[verb](draft, edit));
   }
   attempt('', () => settle(draft));
+  attempt('', () => { for (const id of draft.touched) if (draft.ids.has(id)) { const { clock, speed } = draft.peek(id); if (clock !== undefined && speed !== undefined) throw new EditError(`${id} has a clock and a speed, and both say how its time runs. Set one of them to null`); } });
   fitFilm(draft);
   if (draft.film.layers !== film.layers) { const before = outOfStep(film); for (const [id, by] of outOfStep(draft.film)) if (before.get(id) !== by) draft.notes.push(`${id} is now out of step: it is heard ${Math.abs(by)} ms ${by > 0 ? 'after' : 'before'} its picture`); }
   // What something uses can neither go nor become something else.

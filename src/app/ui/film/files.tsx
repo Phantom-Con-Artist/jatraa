@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as Press } from 'react';
-import { skipOf, walk, type Film, type Media } from '../../../film/format.ts';
+import { walk, type Film, type Media } from '../../../film/format.ts';
+import { coverOf } from '../../../film/pace.ts';
 import { useCanvas, useSize } from '../hooks.ts';
 import { Button, Icon, Item, type IconName } from './bits.tsx';
 import { carry } from './carry.ts';
@@ -25,8 +26,8 @@ export function usesOf(film: Film): Map<string, Use[]> {
   const families = new Map((film.media ?? []).flatMap((m) => (m.family ? [[m.family, m.id]] : [])));
   const note = (id: unknown, use: Use) => { if (typeof id === 'string' && id) uses.set(id, [...(uses.get(id) ?? []), use]); };
   for (const { layer } of walk(film.layers)) {
-    const from = skipOf(layer);
-    note(layer.src, { layer: layer.id, from, to: from + (layer.length ?? film.length), ...(layer.link ? { link: String(layer.link) } : {}) });
+    const [from, to] = coverOf(layer, 0, layer.length ?? film.length);
+    note(layer.src, { layer: layer.id, from, to, ...(layer.link ? { link: String(layer.link) } : {}) });
     if (layer.type === 'text') note(families.get(String(layer.font)), { layer: layer.id, from: 0, to: 0 });
     for (const effect of layer.effects ?? []) note(effect.src, { layer: layer.id, from: 0, to: 0 });
   }

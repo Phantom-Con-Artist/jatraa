@@ -75,7 +75,8 @@ function Graph({ film, layer, line, span, width, keys }: { film: Film; layer: st
   const svg = useRef<SVGSVGElement>(null);
   const { scene } = screen;
   const place = scene?.places.get(layer);
-  const start = place ? scene!.filmTime(place, 0) : 0;
+  const when = (t: number): number => (place ? scene!.filmTime(place, t) : t);
+  const start = when(0);
   const name = line.address.slice(layer.length + 1);
   const read = (T: number): number => { try { return place ? Number(scene!.valueAt(place, name, T)) : 0; } catch { return 0; } };
   const samples = useMemo(() => {
@@ -87,7 +88,7 @@ function Graph({ film, layer, line, span, width, keys }: { film: Film; layer: st
   const [low, high] = [Math.min(...values), Math.max(...values)];
   const pad = (high - low || 1) * 0.18;
   const [bottom, top] = [low - pad, high + pad];
-  const X = (t: number) => (start + t - span.from) * span.px;
+  const X = (t: number) => (when(t) - span.from) * span.px;
   const Y = (v: number) => height - ((v - bottom) / (top - bottom)) * height;
   const step = 10 ** Math.floor(Math.log10((top - bottom) / 3)) || 1;
   const grid = Array.from({ length: Math.min(12, Math.ceil((top - bottom) / step) + 1) }, (_, i) => (Math.ceil(bottom / step) + i) * step).filter((v) => v < top);
@@ -98,7 +99,7 @@ function Graph({ film, layer, line, span, width, keys }: { film: Film; layer: st
     let result: ReturnType<typeof changeKeys> | null = null;
     drag(event, {
       move: (dx, dy, e) => {
-        const t = e.shiftKey ? key.t : Math.round((start + key.t + dx / span.px) / player.frame) * player.frame - start;
+        const t = e.shiftKey ? key.t : ((T: number) => (place ? scene!.localAt(place, T) : T))(Math.round((when(key.t) + dx / span.px) / player.frame) * player.frame);
         const v = Number((Number(key.v) - (dy / height) * (top - bottom)).toFixed(3));
         result = changeKeys(film, [own], (k) => ({ ...k, t, v }));
         draft(result.edits);
@@ -106,7 +107,7 @@ function Graph({ film, layer, line, span, width, keys }: { film: Film; layer: st
       },
       end: () => { if (result) void edit(result.edits, `Key of ${line.address}`); },
       cancel: () => { draft(null); view.set({ keys: [own] }); },
-      click: () => { player.pause(); player.seek(start + key.t); },
+      click: () => { player.pause(); player.seek(when(key.t)); },
     });
   };
   /** Handles belong to the key a movement arrives at. */

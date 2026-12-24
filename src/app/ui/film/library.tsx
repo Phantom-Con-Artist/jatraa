@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { applyEdits, type Edit } from '../../../film/edit.ts';
-import { skipOf, type Film } from '../../../film/format.ts';
+import type { Film } from '../../../film/format.ts';
+import { filmTime, innerOf, lifeIn, type Inner } from '../../../film/pace.ts';
 import { LOOKS } from '../../../film/library/looks.ts';
 import { MOVES, type Move } from '../../../film/library/moves.ts';
 import { Button, Icon } from './bits.tsx';
-import { NumberField } from './fields.tsx';
+import { NumberField, Slider } from './fields.tsx';
 import { Fold } from './inspector.tsx';
 import { player, useRest } from './player.ts';
 import { draft, edit, findLayer, useFilm, view } from './store.ts';
@@ -74,21 +75,19 @@ export function Moves() {
 const move = (n: number) => (n ? '' : 'Select a layer, then rest on a movement to see it on your film. Camera movements need no selection.');
 
 function life(film: Film, id: string): { from: number; to: number } {
-  const visit = (layers: Film['layers'], from: number, to: number): { from: number; to: number } | null => {
+  const visit = (layers: Film['layers'], outer: Inner): { from: number; to: number } | null => {
     for (const l of layers) {
-      const start = from + (l.at ?? 0);
-      const end = l.length === undefined ? to : Math.min(to, start + l.length);
-      if (l.id === id) return { from: start, to: end };
-      const inside = l.layers && visit(l.layers, start - skipOf(l), end);
-      if (inside) return { from: Math.max(start, inside.from), to: inside.to };
+      if (l.id === id) { const [from, to] = lifeIn(outer, l); return { from: Math.max(outer.open[0], from), to: Math.min(outer.open[1], to) }; }
+      const inside = l.layers && visit(l.layers, innerOf(outer, l));
+      if (inside) return inside;
     }
     return null;
   };
-  return visit(film.layers, 0, film.length) ?? { from: 0, to: film.length };
+  return visit(film.layers, filmTime(film.length)) ?? { from: 0, to: film.length };
 }
 
 /** Plays edits that are only tried, and puts everything back afterwards. */
-function useTrial() {
+export function useTrial() {
   const was = useRef<{ T: number; range: [number, number] | null; playing: boolean } | null>(null);
   const timer = useRef(0);
   const stop = () => {
@@ -127,7 +126,7 @@ export function Looks() {
   useEffect(() => () => draft(null), []);
   return (
     <>
-      <div className="property"><label>strength</label><input type="range" aria-label="Strength of the look" min={0} max={1} step={0.01} disabled={!now} value={now ? amount : 1} onChange={(event) => draft([{ look: now, amount: Number(event.target.value) }])} onPointerUp={(event) => void edit([{ look: now, amount: Number(event.currentTarget.value) }], `Strength of ${now}`)} onKeyUp={(event) => void edit([{ look: now, amount: Number(event.currentTarget.value) }], `Strength of ${now}`, 'look')} /><small>{Math.round(amount * 100)}%</small></div>
+      <div className="property"><label>strength</label><Slider label="Strength of the look" disabled={!now} value={now ? amount : 1} onTry={(to) => draft([{ look: now, amount: to }])} onSet={(to, nudged) => void edit([{ look: now, amount: to }], `Strength of ${now}`, nudged ? 'look' : undefined)} /><small>{Math.round(amount * 100)}%</small></div>
       <div className="looks" onPointerLeave={() => draft(null)}>
         <button type="button" className="look" aria-pressed={!now} onClick={() => { if (now) void edit([{ look: null }], 'No look'); }} onPointerEnter={() => draft(now ? [{ look: null }] : null)}><Shot film={plain} T={T} width={132} rank={3} /><span>none</span></button>
         {LOOK_KINDS.flatMap((kind) => Object.entries(LOOKS).filter(([, l]) => l.kind === kind)).map(([name, l]) => (

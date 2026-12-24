@@ -102,32 +102,41 @@ export interface Film {
   values?: Record<string, Animated>;
   /** Motion blur, as on a film camera: the share of a turn the shutter is open, and when it opens. */
   shutter?: { angle?: number; phase?: number };
+  /** How loud its sound is in a finished file, in LUFS. Null leaves it as it was mixed; without it, it is -14. */
+  loudness?: number | null;
   /** Rules that edits and checks must respect. */
   brand?: { colors?: string[]; fonts?: string[]; locked?: string[]; notes?: string };
   /** The idea in words: brief, direction, storyboard. Agents keep it up to date. */
   plan?: Record<string, unknown>;
 }
 
-export type Kind = 'number' | 'color' | 'paint' | 'path' | 'text' | 'choice' | 'flag' | 'code' | 'media' | 'object';
+export type Kind = 'number' | 'color' | 'paint' | 'path' | 'text' | 'choice' | 'flag' | 'code' | 'media' | 'curve' | 'object';
 export interface Spec {
   kind: Kind;
   /** The value when nothing is set. */
   rest: unknown;
   about: string;
-  unit?: 'px' | '°' | '×' | 'ms' | 'em' | 'dB' | 'Hz' | '';
+  unit?: 'px' | '°' | '×' | 'ms' | 's' | 'em' | 'dB' | 'Hz' | 'oct' | ': 1' | '';
   min?: number; max?: number; step?: number;
   options?: readonly string[];
   /** Cannot change over time. */
   still?: boolean;
+  /** Can have keys, but neither a rule nor a value of the film: something has to be worked out from all of it at once. */
+  keyed?: boolean;
   /** Which part of the properties panel it belongs to. */
   group?: string;
   /** What 0 stands for, when it is not simply nothing. */
   zero?: string;
+  /** Of a curve: what lies along its bottom. */
+  over?: 'light' | 'level' | 'hue' | 'strength';
 }
 
 const number = (rest: number, unit: Spec['unit'], about: string, more: Partial<Spec> = {}): Spec => ({ kind: 'number', rest, unit, about, ...more });
 const choice = (rest: string, options: readonly string[], about: string, more: Partial<Spec> = {}): Spec => ({ kind: 'choice', rest, options, about, still: true, ...more });
 const share = (rest: number, about: string, more: Partial<Spec> = {}) => number(rest, '', about, { min: 0, max: 1, step: 0.01, ...more });
+const decibels = (rest: number, about: string, min: number, max: number, more: Partial<Spec> = {}) => number(rest, 'dB', about, { min, max, step: 0.5, ...more });
+const hertz = (rest: number, about: string, more: Partial<Spec> = {}) => number(rest, 'Hz', about, { min: 20, max: 20_000, step: 10, ...more });
+const curve = (over: Spec['over'], min: number, max: number, about: string): Spec => ({ kind: 'curve', rest: null, over, min, max, about, still: true });
 
 export const PINS = ['center', 'top', 'bottom', 'left', 'right', 'top-left', 'top-right', 'bottom-left', 'bottom-right'] as const;
 export const BLENDS = ['normal', 'add', 'screen', 'multiply', 'overlay', 'soft-light', 'hard-light', 'lighten', 'darken', 'difference', 'color', 'luminosity'] as const;
@@ -162,7 +171,43 @@ export const COMMON: Record<string, Spec> = {
   locked: { kind: 'flag', rest: false, about: 'agents may not change it', still: true, group: 'layer' },
   note: { kind: 'text', rest: '', about: 'what it is for', still: true, group: 'layer' },
   link: { kind: 'text', rest: '', about: 'clips on tracks with the same word here belong together, such as a picture and its sound: they are moved, trimmed and split as one', still: true, group: 'layer' },
+  transition: { kind: 'object', rest: null, about: 'of a clip on a track: how it takes over from the clip before it, or comes when there is none. See transition', still: true, group: 'transition' },
+  ending: { kind: 'object', rest: null, about: 'the same for its end, where no other clip takes over', still: true, group: 'transition' },
   copies: { kind: 'object', rest: null, about: 'repeats the layer, see copies', still: true, group: 'copies' },
+};
+
+/** Ways in which one clip becomes the next. */
+export const PASSAGES = ['dissolve', 'dip', 'flash', 'blur', 'wipe', 'iris', 'clock', 'ink', 'push', 'slide', 'reveal', 'zoom', 'whip', 'pixels', 'glitch'] as const;
+export type Passage = (typeof PASSAGES)[number];
+/** Fields of `transition` and `ending`. Sounds only have a length and a place. */
+export const TRANSITION: Record<string, Spec> = {
+  type: choice('dissolve', PASSAGES, 'how one picture becomes the other'),
+  length: number(500, 'ms', 'how long it takes', { min: 1, still: true }),
+  align: choice('center', ['center', 'before', 'after'], 'where it lies: around the cut, before it, or after it'),
+  angle: number(0, '°', 'which way it goes: 0 to the right, 90 down', { still: true }),
+  softness: number(60, 'px', 'of the edge', { min: 0, still: true }),
+  color: { kind: 'color', rest: '#000000', about: 'what it goes through. A flash is white unless this is set', still: true },
+  size: number(120, 'px', 'of the patches', { min: 2, still: true }),
+  count: number(1, '', 'so many edges side by side, as with blinds', { min: 1, max: 100, step: 1, still: true }),
+  x: number(0, 'px', 'its middle, from that of the picture', { still: true }), y: number(0, 'px', 'below the middle', { still: true }),
+};
+/** What each kind of transition is, and which of the fields say more about it. */
+export const PASSAGE_NOTES: Record<Passage, { about: string; uses: string[] }> = {
+  dissolve: { about: 'one fades into the other: time has passed, or a thought goes on', uses: [] },
+  dip: { about: 'fades through a colour: the end of a chapter', uses: ['color'] },
+  flash: { about: 'burns out in light and comes back', uses: ['color'] },
+  blur: { about: 'out of focus and back', uses: ['size'] },
+  wipe: { about: 'an edge uncovers the new picture', uses: ['angle', 'softness', 'count'] },
+  iris: { about: 'a circle opens', uses: ['x', 'y', 'softness'] },
+  clock: { about: 'an edge turns around like the hand of a clock', uses: ['x', 'y', 'softness'] },
+  ink: { about: 'uncovers it in ragged patches, like ink that spreads', uses: ['size'] },
+  push: { about: 'the new picture pushes the old one out', uses: ['angle'] },
+  slide: { about: 'the new picture slides over the old one', uses: ['angle'] },
+  reveal: { about: 'the old picture slides away from the new one', uses: ['angle'] },
+  zoom: { about: 'flies through the old picture into the new one', uses: ['x', 'y'] },
+  whip: { about: 'the camera is torn around from one to the other', uses: ['angle'] },
+  pixels: { about: 'breaks into squares and comes together again', uses: ['size'] },
+  glitch: { about: 'the picture tears for a moment, as with a bad signal', uses: [] },
 };
 
 /** Fields of `copies`. Every number can be animated. */
@@ -194,7 +239,8 @@ const FONT: Record<string, Spec> = {
   strokeWidth: number(0, 'px', 'outline width', { min: 0, group: 'look' }),
 };
 
-const SKIP = (about: string, group = 'time') => number(0, 'ms', about, { min: 0, still: true, group });
+const SKIP = (about: string, group = 'time') => number(0, 'ms', about, { min: 0, still: true, keyed: true, group });
+const SPEED: Record<string, Spec> = { speed: number(1, '×', 'how fast it plays: 2 twice as fast, 0.5 slow motion, 0 stands still, -1 backwards. Keys make a ramp. The edit "speed" also fits the length and the sound', { min: -100, max: 100, step: 0.05, keyed: true, group: 'time' }) };
 const SIZED = (width: number, height: number): Record<string, Spec> => ({
   width: number(width, 'px', 'width', { min: 0, group: 'shape', ...(!width && { zero: 'auto' }) }),
   height: number(height, 'px', 'height', { min: 0, group: 'shape', ...(!height && { zero: 'auto' }) }),
@@ -203,9 +249,12 @@ const SIZED = (width: number, height: number): Record<string, Spec> => ({
 export const TYPES = {
   group: {
     ...SIZED(0, 0), clip: { kind: 'flag', rest: false, about: 'cuts off what leaves its width and height', still: true, group: 'shape' }, radius: number(0, 'px', 'of the corners it cuts to', { min: 0, group: 'shape' }), sort: choice('order', ['order', 'depth'], 'depth draws far layers first', { group: 'layer' }),
-    skip: SKIP('starts this far into its content'),
+    skip: SKIP('starts this far into its content'), ...SPEED,
     track: choice('', ['', 'picture', 'sound'], 'makes the group a track: what is in it are clips, which follow one another on whole frames and never overlap', { group: 'layer' }),
     steady: { kind: 'flag', rest: false, about: 'of a track: it stays as it is when time is put in or taken out elsewhere, as music should', still: true, group: 'layer' },
+    gain: number(0, 'dB', 'loudness of all that is heard in it', { min: -80, max: 24, group: 'sound' }),
+    pan: number(0, '', 'of all that is heard in it: -1 left, 1 right', { min: -1, max: 1, step: 0.01, group: 'sound' }),
+    duck: number(0, 'dB', 'voices and effects elsewhere push all that is heard in it down by up to this much', { min: 0, still: true, group: 'sound' }),
   },
   text: FONT,
   shape: {
@@ -237,7 +286,8 @@ export const TYPES = {
   video: {
     src: { kind: 'media', rest: '', about: 'media id', still: true, group: 'shape' },
     ...SIZED(0, 0), fit: choice('cover', ['cover', 'contain', 'fill'], 'how the picture fills its width and height', { group: 'shape' }), radius: number(0, 'px', 'of the corners', { min: 0, group: 'shape' }),
-    skip: SKIP('starts this far into the clip'),
+    skip: SKIP('starts this far into the clip'), ...SPEED,
+    between: choice('nearest', ['nearest', 'mix'], 'in slow motion: shows each picture until the next, or mixes the two', { group: 'time' }),
   },
   cels: {
     ...SIZED(1000, 1000),
@@ -248,14 +298,14 @@ export const TYPES = {
     ...SIZED(0, 0),
     code: { kind: 'code', rest: '', about: 'GLSL: vec4 paint(vec2 p, vec2 uv, float t) returning linear colour. p is in film pixels from the centre', still: true, group: 'shape' },
     values: { kind: 'object', rest: {}, about: 'numbers and colours the code reads as uniforms; they can be animated', still: true, group: 'shape' },
-    skip: SKIP('its t begins this far in'),
+    skip: SKIP('its t begins this far in'), ...SPEED,
   },
   web: {
     ...SIZED(0, 0),
     html: { kind: 'code', rest: '', about: 'HTML and CSS. CSS animations follow the film’s time', still: true, group: 'shape' },
     component: { kind: 'text', rest: '', about: 'instead of html: a .tsx or .ts file in the film’s code folder, React or Remotion', still: true, group: 'shape' },
     values: { kind: 'object', rest: {}, about: 'props for the component; they can be animated', still: true, group: 'shape' },
-    skip: SKIP('starts this far into its animation'),
+    skip: SKIP('starts this far into its animation'), ...SPEED,
   },
   adjust: {},
   camera: {
@@ -273,7 +323,8 @@ export const TYPES = {
     pitch: number(0, 'Hz', 'of a swell or drone; 0 is its usual one', { min: 0, still: true, group: 'sound', zero: 'usual' }),
     gain: number(0, 'dB', 'loudness', { min: -80, max: 24, group: 'sound' }),
     pan: number(0, '', '-1 left, 1 right', { min: -1, max: 1, step: 0.01, group: 'sound' }),
-    skip: SKIP('starts this far into the sound', 'sound'),
+    skip: SKIP('starts this far into the sound', 'sound'), ...SPEED,
+    keepPitch: { kind: 'flag', rest: true, about: 'at another speed it stays as high as it was; false lets it rise and fall like a tape', still: true, group: 'sound' },
     fadeIn: number(0, 'ms', 'rises from silence', { min: 0, still: true, group: 'sound' }),
     fadeOut: number(0, 'ms', 'falls to silence', { min: 0, still: true, group: 'sound' }),
     duck: number(0, 'dB', 'other sounds of role voice or effect push this one down by up to this much', { min: 0, still: true, group: 'sound' }),
@@ -316,10 +367,15 @@ export const EFFECTS: Record<string, { about: string; params: Record<string, Spe
     about: 'colour grading: first correct, then create. Works in linear light',
     params: {
       exposure: number(0, '', 'in stops', { min: -5, max: 5, step: 0.05 }),
-      temperature: number(0, '', 'above 0 is warmer', { min: -100, max: 100 }), tint: number(0, '', 'above 0 is more magenta', { min: -100, max: 100 }),
+      temperature: number(0, '', 'above 0 is warmer; ±30 is much', { min: -200, max: 200 }), tint: number(0, '', 'above 0 is more magenta', { min: -200, max: 200 }),
       black: share(0, 'output level of black'), white: share(1, 'output level of white'),
       contrast: number(1, '', 'around middle grey', { min: 0.25, max: 4, step: 0.01 }),
-      curve: { kind: 'object', rest: null, about: 'tone curve [[0,0],…,[1,1]] on linear brightness', still: true },
+      curve: curve('light', 0, 4, 'tone curve [[0,0],…,[1,1]] on linear brightness'),
+      curveAll: curve('level', 0, 1, 'red, green and blue together, as levels on a scope: [[0,0],[0.25,0.18],[0.75,0.83],[1,1]] is an S'),
+      curveRed: curve('level', 0, 1, 'red alone'), curveGreen: curve('level', 0, 1, 'green alone'), curveBlue: curve('level', 0, 1, 'blue alone'),
+      curveHueHue: curve('hue', -180, 180, 'by hue: turns it by so many degrees. [[29,0],[55,8],[105,0]] turns only oranges; hues as in oklch()'),
+      curveHueSat: curve('hue', 0, 4, 'by hue: strength, 1 as it is'), curveHueLight: curve('hue', -1, 1, 'by hue: added lightness'),
+      curveLightSat: curve('light', 0, 4, 'by lightness: strength of the colours, 1 as it is'), curveSatSat: curve('strength', 0, 4, 'by strength: strength of the colours, 1 as it is'),
       ...WHEEL('shadows'), ...WHEEL('midtones'), ...WHEEL('highlights'), ...WHEEL('overall'),
       balance: number(0, '', 'moves the borders between shadows, midtones and highlights', { min: -1, max: 1, step: 0.01 }), blend: share(0.5, 'softens those borders'),
       ...Object.fromEntries(Object.keys(HUES).flatMap((hue) => [
@@ -333,17 +389,82 @@ export const EFFECTS: Record<string, { about: string; params: Record<string, Spe
   lut: { about: 'a look from a .cube file', params: { src: { kind: 'media', rest: '', about: 'media id of the file', still: true }, amount: share(1, 'how much'), takes: choice('sRGB', ['sRGB', 'ACEScct'], 'what the file was made for: sRGB, or ACEScct, which also holds light brighter than white', { still: true }) } },
 };
 
+/** What every effect has besides its own settings: on which part of the picture it works, on which colours, and how much. */
+export const PART: Record<string, Spec> = {
+  mix: share(1, 'how much of the effect counts: 0 none, 1 all'),
+  mask: choice('none', ['none', 'ellipse', 'rect', 'line', 'path'], 'works only inside this shape. line: above a straight line, as for a sky'),
+  maskX: number(0, 'px', 'its middle, from that of the layer'), maskY: number(0, 'px', 'below the middle of the layer'),
+  maskWidth: number(600, 'px', 'of an ellipse or rect', { min: 0 }), maskHeight: number(600, 'px', 'of an ellipse or rect', { min: 0 }),
+  maskScale: number(1, '×', 'its size', { min: 0, step: 0.01 }), maskRotation: number(0, '°', 'clockwise'),
+  maskPath: { kind: 'path', rest: '', about: 'for mask "path": an SVG path around its middle; keys morph it' },
+  maskSoftness: number(80, 'px', 'how gradual its edge is', { min: 0 }),
+  maskInvert: { kind: 'flag', rest: false, about: 'works outside the shape instead', still: true },
+  pick: { kind: 'color', rest: '#00000000', about: 'works only on colours like this one, such as that of a sky or of skin' },
+  pickHue: number(25, '°', 'how far a hue may be from it; 180 takes all', { min: 0, max: 180 }),
+  pickSat: share(0.4, 'how far the strength of a colour may be from it; 1 takes all'),
+  pickLight: share(1, 'how far the lightness may be from it; 1 takes all'),
+  pickSoftness: share(0.4, 'how gradual these borders are'),
+  pickBlur: number(0, 'px', 'softens the selection', { min: 0 }),
+  pickInvert: { kind: 'flag', rest: false, about: 'works on all other colours instead', still: true },
+};
+/** Effects on a sound, or on all that is on a sound track. They too run in order. From the first reverb or echo on they hear it with its loudness and fades, and ring on past its end. */
+export const SOUND_EFFECTS: Record<string, { about: string; params: Record<string, Spec> }> = {
+  denoise: {
+    about: 'takes away steady noise: hiss, a fan, traffic far off. It learns the noise from the quiet moments of the file, so it works on each clip by itself',
+    params: { amount: decibels(12, 'how far the noise goes down. More than 20 can sound hollow', 0, 40), threshold: decibels(0, 'above 0 it takes more for noise, below 0 less', -12, 12) },
+  },
+  dehum: { about: 'takes away the hum of mains power and its overtones', params: { at: number(50, 'Hz', 'of the hum: 50 in most of the world, 60 in the Americas', { min: 40, max: 70, step: 0.1, still: true }), amount: decibels(30, 'how far it goes down', 0, 60), overtones: number(8, '', 'how many of them', { min: 1, max: 20, step: 1, still: true }) } },
+  gate: { about: 'turns the sound down while nothing happens, such as breath and room between words', params: { threshold: decibels(-45, 'what is quieter is turned down', -90, 0), amount: decibels(18, 'by how much', 0, 80), attack: number(2, 'ms', 'how fast it opens', { min: 0.1, max: 200, step: 0.1 }), hold: number(120, 'ms', 'stays open that long', { min: 0, max: 2000, still: true }), release: number(200, 'ms', 'how slowly it closes', { min: 5, max: 3000 }) } },
+  eq: {
+    about: 'tone: louder or quieter low, middle and high parts',
+    params: {
+      cutLow: hertz(0, 'takes away all that is lower: 80 for a voice. 0 is off', { min: 0, max: 2000, zero: 'off' }),
+      low: decibels(0, 'all low parts: weight', -24, 24), lowAt: hertz(110, 'below which they are', { max: 1000 }),
+      lowMid: decibels(0, 'around one place: 250 to 400 Hz is mud and warmth', -24, 24), lowMidAt: hertz(300, 'where'), lowMidWidth: number(1, 'oct', 'how wide, in octaves', { min: 0.1, max: 4, step: 0.1 }),
+      highMid: decibels(0, 'around another place: 2 to 5 kHz is clearness of speech', -24, 24), highMidAt: hertz(3000, 'where'), highMidWidth: number(1, 'oct', 'how wide, in octaves', { min: 0.1, max: 4, step: 0.1 }),
+      high: decibels(0, 'all high parts: air', -24, 24), highAt: hertz(9000, 'above which they are', { min: 1000 }),
+      cutHigh: hertz(0, 'takes away all that is higher. 0 is off', { min: 0, zero: 'off' }),
+    },
+  },
+  deesser: { about: 'softens sharp s and sh', params: { amount: decibels(6, 'by how much at most', 0, 24), at: hertz(5500, 'above which they are', { min: 2000, max: 12_000 }) } },
+  compressor: {
+    about: 'evens out loud and quiet, so that every word is heard and a sound has more body',
+    params: { threshold: decibels(-24, 'what is louder is held back', -70, 0), ratio: number(3, ': 1', 'how much: 3 lets through a third of what goes over', { min: 1, max: 30, step: 0.1 }), attack: number(8, 'ms', 'how fast. Slower lets beats through', { min: 0.1, max: 300, step: 0.1 }), release: number(140, 'ms', 'how slowly it lets go', { min: 5, max: 3000 }), knee: decibels(8, 'how gradually it begins', 0, 40), gain: decibels(0, 'added afterwards', -24, 36) },
+  },
+  drive: { about: 'overtones, as of an old amplifier: a little is warmth, much of it a broken speaker', params: { amount: decibels(8, 'how hard', 0, 40) } },
+  stereo: { about: 'how far apart left and right are', params: { width: number(1, '×', '0 both the same, 1 as it is, 2 wide', { min: 0, max: 2, step: 0.05 }) } },
+  echo: { about: 'repeats, quieter each time', params: { time: number(350, 'ms', 'from one to the next', { min: 1, max: 4000, still: true }), repeat: number(0.35, '', 'how loud each is against the one before', { min: 0, max: 0.95, step: 0.01, still: true }), amount: share(0.3, 'how loud the first is'), tone: share(0.5, '0 dull, 1 as clear as the sound itself', { still: true }), sides: { kind: 'flag', rest: false, about: 'they go from side to side', still: true } } },
+  reverb: { about: 'the room around a sound', params: { seconds: number(1.4, 's', 'until it has died away: 0.4 a living room, 1.4 a hall, 5 a cathedral', { min: 0.1, max: 12, step: 0.1, still: true }), amount: share(0.2, 'how much of it is heard'), size: share(0.5, 'of the room', { still: true }), before: number(15, 'ms', 'until it answers. More keeps a voice in front', { min: 0, max: 300, still: true }), tone: share(0.5, '0 dark, 1 bright', { still: true }) } },
+  limiter: { about: 'nothing gets louder than this', params: { ceiling: decibels(-1, 'the loudest it may be', -40, 0), gain: decibels(0, 'added before, to make it dense', -24, 36) } },
+};
+const MIX = { mix: share(1, 'how much of the effect counts: 0 none, 1 all. In between, the sound as it was is heard along with it') };
+const whole = new Map<string, Record<string, Spec>>();
+/** Everything an effect can be told. */
+export function effectSpecs(type: string): Record<string, Spec> {
+  let specs = whole.get(type);
+  if (!specs) whole.set(type, (specs = type in SOUND_EFFECTS ? { ...SOUND_EFFECTS[type]!.params, ...MIX } : { ...EFFECTS[type]?.params, ...PART }));
+  return specs;
+}
+/** What an effect of either kind is. */
+export const effectNote = (type: string): string => (EFFECTS[type] ?? SOUND_EFFECTS[type])?.about ?? '';
+/** The effects that a layer can have: those for sounds, or those for pictures. */
+export const effectsFor = (layer: Layer): typeof EFFECTS => (isHeard(layer) ? SOUND_EFFECTS : EFFECTS);
+/** Whether an effect leaves some of the picture as it is, by its place or by a colour near it. */
+export const isLocal = (effect: Record<string, unknown>): boolean => (effect.mask ?? 'none') !== 'none' || Number(effect.pickBlur ?? 0) !== 0;
+
 /** The properties a layer of this type can have. */
 export function specsOf(type: LayerType): Record<string, Spec> {
-  if (type === 'sound') return { ...pick('hidden', 'locked', 'note', 'link'), ...TYPES.sound };
+  if (type === 'sound') return { ...pick('hidden', 'locked', 'note', 'link', 'transition', 'ending'), ...TYPES.sound };
   if (type === 'camera') return { ...pick('x', 'y', 'z', 'rotation', 'rotationX', 'rotationY', 'hidden', 'locked', 'note'), ...TYPES.camera };
-  if (type === 'adjust') return pick('opacity', 'matte', 'matteBy', 'hidden', 'locked', 'note', 'link');
+  if (type === 'adjust') return pick('opacity', 'matte', 'matteBy', 'hidden', 'locked', 'note', 'link', 'transition', 'ending');
   return { ...COMMON, ...TYPES[type] };
 }
 const pick = (...names: string[]) => Object.fromEntries(names.map((n) => [n, COMMON[n]!]));
 
 /** Structure rather than properties: handled by the editor itself. */
 export const STRUCTURE = ['id', 'type', 'at', 'length', 'layers', 'effects', 'units'];
+/** How loud a finished file is when nobody says. */
+export const LOUDNESS = -14;
 
 export const isAnimated = (value: unknown): value is { keys?: Key[]; expr?: string; value?: unknown } =>
   typeof value === 'object' && value !== null && !Array.isArray(value) && (Array.isArray((value as { keys?: unknown }).keys) || typeof (value as { expr?: unknown }).expr === 'string');

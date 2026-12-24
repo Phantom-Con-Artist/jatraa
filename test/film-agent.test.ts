@@ -70,6 +70,38 @@ test('an agent makes a film, reads where things are, and proves what it says', a
   assert.ok(file.startsWith(own));
 });
 
+test('an agent is told where things are inside a compound clip that is trimmed and plays faster', async () => {
+  const { agent } = studio();
+  const { call } = agent('Claude Code');
+  await call('film', { create: { name: 'Nested', width: 640, height: 360, length: '10s' } });
+  await call('edit', { edits: [
+    { add: { id: 'V1', type: 'group', track: 'picture' } }, { add: { id: 'red', type: 'shape', width: 640, height: 360, fill: '#aa0000', length: 4000 }, in: 'V1' },
+    { add: { id: 'blue', type: 'shape', width: 640, height: 360, fill: '#0000aa', at: 4000, length: 4000 }, in: 'V1' }, { group: ['red', 'blue'], as: 'scene' },
+    { trim: 'scene', from: 2000, ripple: true }, { speed: 'scene', by: 2, ripple: true },
+  ] });
+  // blue began at 4 s, 2 s were cut off before it, and the rest plays twice as fast.
+  const made = await call('edit', { edits: [{ add: { id: 'label', type: 'text', text: 'Hi', size: 40, at: 4000, length: 1000, x: [[0, -100], [400, 100, 'linear']] }, in: 'scene' }] });
+  assert.match(made, /At 1\.[23]\d* s[\s\S]*label/, made);
+  assert.match(await call('film'), /label  text “Hi” .*1000–1500/);
+});
+
+test('an agent reads the scopes and sees where an effect works', async () => {
+  const { agent } = studio();
+  const { call, refused } = agent('Claude Code');
+  await call('film', { create: { name: 'Scopes', width: 320, height: 180, length: '4s', background: '#808080' } });
+  await call('edit', { edits: [{ add: { id: 'sky', type: 'shape', width: 160, height: 180, x: -80, fill: '#2050c0' } }, { add: { id: 'sun', type: 'shape', width: 80, height: 180, x: 40, fill: '#ffd080', at: 2000 } }, { set: 'sky', grade: { exposure: 1, mask: 'line', maskSoftness: 0 } }] });
+  const seen = await call('look', { as: 'scopes', at: [1000, 3000] });
+  assert.match(seen, /1\.000 s[\s\S]*3\.000 s[\s\S]*\[picture\]|\[picture\][\s\S]*1\.000 s[\s\S]*3\.000 s/);
+  const numbers = await call('measure', { what: 'color', at: 3000 });
+  assert.match(numbers, /On the scopes[\s\S]*bright parts leaning to orange[\s\S]*50% of the picture has a channel at its end/, 'the upper half of the sky and the sun');
+  assert.match(await call('look', { reveal: 'sky.grade', at: 1000 }), /\[picture\]/);
+  assert.match(await refused('look', { reveal: 'sky.glow' }), /sky has no effect "glow"\. It has sky\.grade/);
+  assert.match(await refused('look', { as: 'scopes', at: [0, 500, 1000, 1500, 2000] }), /four|4/);
+  assert.match(await refused('edit', { edits: [{ set: 'sky', grade: { curveAll: [[0, 0], [0.5, 1.4], [1, 1]] } }] }), /sky\.grade\.curveAll: the second number of a point is from 0 to 1, not 1\.4/);
+  assert.match(await refused('edit', { edits: [{ set: 'sky', grade: { maskWidht: 5 } }] }), /Did you mean "mask/);
+  assert.match(await call('library', { about: 'masks' }), /reveal/);
+});
+
 test('a person points at a place in the film, and the agent does what they want there', async () => {
   const { workshop, agent } = studio(true);
   const { member, call, refused } = agent('Claude Code');

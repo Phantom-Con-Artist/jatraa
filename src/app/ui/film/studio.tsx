@@ -4,18 +4,19 @@ import { isTrack } from '../../../film/format.ts';
 import { toast } from '../client.ts';
 import { Button, Divider } from './bits.tsx';
 import { placeAt } from './carry.ts';
-import { addFiles, clipsOf, deeds, put, rippling, type Way } from './deeds.ts';
+import { addFiles, clipsOf, deeds, jointNow, put, rippling, type Way } from './deeds.ts';
 import { Dialogs } from './dialogs.tsx';
 import { usesOf } from './files.tsx';
 import { Inspector } from './inspector.tsx';
 import { spanNow, zoomAll, zoomBy } from './lane.ts';
+import { hearAlone, keepMixing, mixing } from './mixing.ts';
 import { player, type Player } from './player.ts';
 import { PointerMenu } from './pointer-menu.tsx';
 import { holdBefore, letGo, nudge, Preview, redo, startPointing, undo } from './preview.tsx';
 import { magnets, rowsOf, snap } from './rows.ts';
 import { Side } from './side.tsx';
 import { deck, mark, matchFrame, meantPieces, setMarks, showFilm, turn } from './source.ts';
-import { draft, drafting, edit, onAgentStep, select, studio, view } from './store.ts';
+import { draft, drafting, edit, findLayer, measure, onAgentStep, select, studio, view } from './store.ts';
 import { addMarker, setRange, Timeline } from './timeline.tsx';
 import { FilmBar } from './top.tsx';
 import './whereabouts.ts';
@@ -100,11 +101,11 @@ function useFollowing() {
   }, []);
 }
 
-/** Takes away what is chosen: keys, a gap, clips or layers. Clips leave a gap unless it is to be closed. */
+/** Takes away what is chosen: keys, a gap, a transition, clips or layers. Clips leave a gap unless it is to be closed. */
 function removeChosen(close: boolean) {
-  const { keys, selected, gap } = view.get();
+  const { keys, selected, gap, joint } = view.get();
   const film = studio.get().film!;
-  if (keys.length) { const { edits } = changeKeys(film, keys, () => null); view.set({ keys: [] }); if (edits.length) void edit(edits, `Took away ${keys.length === 1 ? 'a key' : `${keys.length} keys`}`); } else if (gap) deeds.closeGap(gap); else if (selected.length) deeds.remove(selected, close);
+  if (keys.length) { const { edits } = changeKeys(film, keys, () => null); view.set({ keys: [] }); if (edits.length) void edit(edits, `Took away ${keys.length === 1 ? 'a key' : `${keys.length} keys`}`); } else if (gap) deeds.closeGap(gap); else if (jointNow(film, joint)) deeds.plain(joint!); else if (selected.length) deeds.remove(selected, close);
 }
 /** J and L change speed as on an editing desk; K stops. */
 function shuttle(of: Player, way: 1 | -1) {
@@ -118,6 +119,34 @@ function bring(way: Way): (() => void) | undefined { const pieces = meantPieces(
 function pick(tool: 'select' | 'blade' | 'trim') {
   if (tool !== 'select' && !studio.get().film!.layers.some(isTrack)) return;
   view.set({ tool, line: null, reading: null, ...(view.get().tool === 'point' ? { about: {} } : {}) });
+}
+
+/** Lets only the sound tracks be heard on which something is selected, or all of them again. */
+function soloChosen() {
+  const film = studio.get().film!;
+  const on = clipsOf(film);
+  const { selected } = view.get();
+  const ids = [...new Set(selected.flatMap((id) => { const own = on.get(id)?.track.id ?? id; return film.layers.some((l) => l.id === own && l.track === 'sound') ? [own] : []; }))];
+  const { solo } = mixing.get();
+  if (!ids.length && !solo.length) { toast('Select a sound track or a clip on it first'); return; }
+  if (!ids.length || ids.every((id) => solo.includes(id))) mixing.set({ solo: [] }); else { mixing.set({ solo: [] }); for (const id of ids) hearAlone(id, true); }
+}
+/** Switches what is selected off, so that it is neither seen nor heard, or on again. */
+function offChosen() {
+  const film = studio.get().film!;
+  const ids = view.get().selected;
+  if (!ids.length) return;
+  const off = ids.some((id) => !findLayer(film, id)?.hidden);
+  void edit(ids.map((id) => ({ set: id, hidden: off })), `${off ? 'Switched off' : 'Switched on'} ${ids.length > 3 ? `${ids.length} layers` : ids.join(', ')}`);
+}
+
+/** Goes to the field with the speed of what is selected, or of the clip under the playhead. */
+function toSpeed() {
+  const ids = deeds.meant();
+  if (!ids.length) return;
+  select(ids);
+  view.set({ tab: 'layer', hidden: { ...view.get().hidden, inspector: false } });
+  requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.inspector [data-name="speed"] input')?.focus());
 }
 
 function useShortcuts() {
@@ -137,7 +166,7 @@ function useShortcuts() {
       if (event.ctrlKey || event.metaKey) {
         run(({
           z: () => (shift ? redo() : undo()), y: redo, d: () => { if (selected.length) deeds.copy(selected); }, e: () => view.set({ dialog: 'export' }),
-          g: () => { if (selected.length) { if (shift) deeds.ungroup(selected.at(-1)!); else deeds.group(selected); } }, k: () => deeds.split(selected), b: () => deeds.split(selected), l: () => deeds.link(selected),
+          g: () => { if (selected.length) { if (shift) deeds.ungroup(selected.at(-1)!); else deeds.group(selected); } }, k: () => deeds.split(selected), b: () => deeds.split(selected), l: () => deeds.link(selected), r: toSpeed, t: () => deeds.fade(selected),
           a: () => select(studio.get().film!.layers.flatMap((l) => (isTrack(l) ? l.layers.map((c) => c.id) : [l.id]))),
           // Words that are marked somewhere in the window are copied as words.
           ...(getSelection()?.toString() ? {} : { c: () => deeds.keep(selected), x: () => deeds.cut(selected) }), v: () => deeds.paste(shift),
@@ -145,7 +174,7 @@ function useShortcuts() {
         return;
       }
       if (alt) { const by = shift ? 10 : 1; run(({ ArrowLeft: () => nudge(-by, 0), ArrowRight: () => nudge(by, 0), ArrowUp: () => nudge(0, -by), ArrowDown: () => nudge(0, by) } as Record<string, () => void>)[key] ?? (event.code === 'KeyX' ? () => { if (filed) setMarks(null, null); else player.set({ range: null }); } : undefined)); return; }
-      if (shift && 'gsl'.includes(key)) { run(({ g: () => view.set({ graph: !view.get().graph }), s: () => view.set({ snapping: !view.get().snapping }), l: () => view.set({ linked: !view.get().linked }) } as Record<string, () => void>)[key]); return; }
+      if (shift && 'gslrm'.includes(key)) { run(({ m: () => keepMixing({ open: !mixing.get().open }), r: () => deeds.still(deeds.meant(), 1000), g: () => view.set({ graph: !view.get().graph }), s: () => view.set({ snapping: !view.get().snapping }), l: () => view.set({ linked: !view.get().linked }) } as Record<string, () => void>)[key]); return; }
       // What these keys write with Shift differs from one keyboard to the next.
       const place = shift ? ({ KeyI: () => own.seek(from ?? 0), KeyO: () => own.seek((until ?? own.length) - own.frame), Digit1: () => view.set({ zoom: null }), Comma: () => { if (selected.length) deeds.nudge(selected, -10); }, Period: () => { if (selected.length) deeds.nudge(selected, 10); }, BracketLeft: () => deeds.trim(deeds.meant(), 'from', !rippling()), BracketRight: () => deeds.trim(deeds.meant(), 'to', !rippling()) } as Record<string, () => void>)[event.code] : undefined;
       if (place) { run(place); return; }
@@ -154,10 +183,11 @@ function useShortcuts() {
         ArrowUp: () => jump(-1), ArrowDown: () => jump(1), F9: bring('insert'), F10: bring('overwrite'), F11: bring('replace'), F12: bring(shift ? 'append' : 'top'), f: () => { if (!matchFrame()) toast(filed ? 'The film does not show this picture' : 'No clip lies under the playhead'); }, q: turn, '?': () => view.set({ dialog: 'shortcuts' }),
         j: () => shuttle(own, -1), k: () => own.pause(), l: () => shuttle(own, 1), i: () => (filed ? mark('from') : setRange('from')), o: () => (filed ? mark('until') : setRange('until')), ...(filed ? {} : { m: addMarker }), n: startPointing, v: () => pick('select'), a: () => pick('select'), t: () => pick('trim'), b: () => pick('blade'),
         ...(filed ? {} : { c: () => { if (!event.repeat) void holdBefore(studio.get().log.findLast((e) => e.kind === 'step' && !e.undone)?.id ?? null); } }),
-        r: () => view.set({ ripple: !view.get().ripple }), x: () => (filed ? setMarks(null, null) : deeds.mark()), y: () => deeds.later(), ',': () => { if (selected.length) deeds.nudge(selected, -1); }, '.': () => { if (selected.length) deeds.nudge(selected, 1); },
+        s: soloChosen, d: offChosen,
+        w: () => measure({ measuring: !view.get().measuring }), r: () => view.set({ ripple: !view.get().ripple }), x: () => (filed ? setMarks(null, null) : deeds.mark()), y: () => deeds.later(), ',': () => { if (selected.length) deeds.nudge(selected, -1); }, '.': () => { if (selected.length) deeds.nudge(selected, 1); },
         '[': () => deeds.trim(deeds.meant(), 'from'), ']': () => deeds.trim(deeds.meant(), 'to'), Delete: () => removeChosen(true), Backspace: () => removeChosen(false),
         '+': () => zoomBy(1.5), '=': () => zoomBy(1.5), '-': () => zoomBy(1 / 1.5), 0: zoomAll, "'": () => view.set({ guides: view.get().guides.includes('grid') ? view.get().guides.filter((g) => g !== 'grid') : [...view.get().guides, 'grid'] }),
-        Escape: () => { if (drafting()) draft(null); else if (filed) showFilm(); else if (view.get().tool !== 'select') pick('select'); else if (view.get().gap) view.set({ gap: null }); else if (view.get().keys.length) view.set({ keys: [] }); else select([]); },
+        Escape: () => { if (drafting()) draft(null); else if (view.get().taking) view.set({ taking: null }); else if (view.get().reveal) view.set({ reveal: null }); else if (filed) showFilm(); else if (view.get().tool !== 'select') pick('select'); else if (view.get().gap || view.get().joint) view.set({ gap: null, joint: null }); else if (view.get().keys.length) view.set({ keys: [] }); else select([]); },
       } as Record<string, () => void>)[key]);
     };
     const release = (event: KeyboardEvent) => { if (event.key.toLowerCase() === 'c') letGo(); };
@@ -177,7 +207,7 @@ function jump(way: 1 | -1) {
   // A clip is one among many: what counts then is every cut, and what moves in the clip itself.
   const chosen = selected.some((id) => on.has(id)) ? [] : selected;
   const rows = rowsOf(film, new Set(selected)).filter((r) => !r.property && (!chosen.length || chosen.includes(r.key)));
-  go(player, way, [0, film.length, ...rows.flatMap((r) => (r.clips ? r.clips.flatMap((c) => [c.start, c.end]) : [r.start, r.end, ...r.moving.flatMap((m) => m.keys.map((k) => r.start + k.t))])), ...(chosen.length ? [] : (film.markers ?? []).map((m) => m.at))]);
+  go(player, way, [0, film.length, ...rows.flatMap((r) => (r.clips ? r.clips.flatMap((c) => [c.start, c.end]) : [r.start, r.end, ...r.moving.flatMap((m) => m.keys.map((k) => r.when(k.t)))])), ...(chosen.length ? [] : (film.markers ?? []).map((m) => m.at))]);
 }
 function go(of: Player, way: 1 | -1, moments: number[]) {
   const times = moments.filter((T) => T >= 0 && T <= of.length).sort((a, b) => a - b);

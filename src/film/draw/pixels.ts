@@ -1,8 +1,9 @@
 import { mainColors, lightOf, type Shade } from '../palette.ts';
 import { drawn, type Region } from './look.ts';
 import type { Projector } from './projector.ts';
+import { scopesOf, type Levels } from './scopes.ts';
 
-export interface Colors { main: Shade[]; points: Array<{ at: [number, number]; color: string }>; light: { mean: number; dark: number; bright: number }; crushed: number; blown: number }
+export interface Colors { main: Shade[]; points: Array<{ at: [number, number]; color: string }>; light: { mean: number; dark: number; bright: number }; crushed: number; blown: number; levels: Levels }
 
 const hex = (d: ArrayLike<number>, i: number) => `#${[0, 1, 2].map((c) => d[i + c]!.toString(16).padStart(2, '0')).join('')}`;
 
@@ -25,6 +26,7 @@ export async function colorsIn(projector: Projector, { T, points = [], region, m
     points: points.map(([x, y]) => { const p = ctx.getImageData(Math.max(0, Math.min(canvas.width - 1, Math.floor((x + film.width / 2) * k))), Math.max(0, Math.min(canvas.height - 1, Math.floor((y + film.height / 2) * k))), 1, 1).data; return { at: [x, y], color: hex(p, 0) }; }),
     light: { mean: Number((sum / n).toFixed(3)), dark: share(0.02), bright: share(0.98) },
     crushed: Number((steps[0]! / n).toFixed(3)), blown: Number((steps[100]! / n).toFixed(3)),
+    levels: scopesOf(data, cut[2]!, cut[3]!).levels,
   };
 }
 

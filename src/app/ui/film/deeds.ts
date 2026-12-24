@@ -1,11 +1,15 @@
 import { cloneOf, Draft, nextName, someOf, tidy, type Edit } from '../../../film/draft.ts';
 import { applyEdits } from '../../../film/edit.ts';
-import { isHeard, isTrack, skipOf, usersOf, type Film, type Layer, type Media } from '../../../film/format.ts';
+import { isHeard, isTrack, specsOf, usersOf, type Film, type Layer, type Media } from '../../../film/format.ts';
+import { filmTime, innerOf, lifeIn, type Inner } from '../../../film/pace.ts';
 import { endOf, freshLink, inOrder, outOfStep, startOf, type Track } from '../../../film/tracks.ts';
 import { toast } from '../client.ts';
 import { player } from './player.ts';
 import { matesOf } from './rows.ts';
-import { attempt, edit, findLayer, forPeople, select, studio, view } from './store.ts';
+import { attempt, edit, findLayer, forPeople, select, studio, view, type Passing } from './store.ts';
+import { crossingsOf, type Joint } from '../../../film/transitions.ts';
+
+export type { Passing };
 
 /** What can be done with whole layers and clips. Keys, menus and buttons all come here. */
 
@@ -17,13 +21,15 @@ export function clipsOf(film: Film): Map<string, On> {
   const found = known.get(film);
   if (found) return found;
   const map = new Map<string, On>();
-  const visit = (layers: Layer[], scope: string | null, zero: number) => {
+  const visit = (layers: Layer[], scope: string | null, outer: Inner) => {
     for (const l of layers) {
-      if (!isTrack(l)) { if (l.layers) visit(l.layers, l.id, zero + (l.at ?? 0) - skipOf(l)); continue; }
-      for (const c of l.layers) { map.set(c.id, { clip: c, track: l, scope, start: zero + startOf(c), end: zero + endOf(c) }); if (c.layers) visit(c.layers, c.id, zero + startOf(c) - skipOf(c)); }
+      if (!l.layers) continue;
+      const inner = innerOf(outer, l);
+      if (!isTrack(l)) { visit(l.layers, l.id, inner); continue; }
+      for (const c of l.layers) { const [start, end] = lifeIn(inner, c); map.set(c.id, { clip: c, track: l, scope, start, end }); if (c.layers) visit(c.layers, c.id, innerOf(inner, c)); }
     }
   };
-  visit(film.layers, null, 0);
+  visit(film.layers, null, filmTime(film.length));
   known.set(film, map);
   return map;
 }
@@ -32,6 +38,13 @@ const slips = new WeakMap<Film, Map<string, number>>();
 export function slipsOf(film: Film): Map<string, number> { let found = slips.get(film); if (!found) slips.set(film, (found = outOfStep(film))); return found; }
 const now = (): Film => studio.get().film!;
 export const tracksOf = (film: Film, scope: string | null = null): Track[] => (scope === null ? film.layers : findLayer(film, scope)?.layers ?? []).filter(isTrack);
+
+/** The transition that belongs to a clip where it comes or goes, if there is one, with its time in the film. */
+export function jointNow(film: Film, own: Passing | null): { joint: Joint; track: Track; from: number; to: number } | null {
+  if (!own) return null;
+  const found = crossingsOf(film).find(({ joint: { a, b } }) => (own.side === 'transition' ? b?.id === own.id : !b && a?.id === own.id));
+  return found ? { ...found, track: found.track as Track } : null;
+}
 
 /** Leaves out layers that move anyway because their group does. */
 export function outermost(film: Film, ids: readonly string[]): string[] {
@@ -62,6 +75,16 @@ export const rippling = (event?: { ctrlKey: boolean; metaKey: boolean }): boolea
 
 const under = (id: string, T: number): boolean => { const own = clipsOf(now()).get(id); return !own || (own.start < T - 0.5 && own.end > T + 0.5); };
 const names = (ids: readonly string[]) => someOf([...ids], 3);
+
+/** Whether a layer plays something that could go faster or slower. */
+export const plays = (layer: Layer | null | undefined): layer is Layer => !!layer && 'speed' in specsOf(layer.type) && !layer.make && !isTrack(layer) && layer.clock === undefined;
+/** The edits that change how fast clips and layers play. They show the same as before, and get longer or shorter by it. */
+export function paceEdits(ids: readonly string[], how: Edit): Edit[] {
+  const film = now();
+  const { clips, others } = sorted(ids);
+  const [own, rest] = [leads(film, clips), others].map((list) => list.filter((id) => plays(findLayer(film, id)))) as [string[], string[]];
+  return [...(own.length ? [{ speed: own, ...how, ...(rippling() ? { ripple: true } : {}), ...alone() }] : []), ...(rest.length ? [{ speed: rest, ...how }] : [])];
+}
 
 /** The clip under the playhead that lies in front, or the first sound where there is no picture. */
 export const inFront = (): On | undefined => { const all = [...clipsOf(now()).values()].filter((c) => c.scope === null && !c.track.locked && !c.track.hidden && c.start <= player.shown + 0.5 && c.end > player.shown + 0.5); return all.findLast((c) => c.track.track === 'picture') ?? all[0]; };
@@ -108,6 +131,48 @@ export const deeds = {
     const { clips, others } = sorted(ids);
     const by = tidy(frames * player.frame);
     if (clips.length || others.length) void edit([...(clips.length ? [{ shift: clips, by, how: 'overwrite', ...alone() }] : []), ...(others.length ? [{ shift: others, by }] : [])], `Moved ${names(ids)} by ${Math.abs(frames)} ${Math.abs(frames) === 1 ? 'frame' : 'frames'}`, `nudge time ${ids.join()}`);
+  },
+  /** Lets clips play faster or slower, by 2 or 0.5. */
+  pace(ids: string[], by: number) { const edits = paceEdits(ids, { by }); if (edits.length) void edit(edits, `${names(ids)} ${ids.length > 1 ? 'play' : 'plays'} ${by === 1 ? 'as it was made' : `at ${Number((by * 100).toFixed(1))} %`}`); else toast('Only clips, sounds and groups have a speed'); },
+  /** Backwards, or forwards again. */
+  turn(ids: string[]) { const speed = findLayer(now(), ids.at(-1)!)?.speed; const back = !(typeof speed === 'number' && speed < 0); const edits = paceEdits(ids, { reverse: back }); if (edits.length) void edit(edits, `${names(ids)} ${back ? 'backwards' : 'forwards again'}`); },
+  /** Holds the picture under the playhead: for some time, or until the clip ends. */
+  still(ids: string[], length?: number) {
+    const film = now();
+    const T = player.shown;
+    const own = leads(film, sorted(ids).clips).find((id) => { const c = clipsOf(film).get(id)!; return c.track.track === 'picture' && c.start <= T + 0.5 && c.end > T + 0.5; });
+    if (!own) { toast('Put the playhead on the picture of a clip that should be held'); return; }
+    void edit([{ freeze: own, T, ...(length === undefined ? {} : { length }) }], `Held ${own} at ${tidy(T / 1000)} s`).then((made) => { const fresh = made?.find((id) => !clipsOf(film).has(id) && clipsOf(now()).get(id)?.clip.speed === 0); if (fresh) select([fresh]); });
+  },
+  /** How a clip comes, or how it goes at its end. */
+  pass({ id, side }: Passing, how: Edit, what: string, key?: string) { return edit([{ transition: id, ...(side === 'ending' ? { edge: 'end' } : {}), ...how, ...alone() }], what, key); },
+  /** Takes a transition away. The clips stay as they are. */
+  plain(own: Passing) { view.set({ joint: null }); void deeds.pass(own, { type: 'cut' }, `A plain cut at ${own.id}`); },
+  /** The same transition at every cut of a track. */
+  everywhere(track: string, how: Edit) { void edit([{ transition: track, type: 'dissolve', ...how, ...alone() }], `The same transition at every cut of ${track}`); },
+  /** Lets clips fade into each other: at the cuts between those that are chosen, at the end of a single one that is closest to the playhead, or at the cut closest to it. */
+  fade(ids: string[]) {
+    const film = now();
+    const on = clipsOf(film);
+    const T = player.shown;
+    const beside = (id: string, way: 1 | -1) => { const { clip, track } = on.get(id)!; return track.layers.find((l) => l !== clip && Math.abs(way > 0 ? startOf(l) - endOf(clip) : endOf(l) - startOf(clip)) < 1)?.id; };
+    const chosen = leads(film, ids.filter((id) => on.has(id)));
+    let goals: Passing[] = [];
+    if (chosen.length > 1) {
+      const inner = chosen.filter((id) => { const last = beside(id, -1); return last !== undefined && chosen.includes(last); });
+      goals = (inner.length ? inner : chosen).map((id) => ({ id, side: 'transition' }));
+    } else if (chosen[0] !== undefined) {
+      const [id, { start, end }] = [chosen[0], on.get(chosen[0])!];
+      const next = beside(id, 1);
+      goals = [Math.abs(T - end) < Math.abs(T - start) ? next === undefined ? { id, side: 'ending' } : { id: next, side: 'transition' } : { id, side: 'transition' }];
+    } else {
+      const cuts = [...on].filter(([id, c]) => c.scope === null && !c.track.locked && !c.track.hidden && beside(id, -1) !== undefined);
+      const seen = cuts.some(([, c]) => c.track.track === 'picture') ? cuts.filter(([, c]) => c.track.track === 'picture') : cuts;
+      const [nearest] = seen.sort(([, a], [, b]) => Math.abs(a.start - T) - Math.abs(b.start - T));
+      if (nearest) goals = [{ id: nearest[0], side: 'transition' }];
+    }
+    if (!goals.length) { toast('Select a clip, or two that touch, to let one fade into the other'); return; }
+    void edit(goals.map(({ id, side }) => ({ transition: id, ...(side === 'ending' ? { edge: 'end' } : {}), type: on.get(id)!.track.track === 'sound' ? undefined : 'dissolve', ...alone() })).map((e) => Object.fromEntries(Object.entries(e).filter(([, v]) => v !== undefined))), `${goals.length > 1 ? `${goals.length} dissolves` : `Dissolve at ${goals[0]!.id}`}`).then((done) => { if (done) view.set({ joint: goals.at(-1)!, selected: [], keys: [], gap: null }); });
   },
   /** Ties clips together, or parts them. */
   link(ids: string[]) {

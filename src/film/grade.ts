@@ -1,10 +1,12 @@
-import { fromOklab, luminance, toOklab } from './color.ts';
+import { fromOklab, luminance, toEncoded, toLinear, toOklab } from './color.ts';
+import { curvesOf, fromTable, FULL, type Curves } from './curve.ts';
 import { HUES } from './format.ts';
 
 /**
  * Colour grading in linear Rec. 709 light. The order and the formulas come from the author's
  * color-grading-mcp: exposure and white balance, levels, pivoted contrast, tone curve on
- * brightness, three-way wheels, eight hue bands, saturation.
+ * brightness, three-way wheels, curves for red, green and blue, eight hue bands and curves over
+ * hue, saturation.
  */
 export interface Grade {
   /** Multipliers for red, green and blue that keep brightness the same apart from exposure. */
@@ -16,6 +18,7 @@ export interface Grade {
   /** For each hue: turn in degrees, strength, brightness. */
   bands: Array<[number, number, number]>;
   saturation: number;
+  curves: Curves | null;
 }
 type Rgb = [number, number, number];
 
@@ -23,10 +26,14 @@ const PIVOT = 0.18;
 const CENTRES = Object.values(HUES);
 export const MAX_CURVE = 16;
 
-function wheel(params: Record<string, any>, name: string): Rgb {
-  const h = ((((params[`${name}Hue`] ?? 0) % 360) + 360) % 360) / 60;
+/** The full colour of a hue on a wheel: 0 red, 60 yellow, 120 green, 240 blue. */
+export function onWheel(hue: number): Rgb {
+  const h = (((hue % 360) + 360) % 360) / 60;
   const x = 1 - Math.abs((h % 2) - 1);
-  const rgb = ([[1, x, 0], [x, 1, 0], [0, 1, x], [0, x, 1], [x, 0, 1], [1, 0, x]] as Rgb[])[Math.min(5, Math.floor(h))]!;
+  return ([[1, x, 0], [x, 1, 0], [0, 1, x], [0, x, 1], [x, 0, 1], [1, 0, x]] as Rgb[])[Math.min(5, Math.floor(h))]!;
+}
+function wheel(params: Record<string, any>, name: string): Rgb {
+  const rgb = onWheel(params[`${name}Hue`] ?? 0);
   const y = luminance(rgb);
   return rgb.map((c) => (c - y) * 0.1 * (params[`${name}Color`] ?? 0) + (params[`${name}Lift`] ?? 0)) as Rgb;
 }
@@ -43,6 +50,7 @@ export function readGrade(params: Record<string, any>): Grade {
     balance: params.balance ?? 0, blend: params.blend ?? 0.5,
     bands: Object.keys(HUES).map((hue) => [params[`${hue}Shift`] ?? 0, params[`${hue}Sat`] ?? 1, params[`${hue}Light`] ?? 0]),
     saturation: params.saturation ?? 1,
+    curves: curvesOf(params),
   };
 }
 
@@ -66,7 +74,14 @@ export function applyGrade(rgb: Rgb, g: Grade): Rgb {
   const toHigh = smooth((mapped - (0.75 + shift - half)) / (2 * half));
   out = out.map((c, i) => c + g.overall[i]! + (1 - toMid) * g.shadows[i]! + (toMid - toHigh) * g.midtones[i]! + toHigh * g.highlights[i]!) as Rgb;
 
-  if (g.bands.some(([turn, sat, light]) => turn || sat !== 1 || light)) {
+  const { curves } = g;
+  if (curves?.levels) out = out.map((c, i) => {
+    const e = toEncoded(Math.max(0, c));
+    const inside = Math.min(1, e);
+    return toLinear(fromTable(curves, 0, 3, fromTable(curves, 0, i, inside)) + e - inside);
+  }) as Rgb;
+
+  if (curves?.colours || g.bands.some(([turn, sat, light]) => turn || sat !== 1 || light)) {
     const [L, a, b] = toOklab(out);
     const chroma = Math.hypot(a, b);
     const hue = (Math.atan2(b, a) * 180) / Math.PI;
@@ -80,8 +95,15 @@ export function applyGrade(rgb: Rgb, g: Grade): Rgb {
       more += weight * (g.bands[i]![1] - 1);
       light += weight * g.bands[i]![2];
     }
+    let strength = 1 + more;
+    if (curves?.colours) {
+      const by = (c: number) => fromTable(curves, 1, c, hue / 360, true);
+      turn += by(0) * counts;
+      strength *= (1 + (by(1) - 1) * counts) * fromTable(curves, 2, 0, L) * fromTable(curves, 2, 1, chroma / FULL);
+      light += by(2) * counts;
+    }
     const angle = ((hue + turn) * Math.PI) / 180;
-    out = fromOklab([L + light, chroma * (1 + more) * Math.cos(angle), chroma * (1 + more) * Math.sin(angle)]);
+    out = fromOklab([L + light, chroma * strength * Math.cos(angle), chroma * strength * Math.sin(angle)]);
   }
   const y = luminance(out);
   return out.map((c) => y + (c - y) * g.saturation) as Rgb;

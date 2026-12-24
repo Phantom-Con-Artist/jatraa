@@ -96,6 +96,13 @@ test('whatever a layer does, it goes on doing it after a split', () => {
     { type: 'web', html: '<b>Hi</b>', skip: 200 },
     { type: 'group', skip: 400, units: [{ by: 'child', from: { x: 90 }, step: 300, length: 600 }, { by: 'child', to: { opacity: 0 }, length: 300 }], layers: [{ id: 'kid', type: 'shape', at: 500, y: [[0, 0], [900, 50]] }, { id: 'other', type: 'text', text: 'In a group', length: 1800 }] },
     { type: 'group', clock: [[0, 0], [2000, 4000, 'linear']], layers: [{ id: 'kid', type: 'shape', length: 3000, y: [[0, 0], [3500, 50]] }] },
+    // Rules count from the layer's beginning.
+    { type: 'shape', x: { expr: 'sin(t * 3) * 40' }, y: { keys: [{ t: 0, v: 0 }, { t: 1500, v: 90 }], expr: 'value + (t - 0.5) * 20' }, glow: { radius: { expr: '20 + t * 10' } }, copies: { count: 3, x: { expr: 'i * 10 * t' } } },
+    { type: 'shape', x: { expr: "at(self.y, -0.2) + follow(self.y, 2) + wiggle(2, 5)" }, y: { expr: 'pingpong(t, 0.7) * 50' } },
+    { type: 'text', text: 'It is {fixed(t + 0.012, 1)} s', units: [{ by: 'word', add: { y: 'sin(t * 4 + i) * 10' } }] },
+    { type: 'text', text: [[0, 'First {round(t * 10 + 0.12)}'], [900, 'Then {round(t * 10 + 0.12)}']] },
+    { type: 'video', src: 'clip', clock: { expr: '(t + 1) * 500' } },
+    { type: 'group', clock: { expr: 't * 800' }, layers: [{ id: 'kid', type: 'shape', y: { expr: 't * 30' } }] },
   ];
   const media: Film['media'] = [{ id: 'clip', kind: 'video', file: 'media/a.mp4', width: 640, height: 360, length: 9000, fps: 30 }];
   /** Everything a layer is at a moment, without the names of the halves. */

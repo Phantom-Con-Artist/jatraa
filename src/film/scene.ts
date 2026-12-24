@@ -1,10 +1,12 @@
 import { parseColor, type Rgba } from './color.ts';
 import { canonicalEase, easeAt, isSpring, type Ease } from './ease.ts';
 import { compile, rand, wiggle, type Env, type Expression } from './expr.ts';
-import { COMMON, COPIES, EFFECTS, HAIR, isAnimated, skipOf, specsOf, type Delta, type Effect, type Film, type Kind, type Layer, type Spec, type Unit } from './format.ts';
+import { COMMON, COPIES, EFFECTS, effectSpecs, HAIR, isAnimated, isTrack, skipOf, SOUND_EFFECTS, specsOf, TRANSITION, type Delta, type Effect, type Film, type Kind, type Layer, type Spec, type Unit } from './format.ts';
 import { IDENTITY, invert, multiply, place as placed, project, type Mat4 } from './matrix.ts';
+import { contentEnd, filledTo, shownAt, whenAt } from './pace.ts';
 import { pathBounds, pointAt, type Path } from './path.ts';
 import { keyedValue, lookUp, readProperty, readTrack, type Track } from './track.ts';
+import { jointAt, jointsOf, shareAt, type Joint } from './transitions.ts';
 
 export type Props = Record<string, any>;
 export interface Box { left: number; top: number; right: number; bottom: number }
@@ -23,7 +25,7 @@ export interface Sounds { level(id: string, band: string, seconds: number): numb
 
 export interface PartState { x: number; y: number; z: number; rotation: number; rotationX: number; rotationY: number; scaleX: number; scaleY: number; skew: number; opacity: number; blur: number; color: Rgba | null; tint: number }
 export interface DrawnPart { kind: 'glyph' | 'word' | 'line'; index: number; matrix: Mat4 | null; opacity: number; blur: number; color: Rgba | null; tint: number; clip: Box | null }
-export interface DrawnEffect { type: string; params: Props }
+export interface DrawnEffect { type: string; id: string; params: Props }
 
 /** One layer, or one copy of it, at one moment. */
 export interface Drawn {
@@ -45,6 +47,20 @@ export interface Drawn {
   children?: Drawn[];
   /** A group with a camera of its own becomes a flat picture of this size. */
   picture?: { width: number; height: number };
+  /** Of a track while one clip becomes the next. */
+  passing?: Passing;
+  /** Of a clip in it: 0 the one that goes, 1 the one that comes. */
+  side?: 0 | 1;
+}
+export interface Passing {
+  /** Its kind, and all that says more about it. */
+  how: Props;
+  /** How far one has become the other, from 0 to 1, and by how much that changes while the shutter is open. */
+  share: number; rush: number;
+  /** Which sides there are. The other one is nothing. */
+  sides: 'both' | 'goes' | 'comes';
+  /** The size of the frame it happens in. */
+  frame: [width: number, height: number];
 }
 /** The moment being drawn, and the frame it belongs to: motion blur looks at several moments of one frame. */
 export interface Moment { T: number; F: number }
@@ -53,8 +69,8 @@ interface Reader { still: Props; moving: Array<[string, Track]> }
 interface EffectPlan extends Reader { type: string; id: string }
 interface UnitPlan { unit: Unit; ease: Ease; from: Rule[] | null; to: Rule[] | null; add: Rule[] | null; range: Reader | null; only: Set<number> | null }
 type Rule = [name: string, value: number | Rgba | Expression];
-interface Plan extends Reader { clock: Track | number | null; effects: EffectPlan[]; units: UnitPlan[]; copies: Reader | null; values: Reader | null }
-export interface Place { id: string; layer: Layer; parent: Place | null; children: Place[]; start: number; plan: Plan }
+interface Plan extends Reader { clock: Track | number | null; effects: EffectPlan[]; units: UnitPlan[]; copies: Reader | null; values: Reader | null; transition: Props | null; ending: Props | null }
+export interface Place { id: string; layer: Layer; parent: Place | null; children: Place[]; start: number; plan: Plan; /** Of a track: where one clip becomes the next. */ joints?: Joint[] }
 
 const PIN: Record<string, [number, number]> = { center: [0, 0], top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0], 'top-left': [-1, -1], 'top-right': [1, -1], 'bottom-left': [-1, 1], 'bottom-right': [1, 1] };
 const RANGE: Record<string, Spec> = { start: { kind: 'number', rest: 0, about: '' }, end: { kind: 'number', rest: 1, about: '' }, feather: { kind: 'number', rest: 0, about: '' } };
@@ -146,14 +162,22 @@ function planOf(layer: Layer, film: Film): Plan {
   const guess = (values: unknown) => { const list = (values ?? {}) as Record<string, unknown>; return reader(Object.fromEntries(Object.entries(list).map(([name, raw]) => [name, { kind: kindOf(typeof raw === 'string' ? lookUp(film.values, raw) : raw), rest: 0, about: '' } as Spec])), list, film); };
   const plan: Plan = {
     ...base, clock,
-    effects: (layer.effects ?? []).filter((e) => !e.off && EFFECTS[e.type]).map((e: Effect) => ({ type: e.type, id: e.id ?? e.type, ...reader(EFFECTS[e.type]!.params, e, film) })),
+    effects: (layer.effects ?? []).filter((e) => !e.off && (EFFECTS[e.type] || SOUND_EFFECTS[e.type])).map((e: Effect) => ({ type: e.type, id: e.id ?? e.type, ...reader(effectSpecs(e.type), e, film) })),
     units: (layer.units ?? []).map((unit) => ({ unit, ease: canonicalEase(unit.ease) ?? (unit.to && !unit.from ? 'power2.in' : 'settle'), from: rules(unit.from, film), to: rules(unit.to, film), add: rules(unit.add, film), range: unit.range ? reader(RANGE, unit.range, film) : null, only: unit.only ? new Set(unit.only) : null })),
     copies: layer.copies ? reader(COPIES, layer.copies as Record<string, unknown>, film) : null,
     values: layer.type === 'shader' || layer.type === 'web' ? guess(layer.values) : null,
+    transition: passage(layer.transition, film), ending: passage(layer.ending, film),
   };
   plans.set(layer, { values: film.values, plan });
   return plan;
 }
+
+/** All that is known about a transition. A flash is of white light when nobody says. */
+const passage = (value: unknown, film: Film): Props | null => {
+  if (typeof value !== 'object' || value === null) return null;
+  const how = reader(TRANSITION, value as Record<string, unknown>, film).still;
+  return how.type === 'flash' && (value as Props).color === undefined ? { ...how, color: [1, 1, 1, 1] } : how;
+};
 
 /** Layers that show one whole picture after another. */
 const FRAMED: ReadonlySet<string> = new Set(['video', 'cels', 'web']);
@@ -226,6 +250,7 @@ export class Scene {
       this.places.set(layer.id, place);
       if (typeof layer.matte === 'string' && layer.matte) this.#mattes.add(layer.matte);
       if (layer.layers) place.children = build(layer.layers, place);
+      if (isTrack(layer)) place.joints = jointsOf(layer, film.fps);
       return place;
     });
     this.roots = build(film.layers, null);
@@ -233,7 +258,7 @@ export class Scene {
 
   /** The length of a layer in its parent's time. */
   lengthOf(place: Place): number {
-    return place.layer.length ?? Math.max(0, (place.parent ? this.lengthOf(place.parent) + skipOf(place.parent.layer) : this.film.length) - place.start);
+    return place.layer.length ?? Math.max(0, (place.parent ? contentEnd(place.parent.layer, this.lengthOf(place.parent)) : this.film.length) - place.start);
   }
 
   /** The layer's own time at a film time, both in milliseconds. */
@@ -241,9 +266,15 @@ export class Scene {
     return this.#held(place, (place.parent ? this.#content(place.parent, this.localAt(place.parent, T), T, 0, 1) : T) - place.start);
   }
 
-  /** The film time at which the layer's own time is t. Only exact while no parent bends time. */
+  /** Which moment of its content a layer shows at a film time. */
+  contentAt(place: Place, T: number): number { return this.#content(place, this.localAt(place, T), T, 0, 1); }
+
+  /** The film time at which the layer's own time is t, the first if there are several. Only exact while no parent bends time with a clock. */
   filmTime(place: Place, t: number): number {
-    return place.parent ? this.filmTime(place.parent, place.start + t - skipOf(place.parent.layer)) : place.start + t;
+    const { parent } = place;
+    if (!parent) return place.start + t;
+    const inside = place.start + t;
+    return this.filmTime(parent, whenAt(parent.layer, inside, 0, this.lengthOf(parent)) ?? whenAt(parent.layer, inside) ?? inside - skipOf(parent.layer));
   }
 
   #held(place: Place, t: number): number {
@@ -256,7 +287,8 @@ export class Scene {
   /** The time of what is in a layer: its own, or what its clock makes of it, from where it starts in its content. */
   #content(place: Place, t: number, T: number, i: number, n: number): number {
     const { clock } = place.plan;
-    return skipOf(place.layer) + (clock === null ? t : typeof clock === 'number' ? clock : (this.#read(place, 'clock', clock, t, T, i, n) as number));
+    if (clock === null) return shownAt(place.layer, t, 1000 / this.film.fps);
+    return skipOf(place.layer) + (typeof clock === 'number' ? clock : (this.#read(place, 'clock', clock, t, T, i, n) as number));
   }
 
   #env(place: Place | null, name: string, track: Track, t: number, T: number, i: number, n: number, value: unknown, w = 1): Env {
@@ -345,6 +377,7 @@ export class Scene {
   #sizeOf(place: Place | null, T: number): [number, number] {
     if (!place) return [this.film.width, this.film.height];
     if (this.isPicture(place) && !place.layer.width) return [this.film.width, this.film.height];
+    if (isTrack(place.layer) && !place.layer.width) return this.#sizeOf(place.parent, T); // a track is as large as what it lies in
     const read = (name: string) => { const v = place.plan.still[name]; if (v !== undefined) return v as number; const track = place.plan.moving.find(([n]) => n === name)?.[1]; return track ? (this.#read(place, name, track, this.localAt(place, T), T, 0, 1) as number) : 0; };
     return [read('width'), read('height')];
   }
@@ -394,7 +427,7 @@ export class Scene {
         const step = (at: number) => { const p = Math.max(0, Math.min(1, ((i + 0.5) / n - at) / soft + 0.5)); return p * p * (3 - 2 * p); };
         share = step(range.start) * (1 - step(range.end));
       }
-      const timing = unitTiming(unit, n, this.lengthOf(place) + (by === 'child' ? skipOf(place.layer) : 0));
+      const timing = unitTiming(unit, n, by === 'child' ? contentEnd(place.layer, this.lengthOf(place)) : this.lengthOf(place));
       const p = (t - timing.at - rankOf(unit.order, i, n, unit.seed) * timing.step) / Math.max(1e-6, timing.length);
       const eased = p <= 0 ? 0 : isSpring(plan.ease) ? easeAt(plan.ease, p, timing.length / 1000) : easeAt(plan.ease, Math.min(1, p), timing.length / 1000);
       if (plan.from) this.#apply(state, plan.from, plan.range && unit.at === undefined ? share : (1 - eased) * share, place, index, t, T, i, n, share);
@@ -482,7 +515,7 @@ export class Scene {
     return this.#draw([place], siblings.inner, moment, siblings.world, siblings.size, siblings.lens, null, 0, 1, true);
   }
 
-  #draw(places: Place[], inner: Moment, m: Moment, world: Mat4, size: [number, number], lens: Lens, parent: Place | null, copyI: number, copyN: number, always = false): Drawn[] {
+  #draw(places: Place[], inner: Moment, m: Moment, world: Mat4, size: [number, number], lens: Lens, parent: Place | null, copyI: number, copyN: number, always = false, joint: Joint | null = null): Drawn[] {
     const drawn: Drawn[] = [];
     const seen = parent ? places.filter((p) => p.layer.type !== 'camera' && p.layer.type !== 'sound') : [];
     for (const place of places) {
@@ -490,7 +523,10 @@ export class Scene {
       if (layer.type === 'sound' || layer.type === 'camera' || (!always && (layer.hidden === true || this.#mattes.has(layer.id)))) continue;
       const own = inner.F - place.start;
       const end = layer.length ?? Infinity;
-      if (own < -HAIR || own >= end - HAIR) continue;
+      // In a transition both clips are seen, one after its end and the other before its beginning.
+      const side = joint ? (layer === joint.a ? 0 : layer === joint.b ? 1 : undefined) : undefined;
+      const outside = own < -HAIR || own >= end - HAIR;
+      if (outside && side === undefined) continue;
       // A held or unblurred layer looks the same all the while the shutter is open.
       const steady = plan.still.motionBlur === false || (plan.still.hold as number) > 1;
       const t0 = this.#held(place, (steady ? inner.F : inner.T) - place.start);
@@ -528,10 +564,13 @@ export class Scene {
         if (lens.aperture > 0) { const [, , w] = project(matrix, 0, 0); blur += (lens.aperture * Math.abs((1 - w) * lens.eye - lens.focus)) / 1000; }
         // So do the pictures of a clip: the frame after a cut must not show what was before it.
         const content = FRAMED.has(layer.type) ? this.#content(place, now, m.F, ci, cn) : this.#content(place, t, T, ci, cn);
-        const node: Drawn = { id: layer.id, layer, place, props, t, inner: content, copy: i, geometry, matrix, sheet: world, opacity, blur, color: delta?.color ?? null, tint: delta?.tint ?? 0, effects: plan.effects.map((e) => ({ type: e.type, params: this.#all(place, e, `${e.id}.`, t, T, ci, cn) })) };
+        const node: Drawn = { id: layer.id, layer, place, props, t, inner: content, copy: i, geometry, matrix, sheet: world, opacity, blur, color: delta?.color ?? null, tint: delta?.tint ?? 0, effects: plan.effects.filter((e) => EFFECTS[e.type]).map((e) => ({ type: e.type, id: e.id, params: this.#all(place, e, `${e.id}.`, t, T, ci, cn) })) };
+        if (side !== undefined) node.side = side;
         if (layer.type === 'text') node.parts = this.#parts(place, geometry, t, T);
         if (layer.type === 'group') {
           const at: Moment = { T: content, F: steady ? content : this.#content(place, now, m.F, ci, cn) };
+          // Where nothing more is in it, its first or last picture stays.
+          if (outside) { const last = Math.max(0, Math.max(contentEnd(layer, this.lengthOf(place)), filledTo(layer)) - 1000 / this.film.fps); for (const name of ['T', 'F'] as const) at[name] = Math.max(0, Math.min(last, at[name])); }
           const moment = steady ? { T: m.F, F: m.F } : m;
           if (this.isPicture(place)) {
             const picture = { width: (props.width as number) || this.film.width, height: (props.height as number) || this.film.height };
@@ -540,6 +579,10 @@ export class Scene {
             node.geometry = { box: boxOf(picture.width, picture.height) };
             node.matrix = multiply(world, this.#matrix(place, props, node.geometry, size, delta, dx, dy, dz));
             node.children = this.#draw(place.children, at, moment, own.view, [picture.width, picture.height], own, place, ci, cn);
+          } else if (place.joints) {
+            const joint = jointAt(place.joints, at.F);
+            node.children = this.#draw(place.children, at, moment, matrix, props.width ? [props.width, props.height] : size, lens, place, ci, cn, false, joint);
+            if (joint) node.passing = this.#passing(joint, at.T, size);
           } else node.children = this.#draw(place.children, at, moment, matrix, [props.width, props.height], lens, place, ci, cn);
           if (props.sort === 'depth') node.children.sort((a, b) => project(b.matrix, 0, 0)[2] - project(a.matrix, 0, 0)[2]);
         }
@@ -549,6 +592,15 @@ export class Scene {
       }
     }
     return drawn;
+  }
+
+  /** How far a transition has come. */
+  #passing(joint: Joint, t: number, frame: [number, number]): Passing {
+    const { fps, shutter } = this.film;
+    const share = (at: number) => shareAt(joint, at, fps);
+    const open = (Math.max(180, shutter?.angle ?? 180) / 720) * (1000 / fps);
+    const how = joint.b ? this.places.get(joint.b.id)!.plan.transition! : this.places.get(joint.a!.id)!.plan.ending!;
+    return { how, share: share(t), rush: share(t + open) - share(t - open), sides: joint.a && joint.b ? 'both' : joint.a ? 'goes' : 'comes', frame };
   }
 
   readonly #matteOf = new WeakMap<Drawn, { place: Place; siblings: { inner: Moment; world: Mat4; size: [number, number]; lens: Lens } }>();

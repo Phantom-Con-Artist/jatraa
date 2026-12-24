@@ -24,6 +24,7 @@ const base = location.href.replace(/camera\.html.*$/, '');
 const key = location.search.slice(1);
 const projector = new Projector(new OffscreenCanvas(16, 16));
 projector.assets.base = base;
+projector.deep = true;
 
 const works: Record<string, (params: any) => Promise<Answer>> = {
   async load({ film }: { film: Film }) { projector.load(film); return { ok: true }; },
@@ -48,9 +49,9 @@ const works: Record<string, (params: any) => Promise<Answer>> = {
   async energy(params) { return energyOf(projector, params); },
   async values({ T, layers }: { T: number; layers: string[] }) { return valuesAt(projector.scene!, T, layers); },
   /** One frame as raw bytes for the encoder. */
-  async frame({ T, scale, samples, most, pixels, bare = pixels.startsWith('rgba') }: { T: number; scale: number; samples?: number; most?: number; pixels: 'yuv420p' | 'yuv420p10le' | 'rgba' | 'rgba64le'; bare?: boolean }) {
+  async frame({ T, scale, samples, most, pixels, reveal, bare = pixels.startsWith('rgba') }: { T: number; scale: number; samples?: number; most?: number; reveal?: string; pixels: 'yuv420p' | 'yuv420p10le' | 'rgba' | 'rgba64le'; bare?: boolean }) {
     const alpha = pixels.startsWith('rgba');
-    const picture = await projector.exact({ T, scale, samples, most, bare });
+    const picture = await projector.exact({ T, scale, samples, most, bare, reveal });
     const bytes = alpha ? projector.read(picture, { deep: pixels === 'rgba64le', alpha }) : projector.readVideo(picture, pixels === 'yuv420p10le');
     projector.gl.release(picture);
     return bytes;

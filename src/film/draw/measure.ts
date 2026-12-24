@@ -1,5 +1,5 @@
 import { multiply, project, type Mat4, IDENTITY } from '../matrix.ts';
-import { cover, type Box, type Drawn } from '../scene.ts';
+import { cover, type Box, type Drawn, type Passing } from '../scene.ts';
 import type { Projector } from './projector.ts';
 
 /** Where a layer is in the frame at one moment. Film pixels from the centre, like x and y in the film. */
@@ -33,11 +33,13 @@ const EVERYWHERE: Box = { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 };
 /** Every visible layer at a moment, back to front. */
 export function seenAt(projector: Projector, T: number, { parts = false } = {}): Seen[] {
   const list: Seen[] = [];
-  const visit = (nodes: Drawn[], outer: Mat4, opacity: number, path: string[]) => {
+  const visit = (nodes: Drawn[], outer: Mat4, opacity: number, path: string[], passing?: Passing) => {
     for (const node of nodes) {
       const matrix = multiply(outer, node.matrix);
       const { geometry: { box, ownPivot }, props } = node;
-      const all = opacity * node.opacity;
+      // While one clip becomes the next, each is there as far as it has come or not yet gone.
+      const share = passing && node.side !== undefined ? Math.max(0, Math.min(1, node.side ? passing.share : 1 - passing.share)) : 1;
+      const all = opacity * node.opacity * share;
       const corners = ([[box.left, box.top], [box.right, box.top], [box.right, box.bottom], [box.left, box.bottom]] as const).map(([x, y]) => { const [px, py] = project(matrix, x, y); return [px, py] as [number, number]; });
       const pivot: [number, number] = ownPivot || props.anchorX === undefined ? [0, 0] : [box.left + (box.right - box.left) * props.anchorX, box.top + (box.bottom - box.top) * props.anchorY];
       const [x, y] = project(matrix, ...pivot);
@@ -53,7 +55,7 @@ export function seenAt(projector: Projector, T: number, { parts = false } = {}):
       }
       const at = list.push(seen);
       if (!node.children) continue;
-      visit(node.children, node.picture ? matrix : outer, all, [...path, node.id]);
+      visit(node.children, node.picture ? matrix : outer, all, [...path, node.id], node.passing);
       if (box.right > box.left) continue;
       seen.loose = true;
       const kids = list.slice(at).filter((s) => s.opacity > 0.01 && s.box.right > s.box.left);

@@ -1,3 +1,5 @@
+import { FULL, STEPS } from '../curve.ts';
+
 /** What runs on the graphics card. Colours are linear light with premultiplied alpha; row 0 is the top. */
 export const MAX_STOPS = 8;
 
@@ -71,7 +73,8 @@ flat in vec3 vTint;
 flat in vec4 vClip;
 out vec4 o;
 uniform int uKind; // 0 mask, 1 picture, 2 rectangle, 3 ellipse
-uniform sampler2D uTex;
+uniform sampler2D uTex, uNext;
+uniform float uMix; // how much of the picture after this one
 uniform vec4 uBox;
 uniform vec2 uHalf;
 uniform float uRadius;
@@ -128,6 +131,7 @@ void main() {
     vec2 uv = vUv;
     if (uBoil.x > 0.0) uv += (vec2(fbm(vec3(vP / uBoil.y, uBoil.z), 2), fbm(vec3(vP / uBoil.y + 40.0, uBoil.z), 2)) - 0.5) * 2.0 * uBoil.x / (uBox.zw - uBox.xy);
     c = texture(uTex, uv, -0.5);
+    if (uMix > 0.0) c = mix(c, texture(uNext, uv, -0.5), uMix);
     vec2 mid = (uBox.xy + uBox.zw) * 0.5;
     c *= uRadius > 0.0 ? min(edge(roundBox(vP - mid, uHalf, uRadius)), sharpBox(vP - mid, uHalf)) : sharpBox(vP - mid, uHalf);
   } else {
@@ -269,8 +273,10 @@ export const EFFECT_CODE: Record<string, string> = {
   wipe: `${EFFECT}uniform float progress, angle, softness; void main() { vec2 h = (uBox.zw - uBox.xy) * 0.5, d = way(angle); float reach = dot(abs(d), h), x = dot(local() - (uBox.xy + uBox.zw) * 0.5, d), soft = max(softness, 0.75 / uScale); float front = mix(-reach - soft, reach, progress); o = texture(uSrc, v) * (1.0 - smoothstep(front, front + soft, x)); }`,
   dissolve: `${EFFECT}uniform float progress, size, softness, x, y, spread; void main() { vec2 p = local(); vec2 h = (uBox.zw - uBox.xy) * 0.5, c = (uBox.xy + uBox.zw) * 0.5; float n = clamp((fbm(vec3(p / size, 3.0), 4) - 0.22) / 0.56, 0.0, 1.0), far = length(abs(vec2(x, y) - c) + h), r = length(p - vec2(x, y)) / far; float level = mix(n, r * 0.8 + n * 0.2, spread), soft = max(softness, 0.01); float front = mix(-soft, 1.0 + 1e-3, progress); o = texture(uSrc, v) * (1.0 - smoothstep(front, front + soft, level)); }`,
   sharpen: `${EFFECT}uniform float amount; void main() { vec2 px = 1.0 / uArea.zw; vec4 c = texture(uSrc, v), n = (texture(uSrc, v + vec2(px.x, 0)) + texture(uSrc, v - vec2(px.x, 0)) + texture(uSrc, v + vec2(0, px.y)) + texture(uSrc, v - vec2(0, px.y))) * 0.25; o = vec4(clamp(c.rgb + (c.rgb - n.rgb) * amount, vec3(0.0), max(vec3(c.a), c.rgb)), c.a); }`,
-  grade: `${EFFECT}uniform vec3 uGains, uShadows, uMidtones, uHighlights, uOverall; uniform float uBlack, uWhite, uContrast, uBalance, uBlend, uSaturation; uniform vec2 uCurve[16]; uniform int uCurveCount; uniform vec3 uBands[8]; uniform bool uUseBands;
+  grade: `${EFFECT}uniform vec3 uGains, uShadows, uMidtones, uHighlights, uOverall; uniform float uBlack, uWhite, uContrast, uBalance, uBlend, uSaturation; uniform vec2 uCurve[16]; uniform int uCurveCount; uniform vec3 uBands[8]; uniform bool uUseBands, uLevels, uColours; uniform sampler2D uCurves;
     const float CENTRE[8] = float[8](29.0, 55.0, 105.0, 145.0, 195.0, 264.0, 300.0, 330.0);
+    vec4 table(float x, int row) { float p = clamp(x, 0.0, 1.0) * ${STEPS - 1}.0, i = min(floor(p), ${STEPS - 2}.0); return mix(texelFetch(uCurves, ivec2(int(i), row), 0), texelFetch(uCurves, ivec2(int(i) + 1, row), 0), p - i); }
+    vec4 circle(float x, int row) { float p = fract(x) * ${STEPS}.0, i = floor(p); return mix(texelFetch(uCurves, ivec2(int(i) % ${STEPS}, row), 0), texelFetch(uCurves, ivec2((int(i) + 1) % ${STEPS}, row), 0), p - i); }
     vec3 graded(vec3 c) {
       c = c * uGains * (uWhite - uBlack) + uBlack;
       float luma = dot(c, LUMA), bent = uContrast == 1.0 ? luma : sign(luma) * 0.18 * pow(abs(luma) / 0.18, uContrast), inside = clamp(bent, 0.0, 1.0), mapped = uCurve[uCurveCount - 1].y;
@@ -279,10 +285,13 @@ export const EFFECT_CODE: Record<string, string> = {
       c += mapped - luma;
       float w = 0.05 + 0.2 * uBlend, shift = 0.125 * uBalance, mid = smoothstep(0.25 + shift - w, 0.25 + shift + w, mapped), high = smoothstep(0.75 + shift - w, 0.75 + shift + w, mapped);
       c += uOverall + (1.0 - mid) * uShadows + (mid - high) * uMidtones + high * uHighlights;
-      if (uUseBands) {
+      if (uLevels) { vec3 e = encode(c), n = min(e, 1.0); c = decode(vec3(table(table(n.r, 0).r, 0).a, table(table(n.g, 0).g, 0).a, table(table(n.b, 0).b, 0).a) + e - n); }
+      if (uUseBands || uColours) {
         vec3 lab = toLab(c); float chroma = length(lab.yz), hue = degrees(atan(lab.z, lab.y)), counts = smoothstep(1e-6, 0.01, chroma); vec3 sum = vec3(0.0);
         for (int i = 0; i < 8; i++) { float d = mod(hue - CENTRE[i] + 180.0, 360.0) - 180.0, room = d < 0.0 ? mod(CENTRE[i] - CENTRE[(i + 7) % 8], 360.0) : mod(CENTRE[(i + 1) % 8] - CENTRE[i], 360.0); sum += smoothstep(0.0, 1.0, 1.0 - abs(d) / room) * counts * (uBands[i] - vec3(0.0, 1.0, 0.0)); }
-        float a = radians(hue + sum.x); chroma *= 1.0 + sum.y; c = fromLab(vec3(lab.x + sum.z, chroma * cos(a), chroma * sin(a)));
+        float strength = 1.0 + sum.y;
+        if (uColours) { vec4 by = circle(hue / 360.0, 1); sum.x += by.x * counts; strength *= (1.0 + (by.y - 1.0) * counts) * table(lab.x, 2).x * table(chroma / ${FULL}, 2).y; sum.z += by.z * counts; }
+        float a = radians(hue + sum.x); chroma *= strength; c = fromLab(vec3(lab.x + sum.z, chroma * cos(a), chroma * sin(a)));
       }
       return mix(vec3(dot(c, LUMA)), c, uSaturation);
     }
@@ -298,6 +307,124 @@ export const EFFECT_CODE: Record<string, string> = {
       vec3 r = cube(i) * (1.0 - x) + cube(i + a) * (x - y) + cube(i + b) * (y - z) + cube(i + 1) * z;
       o = vec4(mix(c.rgb, decode(r) * c.a, amount), c.a); }`,
 };
+
+/** Which pixels have a colour like the one that was picked, in OKLab, where equal steps look equal. */
+export const PICK = `${EFFECT}
+uniform vec4 pick; uniform float pickHue, pickSat, pickLight, pickSoftness;
+float within(float d, float room) { return 1.0 - smoothstep(room * (1.0 - pickSoftness * 0.5), room * (1.0 + pickSoftness) + 1e-3, d); }
+void main() {
+  vec4 c = texture(uSrc, v); vec3 lab = toLab(c.a > 0.0 ? min(c.rgb / c.a, 1.0) : vec3(0.0)), goal = toLab(pick.rgb);
+  float chroma = length(lab.yz), want = length(goal.yz), k = 1.0;
+  if (pickHue < 180.0 && want > 0.02) k *= within(abs(mod(degrees(atan(lab.z, lab.y) - atan(goal.z, goal.y)) + 180.0, 360.0) - 180.0), pickHue) * smoothstep(0.004, 0.03, chroma);
+  if (pickSat < 1.0) k *= within(abs(chroma - want) / ${FULL}, pickSat);
+  if (pickLight < 1.0) k *= within(abs(lab.x - goal.x), pickLight);
+  o = vec4(k);
+}`;
+export const MASKS = ['none', 'ellipse', 'rect', 'line', 'path'];
+/** Puts a changed picture and the one before it together again: changed only inside a shape, and only where the colour was picked. */
+export const PARTLY = `${EFFECT}
+uniform sampler2D uAfter, uPicked, uShape;
+uniform int uMask; uniform bool uPick, maskInvert, pickInvert, uShow;
+uniform float uMix, maskX, maskY, maskWidth, maskHeight, maskScale, maskRotation, maskSoftness;
+void main() {
+  vec4 a = texture(uSrc, v), b = texture(uAfter, v); float k = 1.0;
+  if (uMask == 4) k = texture(uShape, v).a;
+  else if (uMask > 0) {
+    float size = max(maskScale, 1e-4), soft = max(maskSoftness, 1.0 / (uScale * size)), d; vec2 x = way(maskRotation), p = local() - vec2(maskX, maskY), q = vec2(dot(p, x), dot(p, vec2(-x.y, x.x))) / size, h = max(vec2(maskWidth, maskHeight) * 0.5, 1e-3);
+    if (uMask == 1) { float m = length(q / h), n = length(q / (h * h)); d = n > 0.0 ? m * (m - 1.0) / n : -min(h.x, h.y); }
+    else if (uMask == 2) { vec2 e = abs(q) - h; d = min(max(e.x, e.y), 0.0) + length(max(e, 0.0)); }
+    else d = q.y;
+    k = 1.0 - smoothstep(-soft * 0.5, soft * 0.5, d);
+  }
+  if (maskInvert && uMask > 0) k = 1.0 - k;
+  if (uPick) { float m = clamp(texture(uPicked, v).r, 0.0, 1.0); k *= pickInvert ? 1.0 - m : m; }
+  o = uShow ? vec4(mix(vec3(0.18) * a.a, a.rgb, k), a.a) : mix(a, b, k * uMix);
+}`;
+
+/** The kinds of transitions, by the number the shader knows them by. */
+export const PASSAGE_CODE = ['dissolve', 'dip', 'flash', 'blur', 'wipe', 'iris', 'clock', 'ink', 'push', 'slide', 'reveal', 'zoom', 'whip', 'pixels', 'glitch'];
+/**
+ * One clip becomes the next. uSrc is the one that goes and uNext the one that comes, each drawn by itself.
+ * What they have in common is their box: in it the transition runs, and around it, where only shadows and
+ * light spill over, one fades into the other.
+ */
+export const TRANSITION = `${EFFECT}
+uniform sampler2D uNext;
+uniform int uType, uSides, uOnly; // uSides: 0 both, 1 only the one that goes, 2 only the one that comes. uOnly: 1 or 2 for the part of one of them
+uniform float uShare, uRush, angle, softness, size, count, x, y;
+uniform vec3 color;
+const float TAU = 6.28318530718;
+vec4 old(vec2 p) { return at(p); }
+vec4 fresh(vec2 p) { vec3 q = uFwd * vec3(p, 1.0); return texture(uNext, (q.xy / q.z - uArea.xy) / uArea.zw); }
+float inside(vec2 p) { vec2 d = clamp(min(p - uBox.xy, uBox.zw - p) * uScale + 0.5, 0.0, 1.0); return d.x * d.y; }
+/** Beyond the box its picture goes on as in a mirror. */
+vec2 mirror(vec2 p) { vec2 s = uBox.zw - uBox.xy, h = min(vec2(0.75 / uScale), s * 0.5); return clamp(uBox.zw - abs(mod(p - uBox.xy, 2.0 * s) - s), uBox.xy + h, uBox.zw - h); }
+float speckle() { return fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); }
+void main() {
+  vec2 p = local(), s = uBox.zw - uBox.xy, mid = (uBox.xy + uBox.zw) * 0.5, c = mid + vec2(x, y);
+  float k = uShare, near = clamp(k, 0.0, 1.0), bump = uSides == 1 ? near : uSides == 2 ? 1.0 - near : 1.0 - abs(2.0 * near - 1.0);
+  vec4 a = texture(uSrc, v), b = texture(uNext, v), goes = a * (1.0 - near), comes = b * near;
+  vec4 around_a = goes, around_b = comes;
+  if (uType == 1) { // dip
+    float t = near * 2.0;
+    if (uSides == 1) { goes = mix(a, vec4(color * a.a, a.a), near); }
+    else if (uSides == 2) { comes = mix(vec4(color * b.a, b.a), b, near); }
+    else { goes = t < 1.0 ? mix(a, vec4(color * a.a, a.a), t) : vec4(0.0); comes = t < 1.0 ? vec4(0.0) : mix(vec4(color * b.a, b.a), b, t - 1.0); }
+  } else if (uType == 2) { // flash
+    float m = uSides == 0 ? smoothstep(0.4, 0.6, near) : uSides == 1 ? smoothstep(0.7, 1.0, near) : smoothstep(0.0, 0.3, near), burn = 1.0 + 7.0 * bump * bump * bump, light = bump * bump * bump;
+    goes = vec4(a.rgb * mix(vec3(1.0), color * burn, bump) + color * a.a * light, a.a) * (1.0 - m);
+    comes = vec4(b.rgb * mix(vec3(1.0), color * burn, bump) + color * b.a * light, b.a) * m;
+  } else if (uType == 3) { // blur: both have been made soft already
+    float m = uSides == 0 ? smoothstep(0.2, 0.8, near) : near;
+    goes = a * (1.0 - m); comes = b * m;
+  } else if (uType == 4) { // wipe
+    vec2 d = way(angle); float reach = dot(abs(d), s) * 0.5, u = dot(p - mid, d), many = max(1.0, floor(count + 0.5)), part = 2.0 * reach / many;
+    if (many > 1.5) u = mod(u + reach, part) - part * 0.5;
+    float soft = clamp(softness, 0.75 / uScale, max(part, 0.75 / uScale)), front = mix(-part * 0.5 - soft, part * 0.5, near), m = 1.0 - smoothstep(front, front + soft, u);
+    goes = a * (1.0 - m); comes = b * m;
+  } else if (uType == 5) { // iris
+    float far = length(abs(c - mid) + s * 0.5), soft = max(softness, 0.75 / uScale), front = mix(-soft, far, near), m = 1.0 - smoothstep(front, front + soft, length(p - c));
+    goes = a * (1.0 - m); comes = b * m;
+  } else if (uType == 6) { // clock
+    vec2 q = p - c; float turn = mod(atan(q.x, -q.y), TAU), soft = min(1.5, max(softness, 1.5 / uScale) / max(length(q), 1e-3)), m = smoothstep(0.0, soft, near * (TAU + soft) - turn);
+    goes = a * (1.0 - m); comes = b * m;
+  } else if (uType == 7) { // ink
+    float n = clamp((fbm(vec3(p / size, 3.0), 4) - 0.22) / 0.56, 0.0, 1.0), front = mix(-0.16, 1.001, near), m = 1.0 - smoothstep(front, front + 0.16, n);
+    goes = a * (1.0 - m); comes = b * m;
+  } else if (uType >= 8 && uType <= 10) { // push, slide, reveal
+    vec2 d = way(angle);
+    if (uType == 8) d = abs(d.x) >= abs(d.y) ? vec2(sign(d.x), 0.0) : vec2(0.0, sign(d.y));
+    vec2 far = d * min(abs(d.x) > 1e-4 ? s.x / abs(d.x) : 1e9, abs(d.y) > 1e-4 ? s.y / abs(d.y) : 1e9), pa = p - far * k, pb = p - far * (k - 1.0);
+    if (uType == 9) { float m = uSides == 0 && k > 1.0 ? 1.0 : inside(pb); goes = a * (1.0 - m); comes = fresh(uSides == 0 ? mirror(pb) : pb) * m; }
+    else { float m = inside(pa); goes = old(pa) * m; comes = uType == 10 ? b * (1.0 - m) : uSides == 0 ? fresh(mirror(pb)) * (1.0 - m) : fresh(pb) * inside(pb); }
+  } else if (uType == 11 || uType == 12) { // zoom, whip
+    vec4 sum_a = vec4(0.0), sum_b = vec4(0.0); float jitter = speckle();
+    vec2 d = way(angle);
+    d = abs(d.x) >= abs(d.y) ? vec2(sign(d.x) * s.x, 0.0) : vec2(0.0, sign(d.y) * s.y);
+    for (int i = 0; i < 24; i++) {
+      float at_ = k + uRush * (uType == 11 ? 2.0 : 1.0) * ((float(i) + jitter) / 24.0 - 0.5);
+      vec2 pa = uType == 11 ? c + (p - c) * exp(-1.6 * at_) : p - d * 2.0 * at_, pb = uType == 11 ? c + (p - c) * exp(-1.6 * (at_ - 1.0)) : p - d * 2.0 * (at_ - 1.0);
+      sum_a += old(mirror(pa)); sum_b += fresh(mirror(pb));
+    }
+    float m = uSides == 0 ? smoothstep(0.35, 0.65, near) : near;
+    goes = sum_a / 24.0 * (1.0 - m); comes = sum_b / 24.0 * m;
+  } else if (uType == 13) { // pixels
+    float cell = max(1.0 / uScale, size * (0.5 - 0.5 * cos(3.14159265 * bump))); vec2 id = floor((p - c) / cell), q = c + (id + 0.5) * cell;
+    vec4 sum_a = vec4(0.0), sum_b = vec4(0.0);
+    for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) { vec2 r = mirror(q + (vec2(i, j) - 1.5) * cell * 0.25); sum_a += old(r); sum_b += fresh(r); }
+    float m = step(rand(vec3(id, 5.0)) * 0.98 + 0.01, uSides == 0 ? smoothstep(0.3, 0.7, near) : near);
+    goes = sum_a / 16.0 * (1.0 - m); comes = sum_b / 16.0 * m;
+  } else if (uType == 14) { // glitch
+    float beat = floor(uFrame * 0.5), high = s.y / (7.0 + 18.0 * rand(vec3(beat, 1.0, 1.0))), row = floor((p.y - uBox.y) / high), torn = step(0.45, rand(vec3(row, beat, 2.0))), off = (rand(vec3(row, beat, 3.0)) - 0.5) * s.x * 0.32 * bump * torn, apart = s.x * 0.014 * bump * (0.4 + rand(vec3(beat, 4.0, 1.0)));
+    float m = step(rand(vec3(row, beat, 5.0)) * 0.98 + 0.01, uSides == 0 ? smoothstep(0.25, 0.75, near) : near);
+    vec2 q = p + vec2(off, 0.0), e = vec2(apart, 0.0);
+    vec4 a0 = old(mirror(q - e)), a1 = old(mirror(q)), a2 = old(mirror(q + e)), b0 = fresh(mirror(q - e)), b1 = fresh(mirror(q)), b2 = fresh(mirror(q + e));
+    goes = vec4(a0.r, a1.g, a2.b, max(a1.a, max(a0.a, a2.a))) * (1.0 - m); comes = vec4(b0.r, b1.g, b2.b, max(b1.a, max(b0.a, b2.a))) * m;
+  }
+  float own = inside(p);
+  goes = mix(around_a, goes, own); comes = mix(around_b, comes, own);
+  o = uOnly == 1 ? goes : uOnly == 2 ? comes : goes + comes;
+}`;
 
 /** Help for layers written in GLSL. */
 export const shaderLayer = (code: string, values: Record<string, 'float' | 'vec3'>) => `${EFFECT}

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { ClipItems, TrackItems } from './clips.tsx';
 import { FileItems } from './files.tsx';
+import { JointItems } from './joints.tsx';
 import { view } from './store.ts';
 
 /** What can be done with what was clicked with the other button. */
@@ -27,7 +28,7 @@ export function PointerMenu() {
   if (!menu) return null;
   return (
     <div ref={ref} popover="manual" className="menu spot" role="menu" onClick={() => view.set({ menu: null })} onContextMenu={(event) => event.preventDefault()}>
-      {menu.clip ? <ClipItems id={menu.clip} /> : menu.track ? <TrackItems id={menu.track} T={menu.T} /> : menu.file ? <FileItems id={menu.file} /> : null}
+      {menu.joint ? <JointItems own={menu.joint} /> : menu.clip ? <ClipItems id={menu.clip} /> : menu.track ? <TrackItems id={menu.track} T={menu.T} /> : menu.file ? <FileItems id={menu.file} /> : null}
     </div>
   );
 }

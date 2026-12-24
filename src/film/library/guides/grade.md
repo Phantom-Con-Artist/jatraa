@@ -28,6 +28,8 @@ Cheap signs: neon on black, the same teal and orange on everything, purple to bl
 5. **Guide the eye:** darken what does not matter, rather than brightening what does.
 6. **Finish:** glow, then grain, then delivery conversion. Never grade after the grain.
 
+**Match by the scopes, not by feel:** the darkest and brightest parts stand equally high on the waveform; something grey stands equally high in red, green and blue on the parade; skin lies on the line of the vectorscope, whoever it belongs to; strength reaches equally far from its middle.
+
 One look for the whole film, at **partial strength**. If you notice the grade, take a third off.
 
 ## 4. Tools
@@ -35,6 +37,9 @@ One look for the whole film, at **partial strength**. If you notice the grade, t
 - **Log footage** is grey until Jatraa knows how it was recorded: `color {"recorded": "S-Log3", "on": ["shot"]}`. Do it before any grading.
 - **A reference:** `color {"like": "photo"}` gives the film, or one clip with "on", the colours of another picture or of a moment of the film. It matches brightness and colour, not the direction of light. Look at it, and lower the amount if it goes too far.
 - **Highlights:** `color {"view": "film"}` lets light above white roll off as on film (ACES 2.0). Good for glow, lamps and shaders. It also darkens middle tones a little and shifts brand colours, so leave it off for flat graphics.
+- **Scopes:** `look {"as": "scopes", "at": [1000, 5000, 9000]}` puts shots side by side with their waveform, parade, vectorscope and histogram; `measure color` has the same in numbers. They tell what a tired eye does not: where black and white are, which way a shot leans, what is cut off.
+- **Curves** in `grade`: `curveAll` for contrast where you want it, `curveRed`, `curveGreen` and `curveBlue` for a cast that is only in the shadows or only in the lights, `curveHueSat`, `curveHueHue` and `curveHueLight` for one colour of the picture, `curveLightSat` to quieten the darkest and brightest parts.
+- **A part of the picture:** any effect takes a shape or a colour, library "masks". A soft `line` darkens a sky, a wide soft `ellipse` turned inside out draws the eye to a face.
 - **For other programs:** `color {"save": "look"}` writes the look as a .cube file.
 - A LUT expects the same kind of picture it was made for. A log LUT on ordinary video breaks it.
 - **Brand colours:** grade a still that shows them, then measure. If they move, protect them or lower the strength.

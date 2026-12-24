@@ -1,5 +1,6 @@
 import type { About, Entry } from '../../../film/desk.ts';
 import { applyEdits, type Edit } from '../../../film/edit.ts';
+import type { ScopeKind } from '../../../film/draw/scopes.ts';
 import type { Film, Layer } from '../../../film/format.ts';
 import { walk } from '../../../film/format.ts';
 import { applyChanges } from '../../../film/history.ts';
@@ -41,6 +42,12 @@ export const studio = createStore({
 /** A part of a file, and whether its sound is left out or all that is wanted. */
 export interface Wanted { id: string; from: number | null; to: number | null; sound?: false | 'only' }
 
+export interface Passing { id: string; side: 'transition' | 'ending' }
+
+/** A colour or a line is being taken from the frame: for the colours an effect works on, for what should be grey, for a curve, or as an outline drawn by hand. */
+export interface Taking { effect: string; what: 'pick' | 'grey' | 'outline' | 'curve'; /** The curve it is for. */ curve?: string }
+const kept = (): { measuring?: boolean; scopes?: ScopeKind[] } => { try { return JSON.parse(localStorage.getItem('scopes') ?? '{}'); } catch { return {}; } };
+
 /** What only this window cares about. */
 export const view = createStore({
   /** Layers, the one picked last at the end. */
@@ -61,8 +68,10 @@ export const view = createStore({
   heights: {} as Record<string, number>,
   /** A hole between two clips that was clicked. */
   gap: null as { track: string; from: number; to: number } | null,
+  /** The transition that was clicked: the clip it is written on, and whether that comes or goes there. */
+  joint: null as Passing | null,
   /** The menu that belongs to what was clicked with the other button. */
-  menu: null as { x: number; y: number; T: number; clip?: string; track?: string; file?: string } | null,
+  menu: null as { x: number; y: number; T: number; clip?: string; track?: string; file?: string; joint?: Passing } | null,
   /** What the next request is about, besides what is selected. */
   about: {} as About,
   /** The part of the time that is shown: where it starts, and pixels for a millisecond. Null shows all. */
@@ -73,6 +82,14 @@ export const view = createStore({
   follow: true,
   snapping: true,
   guides: [] as Array<'safe' | 'grid'>,
+  /** Scopes next to the preview, and which ones. */
+  measuring: kept().measuring ?? false,
+  scopes: kept().scopes ?? ['parade', 'vectors', 'histogram'] as ScopeKind[],
+  /** An effect whose shape can be pulled on the frame, as layer.effect. */
+  part: null as string | null,
+  /** An effect of which only what it changes is shown in colour. */
+  reveal: null as string | null,
+  taking: null as Taking | null,
   /** Screen pixels for a film pixel in the preview. Null fits it in. */
   zoom: null as number | null,
   /** The lower part shows curves instead of layers. */
@@ -127,6 +144,8 @@ export function draft(edits: Edit[] | null, film?: Film) {
   studio.set({ film: film ?? shown(studio.get().base) });
 }
 export const drafting = (): boolean => drafts.some((d) => !d.sent);
+/** What is only tried at the moment. */
+export const triedNow = (): Edit[] | null => drafts.find((d) => !d.sent)?.edits ?? null;
 
 /** Makes a change for good. Steps with the same key in quick succession count as one. */
 export async function edit(edits: Edit[], what?: string, key?: string): Promise<string[] | null> {
@@ -156,7 +175,7 @@ function hear(news: FromFilms) {
     const same = opened?.folder === studio.get().folder;
     if (!opened) studio.set({ known: true, folder: null, base: null, film: null, log: [], people: [], jobs: [], sound: null, undo: null, redo: null, fresh: {} });
     else studio.set({ known: true, folder: opened.folder, url: opened.url, base: opened.film, film: opened.film, log: opened.log, people: opened.people, jobs: opened.jobs, sound: opened.sound, undo: opened.undo, redo: opened.redo, fresh: {}, ...(studio.get().offer?.folder === opened.folder ? { offer: null } : {}) });
-    if (!same) view.set({ selected: [], keys: [], curve: null, open: new Set(), tool: 'select', about: {}, span: null, before: null, focus: null, gap: null, menu: null, heights: {}, files: [], source: null, shows: 'film' });
+    if (!same) view.set({ selected: [], keys: [], curve: null, open: new Set(), tool: 'select', about: {}, span: null, before: null, focus: null, gap: null, joint: null, menu: null, heights: {}, files: [], source: null, shows: 'film', part: null, reveal: null, taking: null });
   } else if ('changed' in news) {
     const { changes, agent, who, touched, undo, redo } = news.changed;
     const base = applyChanges(studio.get().base!, changes).film;
@@ -189,6 +208,9 @@ const shelves = new Set<() => void>();
 /** The list of films has changed. */
 export const onShelf = (listener: () => void) => { shelves.add(listener); return () => { shelves.delete(listener); }; };
 
+/** Which scopes are open stays the same from one day to the next. */
+export function measure(change: { measuring?: boolean; scopes?: ScopeKind[] }) { view.set(change); const { measuring, scopes } = view.get(); localStorage.setItem('scopes', JSON.stringify({ measuring, scopes })); }
+
 /** Brings the conversation into view, and an entry of it. */
 export function showTalk(entry: number | null = null) { const { hidden } = view.get(); view.set({ side: 'talk', ...(hidden.talk ? { hidden: { ...hidden, talk: false } } : {}), ...(entry === null ? {} : { focus: entry }) }); }
 
@@ -201,6 +223,8 @@ export function findLayer(film: Film | null, id: string | undefined): Layer | nu
 }
 export const select = (ids: string[], more = false) => {
   const { selected } = view.get();
-  view.set({ selected: more ? [...selected.filter((id) => !ids.includes(id)), ...ids.filter((id) => !selected.includes(id))] : ids, keys: [], gap: null });
+  view.set({ selected: more ? [...selected.filter((id) => !ids.includes(id)), ...ids.filter((id) => !selected.includes(id))] : ids, keys: [], gap: null, joint: null, taking: null });
 };
+/** Whether a click adds to what is selected, or takes away from it. */
+export const pickedWith = (event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }): boolean => event.shiftKey || event.ctrlKey || event.metaKey;
 export const toggle = <T,>(set: ReadonlySet<T>, item: T): Set<T> => { const next = new Set(set); if (!next.delete(item)) next.add(item); return next; };

@@ -32,6 +32,8 @@ export function NumberField({ label, value, spec, onSet, mixed, rule, onRule }: 
   };
   const press = (event: KeyboardEvent<HTMLInputElement>) => {
     event.stopPropagation();
+    // Right after a value was set, undo means that value and not the letters in the field.
+    if ((event.ctrlKey || event.metaKey) && text === null && 'zy'.includes(event.key.toLowerCase())) { event.preventDefault(); event.currentTarget.blur(); const { key, ctrlKey, metaKey, shiftKey } = event; document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key, ctrlKey, metaKey, shiftKey, bubbles: true, cancelable: true })); return; }
     if (event.key === 'Enter') { commit(); event.currentTarget.select(); }
     else if (event.key === 'Escape') { setText(null); event.currentTarget.blur(); }
     else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
@@ -48,6 +50,12 @@ export function NumberField({ label, value, spec, onSet, mixed, rule, onRule }: 
       <small>{word ? '' : rule ? 'ƒ' : percent ? '%' : spec.unit === '×' ? '' : spec.unit}</small>
     </span>
   );
+}
+/** A number to be slid. Its value is tried while the hand moves, and kept when it lets go. After that the arrow keys belong to the playhead again. */
+export function Slider({ label, value, min = 0, max = 1, step = 0.01, onTry, onSet, disabled, rest, upright, title }: { label: string; value: number; /** From the bottom to the top, as a fader. */ upright?: boolean; title?: string; min?: number; max?: number; step?: number; onTry(value: number): void; onSet(value: number, nudged?: boolean): void; disabled?: boolean; /** Where a double click puts it. */ rest?: number }) {
+  return <input type="range" aria-label={label} {...{ min, max, step, disabled, title }} data-upright={upright || undefined} value={Math.max(min, Math.min(max, value))} onChange={(event) => onTry(Number(event.target.value))}
+    onPointerUp={(event) => { onSet(Number(event.currentTarget.value)); event.currentTarget.blur(); }} onDoubleClick={() => { if (rest !== undefined) onSet(rest); }}
+    onKeyDown={(event) => { if (event.key.startsWith('Arrow')) event.stopPropagation(); }} onKeyUp={(event) => { if (event.key.startsWith('Arrow')) onSet(Number(event.currentTarget.value), true); }} />;
 }
 export const asPercent = ({ unit, min, max }: Spec): boolean => unit === '×' || (unit === '' && min === 0 && max === 1);
 const stepOf = (spec: Spec, { shiftKey, altKey }: { shiftKey: boolean; altKey: boolean }) => (spec.step ?? 1) * (shiftKey ? 10 : altKey ? 0.1 : 1);
@@ -142,7 +150,7 @@ function Mixer({ value, onTry, onSet }: { value: Rgba; onTry: (value: string) =>
   return (
     <span className="mixer">
       <input ref={field} type="color" aria-label="Colour" defaultValue={latest.current} key={latest.current} onInput={(event) => onTry(whole(event.currentTarget.value))} />
-      <input type="range" aria-label="Strength of the colour" min={0} max={1} step={0.01} value={alpha} onChange={(event) => { const a = Number(event.target.value); setAlpha(a); onTry(whole(latest.current, a)); }} onPointerUp={() => onSet(whole(latest.current))} onKeyUp={() => onSet(whole(latest.current))} />
+      <Slider label="Strength of the colour" value={alpha} onTry={(a) => { setAlpha(a); onTry(whole(latest.current, a)); }} onSet={(a) => onSet(whole(latest.current, a))} />
       <small>{Math.round(alpha * 100)}%</small>
     </span>
   );
@@ -157,7 +165,7 @@ function GradientFields({ film, value, onTry, onSet }: { film: Film; value: Grad
       {value.stops.map(([at, color], i) => (
         <span key={i} className="stop">
           <input type="color" aria-label={`Colour ${i + 1}`} value={parsePaint(color, film.values) ? opaque(parsePaint(color, film.values) as Rgba) : '#ffffff'} onChange={(event) => onSet(stop(i, { color: event.target.value }))} />
-          <input type="range" aria-label={`Place of colour ${i + 1}`} min={0} max={1} step={0.01} value={at} onChange={(event) => onTry(stop(i, { at: Number(event.target.value) }))} onPointerUp={(event) => onSet(stop(i, { at: Number(event.currentTarget.value) }))} />
+          <Slider label={`Place of colour ${i + 1}`} value={at} onTry={(to) => onTry(stop(i, { at: to }))} onSet={(to) => onSet(stop(i, { at: to }))} />
           <Button icon="minus" label="Take this colour out" disabled={value.stops.length < 3} onClick={() => onSet({ ...value, stops: value.stops.filter((_, n) => n !== i) })} />
         </span>
       ))}

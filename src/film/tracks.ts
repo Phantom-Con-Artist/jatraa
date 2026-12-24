@@ -1,6 +1,7 @@
 import { EditError, type Fault } from './check-value.ts';
 import { divide, Draft, shiftInside, tidy } from './draft.ts';
 import { HAIR, isHeard, isTrack, newFilm, skipOf, walk, type Film, type Layer } from './format.ts';
+import { contentAt, isBent, roomOf } from './pace.ts';
 import { DEFAULT_SECONDS, landing } from './sound/make.ts';
 
 /**
@@ -23,8 +24,8 @@ export const onGrid = (film: Film, t: number): number => timeOf(film, frameAt(fi
 export function naturalLength(film: Film, layer: Layer): number {
   if (layer.make) return Math.max(timeOf(film, 1), onGrid(film, (DEFAULT_SECONDS[String(layer.make)] ?? 1) * 1000));
   const media = ['video', 'sound'].includes(layer.type) ? film.media?.find((m) => m.id === layer.src) : undefined;
-  const rest = media?.length ? media.length - skipOf(layer) : 0;
-  return rest > 0 ? timeOf(film, Math.max(1, Math.floor((rest * film.fps) / 1000 + 0.02))) : onGrid(film, STILL);
+  const rest = media?.length ? roomOf(layer, media.length).after : 0;
+  return rest > 0 && Number.isFinite(rest) ? timeOf(film, Math.max(1, Math.floor((rest * film.fps) / 1000 + 0.02))) : onGrid(film, STILL);
 }
 
 export const startOf = (clip: Layer): number => clip.at ?? 0;
@@ -126,7 +127,8 @@ function clearIn(draft: Draft, id: string, [from, to]: Span, told: Told): string
   if (e <= from + HAIR || s >= to - HAIR) return [id];
   if (s >= from - HAIR && e <= to + HAIR) { drop(draft, id); told.gone.push(id); return []; }
   if (s < from - HAIR && e > to + HAIR && !clip.make) { const rest = divide(draft, id, tidy(to - s)); setLength(draft, id, from - s); told.cut.push(id); return [id, rest]; }
-  if (s < from - HAIR) setLength(draft, id, from - s); else startAt(draft, id, to);
+  // How it came or went belonged to the end that is cut off.
+  if (s < from - HAIR) { setLength(draft, id, from - s); delete draft.layer(id).ending; } else { startAt(draft, id, to); delete draft.layer(id).transition; }
   told.shorter.push(id);
   return [id];
 }
@@ -361,7 +363,7 @@ function settleTrack(draft: Draft, id: string, faults: Fault[] | undefined, betw
   const { film } = draft;
   const wrong = (where: string, why: string) => { if (!faults) throw new EditError(why); faults.push({ where, why }); };
   const up = draft.parentOf(id);
-  for (const name of ['length', 'clock', 'skip', 'hold']) if (draft.peek(id)[name] !== undefined) { wrong(`${id}.${name}`, `${id} is a track, which has no ${name} of its own. Change its clips instead`); delete draft.layer(id)[name]; }
+  for (const name of ['length', 'clock', 'skip', 'speed', 'hold', 'transition', 'ending']) if (draft.peek(id)[name] !== undefined) { wrong(`${id}.${name}`, `${id} is a track, which has no ${name} of its own. Change its clips instead`); delete draft.layer(id)[name]; }
   const offset = draft.peek(id).at ?? 0;
   if (offset) { delete draft.layer(id).at; for (const { id: clip } of [...(draft.peek(id) as Track).layers]) place(draft, clip, startOf(draft.peek(clip)) + offset); }
 
@@ -411,18 +413,24 @@ export function settled(film: Film, before: Film): { film: Film; faults: Fault[]
   return { film: draft.film, faults };
 }
 
-/** How far linked clips have slipped against each other: for each sound, by how many milliseconds it is later than the picture it is heard with, or earlier if below zero. */
+/** How far linked clips have slipped against each other: for each sound, by how many milliseconds it is later than the picture it is heard with, or earlier if below zero. A picture that stands still is never out of step. */
 export function outOfStep(film: Film): Map<string, number> {
   const slips = new Map<string, number>();
-  const zero = (l: Layer) => startOf(l) - skipOf(l);
+  /** By how much one is later than the other where both are heard and seen, or where they come closest. */
+  const apart = (sound: Layer, picture: Layer): number => {
+    if (!isBent(sound) && !isBent(picture)) return startOf(sound) - skipOf(sound) - startOf(picture) + skipOf(picture);
+    const [a, b] = [Math.max(startOf(sound), startOf(picture)), Math.min(endOf(sound), endOf(picture))];
+    const off = [a, (a + b) / 2, b].map((t) => contentAt(picture, t - startOf(picture)) - contentAt(sound, t - startOf(sound)));
+    return off.reduce((x, y) => (Math.abs(y) > Math.abs(x) ? y : x));
+  };
   const visit = (layers: Layer[]) => {
     const pictures = new Map<string, Layer[]>();
-    const each = (kind: Track['track'], work: (clip: Layer, key: string) => void) => { for (const t of layers) if (isTrack(t) && t.track === kind) for (const clip of t.layers) if (clip.link && clip.src && clip.clock === undefined) work(clip, `${clip.link} ${String(clip.src)}`); };
+    const each = (kind: Track['track'], work: (clip: Layer, key: string) => void) => { for (const t of layers) if (isTrack(t) && t.track === kind) for (const clip of t.layers) if (clip.link && clip.src && clip.clock === undefined && clip.speed !== 0) work(clip, `${clip.link} ${String(clip.src)}`); };
     each('picture', (clip, key) => pictures.set(key, [...(pictures.get(key) ?? []), clip]));
     each('sound', (clip, key) => {
       const all = pictures.get(key) ?? [];
       const seen = all.filter((l) => endOf(l) > startOf(clip) + HAIR && startOf(l) < endOf(clip) - HAIR);
-      const off = (seen.length ? seen : all).map((l) => zero(clip) - zero(l)).sort((a, b) => Math.abs(a) - Math.abs(b));
+      const off = (seen.length ? seen : all).map((l) => apart(clip, l)).sort((a, b) => Math.abs(a) - Math.abs(b));
       const by = (seen.length ? off.at(-1) : off[0]) ?? 0;
       if (Math.abs(by) > 500 / film.fps) slips.set(clip.id, tidy(by));
     });

@@ -7,8 +7,10 @@ import { openApp } from './window.ts';
 /** The real app with a film that has been cut, for tests that edit it by hand. */
 
 const seconds = (ms: number) => String(Number((ms / 1000).toFixed(3)));
-/** Tracks as text, times in seconds: V1: red 0–4 @2 | green 4–6 @1. The @ says where in its file a clip begins. */
-export const written = (film: Film): string => film.layers.filter(isTrack).map((t) => `${t.id}: ${(t.layers as Layer[]).map((c) => `${c.id} ${seconds(c.at ?? 0)}–${seconds((c.at ?? 0) + c.length!)}${c.skip ? ` @${seconds(c.skip as number)}` : ''}`).join(' | ')}`).join('\n');
+/** How a clip comes or goes: in wipe 900. */
+const way = (word: string, how: unknown) => { if (!how) return ''; const { type, length, ...more } = how as Record<string, unknown>; return ` ${[word, type, length, ...Object.entries(more).map(([k, v]) => `${k}=${JSON.stringify(v)}`)].filter((x) => x !== undefined).join(' ')}`; };
+/** Tracks as text, times in seconds: V1: red 0–4 @2 | green 4–6 @1 ×2. The @ says where in its file a clip begins, and the × how fast it plays. */
+export const written = (film: Film): string => film.layers.filter(isTrack).map((t) => `${t.id}: ${(t.layers as Layer[]).map((c) => `${c.id} ${seconds(c.at ?? 0)}–${seconds((c.at ?? 0) + c.length!)}${c.skip ? ` @${seconds(c.skip as number)}` : ''}${c.speed === undefined ? '' : typeof c.speed === 'number' ? ` ×${c.speed}` : ' ×ramp'}${way('in', c.transition)}${way('out', c.ending)}`).join(' | ')}`).join('\n');
 
 /** Clips of one colour each, and a sound. The picture says which is seen, and no edit depends on more. */
 export async function footage(dir: string): Promise<Record<string, string>> {

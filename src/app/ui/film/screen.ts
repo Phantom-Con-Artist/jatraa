@@ -2,6 +2,7 @@ import { isTrack, walk, type Film } from '../../../film/format.ts';
 import { Projector } from '../../../film/draw/projector.ts';
 import { seenAt, type Seen } from '../../../film/draw/measure.ts';
 import type { Scene } from '../../../film/scene.ts';
+import { crossingsOf } from '../../../film/transitions.ts';
 import { onFootage, roughOf } from './footage.ts';
 import { player, type Player } from './player.ts';
 import { studio, view } from './store.ts';
@@ -31,6 +32,7 @@ export class Screen {
   /** When clips and pictures begin, in film time. */
   #cuts: number[] = [];
   #turn = 0;
+  #reveal: string | null = null;
   #listeners = new Set<() => void>();
 
   constructor(player: Player) {
@@ -66,12 +68,29 @@ export class Screen {
     if (other || projector.assets.base !== studio.get().url) this.#hole = -Infinity;
     projector.assets.base = studio.get().url;
     const scene = projector.load(film);
-    this.#cuts = [...new Set([...scene.places.values()].flatMap((p) => (['video', 'image'].includes(p.layer.type) && !p.layer.hidden ? [Math.max(0, scene.filmTime(p, 0))] : [])))].sort((a, b) => a - b);
+    // A clip that fades in is seen before its place on the track begins.
+    this.#cuts = [...new Set([...[...scene.places.values()].flatMap((p) => (['video', 'image'].includes(p.layer.type) && !p.layer.hidden ? [Math.max(0, scene.filmTime(p, 0))] : [])), ...crossingsOf(film).map(({ from }) => from)])].sort((a, b) => a - b);
     this.redraw();
   }
   /** How many device pixels there are for the picture. */
   fit(width: number, height: number) { if (width !== this.#room[0] || height !== this.#room[1]) { this.#room = [width, height]; this.redraw(); } }
   redraw() { this.#stale = true; this.#ask(); }
+  /** Shows where an effect works, such as sky.grade: the rest is grey. */
+  set reveal(effect: string | null) { if (effect !== this.#reveal) { this.#reveal = effect; this.redraw(); } }
+  /** Another film as it looks now, such as this one without an effect, in colours that no opacity has changed. */
+  read(film: Film, height: number, T = this.#player.shown): ImageData | null {
+    const { projector } = this;
+    if (!projector?.scene || !this.#film) return null;
+    projector.load(film);
+    [projector.clips, projector.patient, projector.hurry] = ['single', true, false];
+    const drawn = projector.render({ T, scale: Math.max(height / film.height, 16 / Math.min(film.width, film.height)), samples: 1 });
+    const bytes = projector.read(drawn, { alpha: true });
+    const picture = new ImageData(new Uint8ClampedArray(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength), drawn.width, drawn.height);
+    projector.gl.release(drawn);
+    projector.load(this.#film);
+    this.redraw();
+    return picture;
+  }
   #ask() { this.#asked ||= requestAnimationFrame(this.#draw); }
   /** The playhead moved. */
   follow() { if (this.#film && (this.#stale || this.#player.shown !== this.#last || (!this.#player.playing && this.#pace.at))) this.#ask(); }
@@ -94,7 +113,8 @@ export class Screen {
     this.#last = T;
     projector.clips = playing ? 'ahead' : 'single';
     projector.patient = !playing;
-    const picture = projector.render({ T, scale, most: playing ? 6 : 24 });
+    projector.hurry = playing;
+    const picture = projector.render({ T, scale, most: playing ? 6 : 24, ...(this.#reveal === null ? {} : { reveal: this.#reveal }) });
     clearTimeout(this.#rest);
     if (playing) this.#comingUp(projector, T); else this.#rest = window.setTimeout(() => { if (!player.playing && this.#last === player.shown) projector.prepare(player.shown); }, 250);
     // While the first picture of a clip is on its way, what was seen before stays, but not for long.
@@ -146,6 +166,6 @@ export class Screen {
 
 /** The film in the middle of the window. */
 export const screen = new Screen(player);
-const show = () => screen.show(view.get().before?.film ?? studio.get().film);
+const show = () => { screen.reveal = view.get().reveal; screen.show(view.get().before?.film ?? studio.get().film); };
 studio.subscribe(show);
 view.subscribe(show);

@@ -21,7 +21,7 @@ export class HeardSounds implements Sounds {
     const placed = this.#placed.get(id) ?? [...this.#placed.values()].find((p) => p.media === id);
     if (!placed) throw new Error(`there is no sound "${id}"`);
     const key = placed.make ? `made:${JSON.stringify(placed.place.layer)}` : placed.media!;
-    const at = (seconds: number) => seconds - placed.zero / 1000;
+    const at = (seconds: number) => placed.at(seconds * 1000) / 1000;
     const known = this.#heard.get(key);
     if (known) return { heard: known, at };
     if (known === null || this.#waiting.has(key)) return null;
@@ -36,6 +36,7 @@ export class HeardSounds implements Sounds {
     const list = found.heard[band as 'all'];
     if (!Array.isArray(list)) throw new Error(`"${band}" is not a range of pitch; use low, mid, high or all`);
     const at = found.at(seconds) * 100;
+    if (Number.isNaN(at)) return 0; // silent in between
     const k = Math.floor(at);
     const [a, b] = [list[k] ?? 0, list[k + 1] ?? 0];
     return a + (b - a) * (at - k);
@@ -45,6 +46,7 @@ export class HeardSounds implements Sounds {
     const found = this.#find(id);
     if (!found) return 0;
     const at = found.at(seconds) + 0.002;
+    if (Number.isNaN(at)) return 0;
     const { heard } = found;
     const list = heard.sure > 0.25 ? heard.beats : heard.onsets.filter(([, strength]) => strength > 0.35).map(([t]) => t);
     let [low, high] = [0, list.length];

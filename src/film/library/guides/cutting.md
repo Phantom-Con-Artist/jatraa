@@ -73,7 +73,33 @@ Two parts of one shot side by side jump. Lay something over the cut with `"how":
 {"set": "answer2", "scale": 1.25, "y": 60}
 ```
 
-## 7. Music and rhythm
+## 7. Faster, slower, still
+```json
+{"speed": "street", "by": 0.8, "ripple": true}
+{"speed": "hands", "length": 1200}
+{"speed": "answer", "keys": [[0, 1], [500, 1], [900, 4, "smooth"], [1300, 1, "smooth"]], "ripple": true}
+{"freeze": "answer2", "at": 600, "length": 800, "as": "held"}
+```
+`by` is how fast it plays: 2 twice as fast, 0.5 half, -1 backwards. The clip shows the same part of its file as before and gets longer or shorter by it, and its sound comes along without changing its pitch. `length` says how long it shall last instead, and works out the speed. `keys` make a ramp; they count from the start of the clip. `freeze` holds the picture of one moment, `at` counting from the start of the clip or `T` in the film, and what comes after moves on.
+
+- Slow motion needs pictures: footage with 60 or more a second stays smooth at half speed in a film with 30. With fewer, `{"set": "street", "between": "mix"}` mixes neighbouring pictures, which suits water, smoke and crowds, and smears what moves clearly.
+- A ramp works when the fast part hides a dull way and the slow part shows the moment that counts. Put the change on a movement or a beat.
+- Voices bear about 0.9 to 1.1 before it is heard. `"keepPitch": false` lets a sound rise and fall like a tape, as an effect.
+
+## 8. From one shot to the next
+Most cuts stay plain cuts. A transition says something of its own: time has passed, a chapter ends, one thought turns into another.
+```json
+{"transition": "answer", "length": 600}
+{"transition": "later", "type": "dip", "length": 800}
+{"transition": "later", "edge": "end", "type": "dip", "length": 600}
+```
+It belongs to the clip that comes, and lies around the cut. No clip changes its place, and sound that is cut together with the picture fades across in the same time. `"edge": "end"` is for where a clip goes; with nothing after it, the film goes to black there. `"type": "cut"` makes a plain cut again. `library "transitions"` lists all kinds.
+
+- Both clips play on for half of the length, so leave some of the file beyond the cut when you trim. Where there is none, the picture stands still, and the answer says for how long.
+- A crossfade of 60 to 200 ms on the sound alone hides a change of background noise: `{"transition": "answer_sound", "length": 120}`.
+- One or two kinds for a whole film. A different one at every cut looks like a slideshow; `library "transitions"` also says when a join is worth it.
+
+## 9. Music and rhythm
 Music gets a track of its own that is `steady`: time put in or taken out elsewhere leaves it alone. Let `measure` find the beats, set markers for them, and move cuts onto them.
 ```json
 {"clip": "song", "gain": -18}
@@ -82,7 +108,7 @@ Music gets a track of its own that is `steady`: time put in or taken out elsewhe
 ```
 Not every cut wants a beat: the big changes do.
 
-## 8. Many clips as one
+## 10. Many clips as one
 ```json
 {"group": ["street", "interview"], "as": "opening"}
 {"set": "opening", "grade": {"exposure": 0.15}}
@@ -90,7 +116,7 @@ Not every cut wants a beat: the big changes do.
 ```
 A group of clips is one clip with tracks of its own inside. It can be trimmed, moved and graded as one, and opened again.
 
-## 9. Look and check
+## 11. Look and check
 - `look {"from": 0, "to": "10s", "count": 12}` is the sheet of the cut; `look {"at": [3960, 4000]}` shows both sides of one cut.
 - `measure {"what": "change"}` draws the pace: cuts are its peaks.
 - `check` finds holes of a few frames, pieces of one or two frames, cuts within one shot, sound that has slipped from its picture, and clips that go on after their file has ended.

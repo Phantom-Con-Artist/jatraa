@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react';
-import { Speaker } from './speaker.ts';
-import { studio } from './store.ts';
+import { mixing, tapeOf } from './mixing.ts';
+import { Speaker, type Tape } from './speaker.ts';
+import { ask, studio, triedNow } from './store.ts';
+import { soundsOther } from './mixing.ts';
 
 /** Only one is heard at a time. */
 let heard: Player | null = null;
@@ -19,8 +21,7 @@ export class Player {
   #listeners = new Set<() => void>();
   /** The time at which playing began, and the clock time that belongs to it. */
   #start = { T: 0, at: 0 };
-  #speaker: Speaker | null = null;
-  #coming: Speaker | null = null;
+  readonly speaker = new Speaker();
   #rest = 0;
 
   constructor(tape: () => { length: number; fps: number } | null, loop = true) { this.#tape = tape; this.loop = loop; }
@@ -42,15 +43,17 @@ export class Player {
     this.#changed();
     // What is heard here is fetched once the playhead rests, so that playing begins with it.
     clearTimeout(this.#rest);
-    if (this.#speaker) this.#rest = window.setTimeout(() => void this.#speaker?.ready(this.T), 120);
+    this.#rest = window.setTimeout(() => void this.speaker.ready(this.T), 120);
   }
+  /** The same by hand: the sound there is heard for a moment. */
+  scrub(T: number) { this.seek(T); if (!this.playing && mixing.get().scrub) void this.speaker.touch(this.T); }
   /** Goes to the first frame that shows what has happened by this time. */
   reach(T: number) { this.seek(Math.ceil(T / this.frame - 0.05) * this.frame); }
   /** Moves by whole frames, landing on the frame grid. */
   step(frames: number) {
     this.pause();
     const last = Math.ceil(this.length / this.frame - 1e-6) - 1;
-    this.seek(Math.max(0, Math.min(last, this.frameNumber + frames)) * this.frame);
+    this.scrub(Math.max(0, Math.min(last, this.frameNumber + frames)) * this.frame);
   }
 
   play() {
@@ -66,22 +69,22 @@ export class Player {
   pause() {
     if (!this.playing) return;
     this.playing = false;
-    this.#speaker?.stop();
+    this.speaker.stop();
     this.T = this.shown;
     this.#changed();
   }
   toggle() { if (this.playing) this.pause(); else this.play(); }
   set(change: Partial<Pick<Player, 'speed' | 'loop' | 'muted' | 'range'>>) {
     Object.assign(this, change);
-    if (this.#speaker) this.#speaker.muted = this.muted;
-    if (this.playing) this.#begin(); else this.#changed();
+    this.speaker.muted = this.muted;
+    if (this.playing && !('muted' in change)) this.#begin(); else this.#changed();
   }
   /** Plays a part once, for example to show a move. */
   playRange(from: number, to: number) { this.pause(); this.range = [Math.max(0, from), Math.min(this.length, Math.max(to, from + 200))]; this.T = this.range[0]; this.play(); }
 
   /** Starts sound and clock together from where the playhead is. The picture waits until the sound comes out of the speakers. */
   #begin() {
-    const wait = this.#speaker?.start(this.T, this.bounds, this.loop, this.speed) ?? 0;
+    const wait = this.speaker.start(this.T, this.bounds, this.loop, this.speed);
     this.#start = { T: this.T, at: performance.now() + wait };
     this.#changed();
   }
@@ -89,9 +92,13 @@ export class Player {
   #tick = () => {
     if (!this.playing) return;
     const [from, to] = this.bounds;
-    let T = this.#start.T + Math.max(0, performance.now() - this.#start.at) * this.speed;
+    const now = performance.now();
+    // The two clocks of a computer drift apart in a long film. The one of the sound counts, taken up so slowly that no picture jumps.
+    const heard = this.speaker.heard;
+    if (heard !== null) { const off = heard * 1000 - (now - this.#start.at); if (Math.abs(off) < 250) this.#start.at -= off * 0.01; }
+    let T = this.#start.T + Math.max(0, now - this.#start.at) * this.speed;
     if (T >= to) {
-      if (!this.loop) { this.playing = false; this.#speaker?.stop(); this.T = to; this.T = this.shown; this.#changed(); return; }
+      if (!this.loop) { this.playing = false; this.speaker.stop(); this.T = to; this.T = this.shown; this.#changed(); return; }
       T = from + ((T - from) % (to - from));
     }
     this.T = T;
@@ -100,12 +107,10 @@ export class Player {
   };
 
   /** Takes up another sound, or none. The one before is heard until the new one is there. */
-  async hear(speaker: Speaker | null) {
-    this.#coming = speaker;
-    if (speaker) { speaker.muted = this.muted; await speaker.ready(this.T); if (this.#coming !== speaker) return; }
-    this.#speaker?.stop();
-    this.#speaker = speaker;
-    if (this.playing) this.#begin();
+  async hear(tape: Tape | null) {
+    const { loaded } = this.speaker;
+    await this.speaker.change(tape, this.T);
+    if (this.playing && !loaded && this.speaker.loaded) this.#begin();
   }
   /** What it plays has got shorter or longer: stay inside it. */
   fit() {
@@ -121,15 +126,40 @@ export const player = new Player(() => studio.get().film);
 let folder: string | null = null;
 let length = 0;
 let sounding = '';
-studio.subscribe(() => {
+function follow() {
+  // A track that is gone cannot be the only one that is heard.
+  const { solo } = mixing.get();
+  const there = studio.get().film?.layers;
+  if (solo.some((id) => id && !there?.some((l) => l.id === id))) { mixing.set({ solo: solo.filter((id) => !id || there?.some((l) => l.id === id)) }); return; }
   const { folder: own, base, sound, url } = studio.get();
   if (own !== folder) { folder = own; player.reset(); }
   // While something is dragged the film may be shorter for a moment. Only what stays counts.
   if (base && base.length !== length) { ({ length } = base); player.fit(); }
-  // The film's sound, whenever it has been mixed again. A film that is playing goes on.
-  const key = sound ? `${url}sound/${sound.key}/` : '';
-  if (key !== sounding) { sounding = key; void player.hear(key ? new Speaker((n) => `${key}${n}`) : null); }
-});
+  // The film's sound, whenever some of it is different. A film that is playing goes on.
+  const { asFile } = mixing.get();
+  const key = sound ? `${url} ${sound.key} ${asFile ? sound.gain.toFixed(2) : ''}` : '';
+  if (key !== sounding) { sounding = key; void player.hear(sound ? tapeOf(sound, url, asFile) : null); }
+}
+studio.subscribe(follow);
+mixing.subscribe(follow);
+/** While the film plays, what is dragged is heard as soon as it has been mixed. */
+let [trying, waiting] = [false, 0];
+function hearTried() {
+  const { base, film } = studio.get();
+  const edits = player.playing && base && film && soundsOther(base, film) ? triedNow() : null;
+  if ((!edits && !trying) || waiting) return;
+  waiting = window.setTimeout(() => {
+    waiting = 0;
+    const now = player.playing ? triedNow() : null;
+    if (!now && !trying) return;
+    trying = now !== null;
+    if (studio.get().film) void ask('tryOut', { edits: now }).catch(() => {});
+  }, 150);
+}
+studio.subscribe(hearTried);
+// A fader, a silenced track or one that is heard alone counts at once.
+studio.subscribe(() => player.speaker.tune());
+mixing.subscribe(() => player.speaker.tune());
 
 /** Follows any player. */
 export const useOf = <T,>(of: Player, read: (p: Player) => T): T => useSyncExternalStore(of.subscribe, () => read(of));

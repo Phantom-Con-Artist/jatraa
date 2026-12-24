@@ -2,7 +2,8 @@ import { checkClips } from '../check-clips.ts';
 import { contrast, formatColor, luminance, parseColor, toLinear } from '../color.ts';
 import { FONTS } from '../fonts.ts';
 import { easesOf, happenings } from '../events.ts';
-import { isAnimated, isTrack, skipOf, walk, type Film, type Layer } from '../format.ts';
+import { isAnimated, isTrack, walk, type Film, type Layer } from '../format.ts';
+import { filmTime, innerOf, type Inner } from '../pace.ts';
 import type { Paint } from '../track.ts';
 import { lookUp } from '../track.ts';
 import { seenAt, type Seen } from './measure.ts';
@@ -252,16 +253,16 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
 /** Movements with a key on either side of the film's last moment. */
 function unfinished(film: Film): string[] {
   const found: string[] = [];
-  const ends = new Map<string, { zero: number; end: number }>();
+  const inners = new Map<string, Inner>();
   for (const { layer, parent } of walk(film.layers)) {
-    const outer = parent ? ends.get(parent.id)! : { zero: 0, end: Infinity };
-    const at = outer.zero + (layer.at ?? 0);
-    const end = Math.min(outer.end, layer.length === undefined ? Infinity : at + layer.length);
-    ends.set(layer.id, { zero: at - skipOf(layer), end });
-    if (layer.type === 'sound' || layer.hidden || end < film.length) continue;
+    const outer = parent ? inners.get(parent.id)! : filmTime(Infinity);
+    const inner = innerOf(outer, layer);
+    const when = (t: number) => outer.film((layer.at ?? 0) + t);
+    inners.set(layer.id, inner);
+    if (layer.type === 'sound' || layer.hidden || inner.open[1] < film.length) continue;
     for (const [name, value] of Object.entries(layer)) {
       const keys = isAnimated(value) ? value.keys ?? [] : [];
-      if (keys.some((k, i) => i > 0 && at + keys[i - 1]!.t < film.length - 1 && at + k.t > film.length + 1 && JSON.stringify(k.v) !== JSON.stringify(keys[i - 1]!.v))) found.push(`${layer.id}.${name}`);
+      if (keys.some((k, i) => i > 0 && when(keys[i - 1]!.t) < film.length - 1 && when(k.t) > film.length + 1 && JSON.stringify(k.v) !== JSON.stringify(keys[i - 1]!.v))) found.push(`${layer.id}.${name}`);
     }
   }
   return found;

@@ -125,7 +125,7 @@ async function readPiece({ file, sides }: Reading, from: number, to: number): Pr
     const handle = await open(file, 'r');
     try { const bytes = Buffer.from(both.buffer); for (let at = 0; at < bytes.length;) { const { bytesRead } = await handle.read(bytes, at, bytes.length - at, from * 4 * sides + at); if (!bytesRead) break; at += bytesRead; } } finally { await handle.close(); }
   }
-  if (sides === 1) { for (let i = 0; i < count; i++) both[i]! *= HALF; return { left: both, right: both.slice(), from }; }
+  if (sides === 1) { for (let i = 0; i < count; i++) both[i]! *= HALF; return { left: both, right: both, from }; }
   const [left, right] = [new Float32Array(count), new Float32Array(count)];
   for (let i = 0; i < count; i++) { left[i] = both[i * 2]!; right[i] = both[i * 2 + 1]!; }
   return { left, right, from };

@@ -1,4 +1,5 @@
-import { HAIR, isHeard, isTrack, skipOf, type Layer, type Media } from '../../../film/format.ts';
+import { HAIR, isHeard, isTrack, type Layer, type Media } from '../../../film/format.ts';
+import { contentAt, coverOf, isBent, whenAt } from '../../../film/pace.ts';
 import { outline } from '../../../film/sound/listen.ts';
 import { madeFrom } from '../../../film/sound/mix.ts';
 import { levelFor, MOST_LEVEL, PER_SHEET, SHEET_COLUMNS, SHEET_HEIGHT, stepOf } from '../../../film/sheets.ts';
@@ -143,17 +144,32 @@ export function peakOf(wave: Wave, a: number, b: number): [low: number, high: nu
 export function footageIn(layer: Layer, t: number, media: ReadonlyMap<string, Media>): { media: Media; t: number; part: [number, number] } | null {
   if (layer.type === 'video' || layer.type === 'image' || layer.type === 'sound') {
     const file = media.get(String(layer.src));
-    const skip = skipOf(layer);
-    return file ? { media: file, t: skip + t, part: [skip, Math.min(file.length ?? Infinity, skip + (layer.length ?? Infinity))] } : null;
+    if (!file) return null;
+    const [first, last] = layer.length === undefined ? (isBent(layer) ? [0, Infinity] : [contentAt(layer, 0), Infinity]) : coverOf(layer, 0, layer.length);
+    return { media: file, t: contentAt(layer, t), part: [Math.max(0, first), Math.min(file.length ?? Infinity, last)] };
   }
   if (!layer.layers) return null;
-  const own = t + (isTrack(layer) ? 0 : skipOf(layer));
+  const own = isTrack(layer) ? t : contentAt(layer, t);
   for (const kid of [...layer.layers].reverse()) {
     if (isHeard(kid) || kid.hidden) continue;
     const from = isTrack(kid) ? 0 : startOf(kid);
     if (own < from - HAIR || own >= from + (kid.length ?? Infinity) - HAIR) continue;
     const found = footageIn(kid, own - from, media);
     if (found) return found;
+  }
+  return null;
+}
+
+/** When a layer shows some moment of a file for the first time, in its own time, or null when it does not. */
+export function whenShown(layer: Layer, file: string, t: number): number | null {
+  if (layer.src === file) return whenAt(layer, t, 0, layer.length ?? Infinity);
+  for (const kid of [...(layer.layers ?? [])].reverse()) {
+    if (isHeard(kid) || kid.hidden) continue;
+    const found = whenShown(kid, file, t);
+    if (found === null) continue;
+    const own = (isTrack(kid) ? 0 : startOf(kid)) + found;
+    const at = isTrack(layer) ? own : whenAt(layer, own, 0, layer.length ?? Infinity);
+    if (at !== null) return at;
   }
   return null;
 }

@@ -1,6 +1,7 @@
 import { checkId, closest, EditError, readLayer, readTime } from './check-value.ts';
 import { cloneOf, divide, list, nextName, only, reachOf, shiftInside, someOf, tidy, type Draft, type Edit } from './draft.ts';
-import { EFFECTS, HAIR, isHeard, isTrack, skipOf, specsOf, STRUCTURE, type Film, type Layer, type LayerType, type Media } from './format.ts';
+import { effectsFor, HAIR, isHeard, isTrack, skipOf, specsOf, STRUCTURE, type Film, type Layer, type LayerType, type Media } from './format.ts';
+import { coverOf, isBent } from './pace.ts';
 import { clear, drop, edgeMates, endOf, follow, freshLink, gapsOf, inOrder, isFixed, isFree, layersIn, linksOf, merged, naturalLength, newTold, onGrid, partners, place, putIn, relink, setLength, settle, startAt, startOf, STILL, swap, takeOut, takingPart, timeOf, trackOf, tracksIn, without, type Span, type Told, type Track } from './tracks.ts';
 
 /** Editing clips on tracks: what an editor does with footage. Times are given in film time unless a verb says otherwise. */
@@ -21,13 +22,13 @@ export function onTracks<T>(draft: Draft, work: (told: Told) => T): T {
 }
 
 const quote = (names: readonly string[]) => names.join(', ');
-const fail = (text: string): never => { throw new EditError(text); };
+export const fail = (text: string): never => { throw new EditError(text); };
 /** The one clip meant, with its track and where that counts from. */
-function clipOf(draft: Draft, name: unknown, verb: string) {
+export function clipOf(draft: Draft, name: unknown, verb: string) {
   const id = draft.find(name, 'clip');
   const track = trackOf(draft, id) ?? fail(`"${verb}" is for clips on tracks, and ${id} is ${isTrack(draft.peek(id)) ? 'a track itself' : 'on none'}`);
   const scope = draft.parentOf(track.id);
-  return { id, track, scope, zero: draft.zeroOf(scope) };
+  return { id, track, scope };
 }
 const spanOf = (clip: Layer): Span => [startOf(clip), endOf(clip)];
 /** The group whose tracks are meant, or the film's own. */
@@ -76,7 +77,7 @@ export interface Placing { at?: number; how?: How; /** Tracks that were named. *
 function readPlacing(draft: Draft, { at, T, how, on }: Edit, scope: string | null): Placing {
   if (how !== undefined && !HOW.includes(how as How)) { const near = closest(String(how), HOW); fail(`"how" is ${quote(HOW)}, not "${String(how)}".${near ? ` Did you mean "${near}"?` : ''}`); }
   if (at !== undefined && T !== undefined) fail('Give either "at" or "T", not both');
-  const time = T !== undefined ? readTime(draft.film, T, 'T') - draft.zeroOf(scope) : at !== undefined ? readTime(draft.film, at, 'at') : undefined;
+  const time = T !== undefined ? draft.timeIn(scope, readTime(draft.film, T, 'T')) : at !== undefined ? readTime(draft.film, at, 'at') : undefined;
   if (time !== undefined && time < -HAIR) fail(`A clip cannot begin at ${tidy(time)} ms, before ${scope ?? 'the film'} does`);
   if (time === undefined && (how === 'insert' || how === 'overwrite' || how === 'top')) fail(`"how": "${String(how)}" needs "at", the time where the clip goes`);
   const names = on === undefined ? [] : list(on, 'on');
@@ -170,7 +171,7 @@ function mediaOf(draft: Draft, id: string): Media {
 /** Which of two layers a property is meant for. */
 const meant = (name: string, picture: Layer | null, sound: Layer | null): Layer => {
   const head = name.split('.')[0]!;
-  const has = (l: Layer) => head in specsOf(l.type) || (l.type !== 'sound' && (head in EFFECTS || STRUCTURE.includes(head)));
+  const has = (l: Layer) => head in specsOf(l.type) || head in effectsFor(l) || (l.type !== 'sound' && STRUCTURE.includes(head));
   return picture && (has(picture) || !sound || !has(sound)) ? picture : sound!;
 };
 
@@ -190,7 +191,7 @@ export function addClips(draft: Draft, { clip, ...edit }: Edit, told: Told): Wis
   return wishes;
 }
 function addClip(draft: Draft, edit: Edit, told: Told): { wishes: Wishes; end: number } {
-  const { clip, skip, from = skip, to, length, at, T, how, on, in: into, as, sound, instead: _, ripple, ...more } = edit;
+  const { clip, skip, from = skip, to, length, at, T, how, on, in: into, as, sound, speed, instead: _, ripple, ...more } = edit;
   const { film } = draft;
   if (ripple !== undefined) fail('A new clip makes room with "how": "insert"');
   const scope = scopeOf(draft, into);
@@ -200,10 +201,16 @@ function addClip(draft: Draft, edit: Edit, told: Told): { wishes: Wishes; end: n
   if (typeof clip === 'string') {
     const media = mediaOf(draft, clip);
     if (sound === 'only' && media.kind !== 'sound' && !media.sound) fail(`${clip} has no sound`);
-    const [start, end] = partOf(film, media, { from, to, length });
-    const most = media.kind !== 'image' && media.length ? naturalLength(film, { id: '', type: 'video', src: clip, skip: start }) : Infinity;
-    const long = Math.max(timeOf(film, 1), Math.min(most, onGrid(film, end - start)));
-    const base = { src: clip, length: long, ...(start ? { skip: tidy(start) } : {}) };
+    if (speed !== undefined && (typeof speed !== 'number' || !Number.isFinite(speed) || !speed || Math.abs(speed) > 100)) fail('The "speed" of a new clip is a number: 2 is twice as fast, 0.5 half as fast, -1 backwards. For a ramp or a still add the clip first and use {"speed": …} or {"freeze": …}');
+    if (speed !== undefined && media.kind === 'image') fail(`${clip} is a picture, so it has no speed`);
+    const pace = Number(speed ?? 1);
+    // "length" says how long the clip is in the film, "from" and "to" what part of the file it plays.
+    const [start, end] = partOf(film, media, { from, to, length: length === undefined ? undefined : readTime(film, length, 'length') * Math.abs(pace) });
+    const begin = pace < 0 ? end : start;
+    const paced = pace === 1 ? {} : { speed: pace };
+    const most = media.kind !== 'image' && media.length ? naturalLength(film, { id: '', type: 'video', src: clip, skip: begin, ...paced }) : Infinity;
+    const long = Math.max(timeOf(film, 1), Math.min(most, onGrid(film, (end - start) / Math.abs(pace))));
+    const base = { src: clip, length: long, ...(begin ? { skip: tidy(begin) } : {}), ...paced };
     const name = as === undefined ? free(draft, clip) : checkId(as, draft.ids);
     if (media.kind === 'image') { if (from !== undefined) fail(`${clip} is a picture, so it has no "from". Say how long it stays with "length"`); picture = { id: name, type: 'image', src: clip, length: long, ...framed(film, media) }; } else {
       if (media.kind === 'video' && sound !== 'only') picture = { id: name, type: 'video', ...base, ...framed(film, media) };
@@ -211,6 +218,7 @@ function addClip(draft: Draft, edit: Edit, told: Told): { wishes: Wishes; end: n
     }
     if (picture && heard) picture.link = heard.link = freshLink(draft, picture.id);
   } else if (typeof clip === 'object' && clip !== null && !Array.isArray(clip)) {
+    if (speed !== undefined) more.speed = speed;
     if (from !== undefined || to !== undefined) fail('"from" and "to" choose a part of a file. For a new layer give its "length"');
     const { at: own, ...rest } = clip as Edit;
     const layer = readLayer({ ...rest, ...(as === undefined ? {} : { id: as }) }, film, draft.ids);
@@ -261,7 +269,7 @@ function replaceClip(draft: Draft, edit: Edit): Wishes {
   for (const name of ['at', 'T', 'how', 'on', 'in'] as const) if (name in more) fail(`"instead" keeps the place of the clip, so "${name}" has no use here`);
   if (typeof clip !== 'string') fail('"instead" takes a file by its media id');
   const media = mediaOf(draft, clip as string);
-  const { id, track, zero } = clipOf(draft, instead, 'instead');
+  const { id, track } = clipOf(draft, instead, 'instead');
   if ((media.kind === 'sound') !== (track.track === 'sound')) fail(`${id} is on a track for ${track.track === 'sound' ? 'sound' : 'pictures'}, and ${media.id} is a ${media.kind}`);
   const mates = isolate(draft, id).filter((l) => l.src === draft.peek(id).src);
   const old = draft.peek(id);
@@ -270,10 +278,10 @@ function replaceClip(draft: Draft, edit: Edit): Wishes {
   const fits = to !== undefined || length !== undefined ? end - start : Math.min(end - start, timeOf(film, Math.max(1, Math.floor(((whole - start) * film.fps) / 1000 + 0.02))) || old.length!);
   if (fits < old.length! - HAIR && !ripple) fail(`${media.id} has only ${tidy(fits)} ms from there, and ${id} lasts ${old.length}. Choose another "from", or add "ripple": true to let the film get shorter`);
   const change = (layer: Layer, type: LayerType, skip: number): Layer => {
-    const { clock, src, skip: _, width, height, fit, layers: inside, units, ...rest } = layer;
+    const { clock, speed, src, skip: _, width, height, fit, layers: inside, units, ...rest } = layer;
     const copies = units?.filter((u) => u.by === 'copy');
     if (copies?.length) rest.units = copies;
-    if (clock !== undefined) draft.notes.push(`${layer.id} no longer bends time: that belonged to the clip before`);
+    if (clock !== undefined || speed !== undefined) draft.notes.push(`${layer.id} no longer bends time: that belonged to the clip before`);
     // Footage keeps the frame it was fitted into. The width of a title or a shape means something else.
     const size = type === 'sound' ? {} : ['image', 'video'].includes(layer.type) && (width ?? height ?? fit) !== undefined ? Object.fromEntries(Object.entries({ width, height, fit }).filter(([, v]) => v !== undefined)) : framed(film, media);
     return { ...Object.fromEntries(Object.entries({ ...rest, ...size }).filter(([name]) => name in specsOf(type) || STRUCTURE.includes(name))), id: layer.id, type, src: media.id, ...(skip > 0 && type !== 'image' ? { skip: tidy(skip) } : {}) } as Layer;
@@ -291,16 +299,16 @@ function replaceClip(draft: Draft, edit: Edit): Wishes {
       place(draft, mate.id, at);
     } else if (mate.type === 'sound') { drop(draft, mate.id); draft.notes.push(`${mate.id}, the sound of the clip before, is gone`); }
   }
-  if (Math.abs(fits - old.length!) > HAIR) trimClip(draft, id, { to: zero + startOf(old) + fits, ripple: !!ripple }, newTold());
+  if (Math.abs(fits - old.length!) > HAIR) trimClip(draft, id, { to: startOf(old) + fits, ripple: !!ripple, inside: true }, newTold());
   if (as !== undefined) draft.notes.push(`${id} keeps its name. Use rename for another`);
   return Object.keys(more).length ? [[id, more]] : [];
 }
 
 // Edges
 
-const frameOf = (film: Film) => 1000 / film.fps;
+export const frameOf = (film: Film) => 1000 / film.fps;
 /** Clips that something else runs under: closing up there would tear that apart. */
-function under(draft: Draft, id: string, own: ReadonlySet<string>): Layer[] {
+export function under(draft: Draft, id: string, own: ReadonlySet<string>): Layer[] {
   const track = trackOf(draft, id)!;
   if (track.steady) return []; // nothing else moves along with it anyway
   const all = tracksIn(draft, draft.parentOf(track.id));
@@ -308,16 +316,17 @@ function under(draft: Draft, id: string, own: ReadonlySet<string>): Layer[] {
   return below.filter((t) => !t.hidden).flatMap((t) => t.layers).filter((l) => !own.has(l.id));
 }
 
-interface Trimming { from?: number; to?: number; ripple?: boolean; alone?: boolean }
+interface Trimming { from?: number; to?: number; ripple?: boolean; alone?: boolean; /** The times are those of the track, not of the film. */ inside?: boolean }
 /** Moves the start or the end of a clip, and of what belongs to it. With `ripple`, everything after it keeps close. */
-export function trimClip(draft: Draft, name: string, { from, to, ripple, alone }: Trimming, told: Told) {
+export function trimClip(draft: Draft, name: string, { from, to, ripple, alone, inside }: Trimming, told: Told) {
   const { film } = draft;
-  const { scope, zero } = clipOf(draft, name, 'trim');
+  const { scope } = clipOf(draft, name, 'trim');
+  const own = (T: number) => onGrid(film, inside ? T : draft.timeIn(scope, T));
   // What it shares with others is cut at its edges, as those will move and it will not.
   if (ripple && !alone) isolate(draft, name);
   const track = trackOf(draft, name)!;
   const clip = draft.peek(name);
-  const [head, tail] = [from === undefined ? 0 : tidy(onGrid(film, from - zero) - startOf(clip)), to === undefined ? 0 : tidy(onGrid(film, to - zero) - endOf(clip))];
+  const [head, tail] = [from === undefined ? 0 : tidy(own(from) - startOf(clip)), to === undefined ? 0 : tidy(own(to) - endOf(clip))];
   if (!head && !tail) return;
   const edges = (side: 'start' | 'end', by: number) => (by ? [clip, ...(alone ? [] : edgeMates(draft, name, side))].map((l) => l.id) : []);
   const [starts, ends] = [edges('start', head), edges('end', tail)];
@@ -357,13 +366,13 @@ export function trimClip(draft: Draft, name: string, { from, to, ripple, alone }
     else if (head > 0) { change(true); takeOut(draft, part(starts), start, head, { at, keep: turned, lead: track.id, told }); if (!onlySteady(part(starts))) follow(draft, scope, start, -head); } else { putIn(draft, part(starts), start, -head, { at, keep: turned, after: true, lead: track.id, told }); change(true); if (!onlySteady(part(starts))) follow(draft, scope, start, -head, true); }
   }
 }
-const onlySteady = (tracks: Track[]) => tracks.length > 0 && tracks.every((t) => t.steady);
+export const onlySteady = (tracks: Track[]) => tracks.length > 0 && tracks.every((t) => t.steady);
 
 /** Moves the cut between two clips: one gets longer by what the other loses. */
 export function rollCut(draft: Draft, edit: Edit) {
   only(edit, 'roll', ['by', 'to', 'edge', 'alone']);
   const { film } = draft;
-  const { id, track, scope, zero } = clipOf(draft, edit.roll, 'roll');
+  const { id, track, scope } = clipOf(draft, edit.roll, 'roll');
   const { edge = 'start' } = edit;
   if (edge !== 'start' && edge !== 'end') fail('"edge" is start, the cut before the clip, or end, the cut after it');
   const clips = inOrder(track.layers);
@@ -371,14 +380,13 @@ export function rollCut(draft: Draft, edit: Edit) {
   const [left, right] = [clips[i - 1], clips[i]];
   if (!left || !right || startOf(right) - endOf(left) > HAIR) return fail(`There is no cut ${edge === 'start' ? 'before' : 'after'} ${id}: ${left && right ? `between ${left.id} and ${right.id} is a gap` : 'no clip touches it there'}. Use trim`);
   if (edit.by === undefined && edit.to === undefined) fail('roll needs "by", how far the cut moves, or "to", where it goes');
-  const by = tidy(edit.to !== undefined ? onGrid(film, readTime(film, edit.to, 'to') - zero) - startOf(right) : onGrid(film, readTime(film, edit.by, 'by')));
+  const by = tidy(edit.to !== undefined ? onGrid(film, draft.timeIn(scope, readTime(film, edit.to, 'to'))) - startOf(right) : onGrid(film, readTime(film, edit.by, 'by')));
   if (!by) return;
   const pairs: Array<[Layer, Layer]> = [[left, right]];
   if (!edit.alone) {
     const [ends, starts] = [edgeMates(draft, left.id, 'end'), edgeMates(draft, right.id, 'start')];
     for (const l of ends) { const r = starts.find((other) => draft.parentOf(other.id) === draft.parentOf(l.id)); if (r && Math.abs(startOf(r) - endOf(l)) <= HAIR) pairs.push([l, r]); }
   }
-  void scope;
   const limits = pairs.map(([l, r]) => (by > 0 ? { most: Math.min(reachOf(film, l).after + frameOf(film) / 2, r.length! - frameOf(film)), who: reachOf(film, l).after < r.length! - frameOf(film) ? `there is no more of ${String(l.src)} for ${l.id}` : `${r.id} would be gone` } : { most: Math.min(reachOf(film, r).before, l.length! - frameOf(film)), who: reachOf(film, r).before < l.length! - frameOf(film) ? `there is nothing earlier of ${String(r.src)} for ${r.id}` : `${l.id} would be gone` }));
   const tight = limits.reduce((a, b) => (a.most < b.most ? a : b));
   if (Math.abs(by) > tight.most + HAIR) fail(`The cut between ${left.id} and ${right.id} can move at most ${tidy(Math.max(0, Math.floor((tight.most * film.fps) / 1000 + 1e-6) * frameOf(film)))} ms ${by > 0 ? 'later' : 'earlier'}: ${tight.who}`);
@@ -398,8 +406,11 @@ export function slipClip(draft: Draft, edit: Edit) {
       const clip = draft.peek(one);
       if (!('skip' in specsOf(clip.type)) || clip.make) { if (one === id) fail(`${id} is ${clip.make ? 'a sound made here' : `a ${clip.type} layer`} and has no other part to show`); continue; }
       if (clip.clock !== undefined) fail(`${one} bends time with its clock. Change that instead`);
-      const { before, after } = reachOf(draft.film, clip);
-      if (skipOf(clip) + by < -HAIR || -by > before + HAIR) fail(`${one} can show at most ${tidy(skipOf(clip))} ms earlier: there is nothing before that`);
+      // What counts here is the file, however fast the clip goes through it.
+      const [first, last] = coverOf(clip, 0, clip.length!);
+      const whole = ['video', 'sound'].includes(clip.type) ? draft.film.media?.find((m) => m.id === clip.src)?.length ?? Infinity : Infinity;
+      const after = Math.max(0, whole - last);
+      if (first + by < -HAIR) fail(`${one} can show at most ${tidy(Math.max(0, first))} ms earlier: there is nothing before that`);
       if (by > after + frameOf(draft.film) / 2) fail(`${one} can show at most ${tidy(after)} ms later: there is no more of ${String(clip.src)}`);
       const own = draft.layer(one);
       const skip = tidy(Math.max(0, skipOf(clip) + by));
@@ -437,7 +448,7 @@ export function slideClip(draft: Draft, edit: Edit) {
 export function splitClips(draft: Draft, names: string[], { T, at, as, alone }: Edit) {
   const { film } = draft;
   const first = clipOrTrack(draft, names[0]!);
-  const time = onGrid(film, T !== undefined ? readTime(film, T, 'T') - draft.zeroOf(first.scope) : at !== undefined && !isTrack(draft.peek(names[0]!)) ? startOf(draft.peek(names[0]!)) + readTime(film, at, 'at') : fail('split needs "T", the film time of the cut'));
+  const time = onGrid(film, T !== undefined ? draft.timeIn(first.scope, readTime(film, T, 'T')) : at !== undefined && !isTrack(draft.peek(names[0]!)) ? startOf(draft.peek(names[0]!)) + readTime(film, at, 'at') : fail('split needs "T", the film time of the cut'));
   const across = (l: Layer) => startOf(l) < time - HAIR && endOf(l) > time + HAIR;
   const wanted = new Set<string>();
   for (const name of names) {
@@ -581,9 +592,8 @@ export function cutTime(draft: Draft, edit: Edit, told: Told) {
   only(edit, 'cut', ['gap', 'on', 'in']);
   const { film } = draft;
   const scope = scopeOf(draft, edit.in);
-  const zero = draft.zeroOf(scope);
   if (!Array.isArray(edit.cut) || edit.cut.length !== 2) fail('"cut" needs the stretch to take out, in film time: {"cut": [12300, 13100]}. To split a clip there use split');
-  const [a, b] = (edit.cut as unknown[]).map((t, i) => onGrid(film, readTime(film, t, i ? 'the end of the cut' : 'the start of the cut') - zero)) as Span;
+  const [a, b] = (edit.cut as unknown[]).map((t, i) => onGrid(film, draft.timeIn(scope, readTime(film, t, i ? 'the end of the cut' : 'the start of the cut')))) as Span;
   if (b - a < frameOf(film) / 2) fail(`Between ${a} and ${b} ms there is not even one frame`);
   if (a < -HAIR) fail('A cut cannot start before the film does');
   const named = edit.on === undefined ? null : readPlacing(draft, { on: edit.on }, scope).on.filter((n) => draft.ids.has(n));
@@ -603,10 +613,9 @@ export function closeGaps(draft: Draft, edit: Edit, told: Told) {
   const { film } = draft;
   const all = edit.close === true || edit.close === 'all';
   const scope = all ? scopeOf(draft, edit.in) : draft.parentOf(draft.find(edit.close, 'track'));
-  const zero = draft.zeroOf(scope);
   const picked = tracksIn(draft, scope).filter((t) => (all ? t.track === 'picture' : t.id === edit.close));
   if (!picked.length) fail(all ? 'There is no track for pictures here' : `${String(edit.close)} is not a track. Name one, or write {"close": true} for all`);
-  const time = edit.T !== undefined ? readTime(film, edit.T, 'T') - zero : edit.at !== undefined ? readTime(film, edit.at, 'at') : undefined;
+  const time = edit.T !== undefined ? draft.timeIn(scope, readTime(film, edit.T, 'T')) : edit.at !== undefined ? readTime(film, edit.at, 'at') : undefined;
   let spans = picked.flatMap((t) => gapsOf(t, film));
   if (time !== undefined) spans = spans.filter(([a, b]) => time >= a - HAIR && time < b);
   const whole = merged(spans);
@@ -657,6 +666,7 @@ export function compound(draft: Draft, ids: string[], as: unknown): string {
 export function openCompound(draft: Draft, id: string): string[] {
   const { track, scope } = clipOf(draft, id, 'ungroup');
   const group = draft.peek(id);
+  if (isBent(group)) fail(`${id} plays at another speed, which its clips cannot take along. Give it its own speed back first: {"speed": "${id}", "by": 1}`);
   const [from, to] = spanOf(group);
   const zero = from - skipOf(group);
   const kids = group.layers ?? [];

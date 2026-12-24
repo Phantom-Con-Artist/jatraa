@@ -1,10 +1,11 @@
 import { seenAt, trackOf, type Seen } from './measure.ts';
 import type { Projector, RenderOptions } from './projector.ts';
+import { paintScope, SCOPES, scopesOf, type ScopeKind } from './scopes.ts';
 
 type Ctx = OffscreenCanvasRenderingContext2D;
 export type Region = [x: number, y: number, width: number, height: number];
 export interface LookParams {
-  mode: 'frames' | 'onion' | 'trail' | 'slice';
+  mode: 'frames' | 'onion' | 'trail' | 'slice' | 'scopes';
   times: number[];
   /** The width of the whole picture. */
   width?: number;
@@ -23,6 +24,8 @@ export interface LookParams {
   /** Not worked out: motion blur makes stills harder to judge. */
   blur?: boolean;
   type?: string;
+  /** Shows on which part of the picture an effect works, such as "sky.grade". */
+  reveal?: string;
 }
 
 const INK = '#e8e6e3';
@@ -130,7 +133,7 @@ async function frames(projector: Projector, params: LookParams): Promise<Offscre
   ctx.fillRect(0, 0, sheet.width, sheet.height);
   const scale = Math.min(cell / w, projector.gl.maxSize / film.width);
   for (const [i, T] of times.entries()) {
-    const picture = await drawn(projector, T, film.width * scale, { samples: params.blur ? undefined : 1, most: 12, only: params.only ? new Set(params.only) : null, bare: params.bare });
+    const picture = await drawn(projector, T, film.width * scale, { samples: params.blur ? undefined : 1, most: 12, only: params.only ? new Set(params.only) : null, bare: params.bare, reveal: params.reveal });
     const inner = picture.getContext('2d')!;
     marks(inner, projector, T, scale, params);
     const [x, y] = [(i % columns) * (cell + gap), Math.floor(i / columns) * (tall + label + gap)];
@@ -250,9 +253,50 @@ async function slice(projector: Projector, params: LookParams): Promise<Offscree
   return sheet;
 }
 
+/** The picture with its scopes. Several moments stand next to each other, so that shots can be matched. */
+async function scopes(projector: Projector, params: LookParams): Promise<OffscreenCanvas> {
+  const { film } = projector.scene!;
+  const { times } = params;
+  const [gap, label, one] = [8, 20, times.length === 1];
+  const width = params.width ?? (one ? 1280 : Math.min(1800, times.length * 560));
+  const cell = Math.floor((width - gap * (one ? 1 : times.length - 1)) / (one ? 2 : times.length));
+  const tall = Math.round(Math.min(cell, (cell * film.height) / film.width));
+  const wave = Math.round(cell * 0.5);
+  const sheet = new OffscreenCanvas(width, one ? label * 2 + tall + wave + gap : label * 3 + tall + 2 * wave + 2 * gap);
+  const ctx = sheet.getContext('2d')!;
+  ctx.fillStyle = PAPER;
+  ctx.fillRect(0, 0, sheet.width, sheet.height);
+  const title = (text: string, x: number, y: number) => { ctx.fillStyle = INK; ctx.font = `13px ${FONT}`; ctx.fillText(text, x + 4, y + 14); };
+  for (const [i, T] of times.entries()) {
+    const picture = await drawn(projector, T, Math.min(film.width, 960), { samples: 1, only: params.only ? new Set(params.only) : null, reveal: params.reveal });
+    const [rx, ry, rw, rh] = windowAt(projector, T, params);
+    const k = picture.width / film.width;
+    const cut = [(rx + film.width / 2) * k, (ry + film.height / 2) * k, rw * k, rh * k].map(Math.round) as Region;
+    const [px, py] = [Math.max(0, cut[0]), Math.max(0, cut[1])];
+    const [pw, ph] = [Math.max(1, Math.min(picture.width - px, cut[2])), Math.max(1, Math.min(picture.height - py, cut[3]))];
+    const seen = scopesOf(picture.getContext('2d')!.getImageData(px, py, pw, ph).data, pw, ph);
+    const show = (kind: ScopeKind, x: number, y: number, w: number, h: number) => { title(SCOPES[kind].name.toLowerCase(), x, y); ctx.fillStyle = '#0c0c0e'; ctx.fillRect(x, y + label, w, h); paintScope(ctx, kind, seen, [x, y + label, w, h], 1.3, `12px ${FONT}`); };
+    const x = i * (cell + gap);
+    title(`${clock(T, film.fps)}${params.around ? `  around ${params.around}` : params.region ? '  the part asked for' : ''}`, x, 0);
+    const fit = Math.min(cell / pw, tall / ph);
+    ctx.drawImage(picture, px, py, pw, ph, x + (cell - pw * fit) / 2, label + (tall - ph * fit) / 2, pw * fit, ph * fit);
+    if (one) {
+      const [right, half] = [cell + gap, Math.floor((cell - gap) * 0.52)];
+      show('vectors', right, 0, half, tall);
+      show('histogram', right + half + gap, 0, cell - half - gap, tall);
+      show('waveform', 0, label + tall + gap, cell, wave);
+      show('parade', right, label + tall + gap, cell, wave);
+    } else {
+      show('parade', x, label + tall + gap, cell, wave);
+      show('vectors', x, 2 * (label + gap) + tall + wave, cell, wave);
+    }
+  }
+  return sheet;
+}
+
 export async function look(projector: Projector, params: LookParams): Promise<OffscreenCanvas> {
   await document.fonts.load(`13px "IBM Plex Mono"`).catch(() => {});
-  return { frames, onion, trail, slice }[params.mode](projector, params);
+  return { frames, onion, trail, slice, scopes }[params.mode](projector, params);
 }
 
 /** Two pictures of the same moment, and where they differ. */

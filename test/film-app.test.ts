@@ -126,7 +126,7 @@ test('ready-made movements and looks are one click away', async () => {
   await app.until('the tab', () => { const tab = [...document.querySelectorAll<HTMLElement>('.tabs [role=tab]')].find((t) => t.textContent === 'Moves')!; tab.click(); return document.querySelector('.move'); });
   await window.evaluate(() => [...document.querySelectorAll<HTMLElement>('.move')].find((m) => m.textContent!.startsWith('pop'))!.click());
   await written('the card pops up', () => (layer('card').scale as { keys?: Key[] }).keys!.length >= 2);
-  await window.evaluate(() => [...document.querySelectorAll<HTMLElement>('.tabs [role=tab]')].find((t) => t.textContent === 'Looks')!.click());
+  await window.evaluate(() => [...document.querySelectorAll<HTMLElement>('.tabs [role=tab]')].find((t) => t.textContent === 'Colour')!.click());
   await window.evaluate(() => [...document.querySelectorAll<HTMLElement>('.look')].find((l) => l.textContent === 'noir')!.click());
   await written('a look', () => layer('look').note === 'noir');
   await shown('the card without its colour', -100, 200, ([r, g, b]) => Math.abs(r! - g!) < 25 && Math.abs(g! - b!) < 25);

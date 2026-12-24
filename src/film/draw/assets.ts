@@ -2,7 +2,7 @@ import { readCube } from '../cube.ts';
 import type { Gl } from './gl.ts';
 
 /** Something on the graphics card that took time to get there. */
-export interface Loaded { texture: WebGLTexture; width: number; height: number; cube?: { size: number; low: number[]; high: number[] } }
+export interface Loaded { texture: WebGLTexture; width: number; height: number; /** It takes twice the room, as it has more steps than a screen. */ fine?: boolean; cube?: { size: number; low: number[]; high: number[] } }
 interface Entry { loaded: Loaded | null; bytes: number; used: number; solid: boolean; error?: string }
 
 const BUDGET = 700e6;
@@ -52,7 +52,7 @@ export class Assets {
       this.#waiting.set(key, load().then((got) => {
         const loaded = 'texture' in got ? got : { texture: this.gl.upload(got.source, got.width, got.height, 'picture'), width: got.width, height: got.height };
         if (!('texture' in got) && 'close' in got.source) (got.source as ImageBitmap).close();
-        this.#keep(key, loaded, 4);
+        this.#keep(key, loaded, 'fine' in loaded && loaded.fine ? 8 : 4);
         this.problems.delete(key);
       }).catch((error: Error) => {
         this.#entries.set(key, { loaded: null, bytes: 0, used: this.#clock, solid: false, error: error.message });
@@ -110,7 +110,10 @@ export class Assets {
   /** One frame of a clip, or of a layer that another program draws. `how` says how it is to be made. */
   frame(path: string, how = ''): Loaded | null {
     return this.later(`frame:${path}`, async () => {
-      const source = await createImageBitmap(await (await this.#get(path + how)).blob(), { premultiplyAlpha: 'none' });
+      const answer = await this.#get(path + how);
+      const [kind, width, height] = (answer.headers.get('x-pixels') ?? '').split(' ');
+      if (kind) return { texture: this.gl.fine(await answer.arrayBuffer(), Number(width), Number(height), kind === 'rgba16'), width: Number(width), height: Number(height), fine: true };
+      const source = await createImageBitmap(await answer.blob(), { premultiplyAlpha: 'none' });
       return { source, width: source.width, height: source.height };
     });
   }
