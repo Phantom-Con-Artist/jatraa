@@ -244,9 +244,15 @@ Films are plain JSON files in a folder of your own. Keep them in Git if you like
 
 ### Next: detailed pictures drawn by code
 
-**Experimental, and not in Jatraa yet.** The aim is a detailed face or building that an agent constructs and lights with code instead of asking an AI image model for it. Because it is built and not guessed, the same person should stay the same in every frame while you change the light, the hair or the expression.
+> **This is an experiment: expect rough edges.** It is not in Jatraa yet, so you can't try it today. The pictures below are what the prototype really draws, flaws included. It may take a different shape, or not work out as hoped.
 
-- **So far:** four [research reports](docs/research/) on [faces](docs/research/drawing-faces.md), [places](docs/research/drawing-places.md), [techniques](docs/research/drawing-techniques.md) and [procedure](docs/research/drawing-procedure.md), and a first prototype outside the app. It draws one still portrait with 38,000 single hairs and a hat knitted from yarn, in about six seconds on a laptop. The skin still looks waxy. The basic shape of the head comes from [GNM](https://github.com/google/GNM), Google's open 3D head model, which was learned from data.
+The aim is a detailed face or building that an agent constructs and lights with code instead of asking an AI image model for it. Because it is built and not guessed, the same person should stay the same in every frame while you change the light, the hair or the expression.
+
+<a href="assets/readme/portrait.webp"><img src="assets/readme/portrait-stages.webp" width="100%" alt="Four stages of a portrait drawn by code: a bare head with skin and wrinkles, the head with a white beard, a head with a knitted red hat and a blue collar, and an old man with hat, beard and collar"></a>
+
+<p align="center"><sub>Four stages of the prototype, drawn by code on a laptop on 25 December 2026. An invented person. Click for the latest picture in full size.</sub></p>
+
+- **So far:** four [research reports](docs/research/) on [faces](docs/research/drawing-faces.md), [places](docs/research/drawing-places.md), [techniques](docs/research/drawing-techniques.md) and [procedure](docs/research/drawing-procedure.md), and a first prototype outside the app. It draws one still portrait with 38,000 single hairs and a hat knitted from yarn, in about six seconds on a laptop. The skin still looks waxy, and the shoulders still poke out beside the collar. The basic shape of the head comes from [GNM](https://github.com/google/GNM), Google's open 3D head model, which was learned from data.
 - **Next:** better skin, then the portrait as a layer with controls for face, age, hair, light and expression. The test is a short film in which the same person turns their head and smiles.
 - **After that:** buildings and streets. For these there is only research so far.
 
