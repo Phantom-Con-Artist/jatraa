@@ -93,6 +93,19 @@ test('words are typed into a field letter by letter, as a component of React hea
   assert.equal(await says('out', 2500), '"ab\\nc"');
 });
 
+test('typing goes on in the field that was clicked into, without going there again', async () => {
+  const html = `<style>${PLAIN}#q{position:absolute;left:20px;top:20px;width:240px;height:30px;border:0}</style><input id="q"><p id="out" style="margin:80px 0 0">-</p><script>let n=0;q.onclick=()=>{n++};q.oninput=()=>{out.textContent=n+' '+q.value}</script>`;
+  const acts = (more: object) => [act('into', 'click', { on: '#q', x: -100, y: 3, at: 800 }), act('write', 'type', { on: '#q', text: 'ab', at: 1300, ...more }), element('out'), { id: 'cursor', type: 'pointer', bend: 0 }];
+  const tip = async (T: number) => { const { x, y } = (await seen(T)).cursor!; return [Math.round(x + W / 2), Math.round(y + H / 2)]; };
+  await load([page(html, acts({}))]);
+  const there = await tip(1000);
+  assert.deepEqual([await tip(1300), await tip(2600), await says('out', 2600)], [there, there, '1 ab']);
+  // Whoever names a place in it wants to be seen going there.
+  await load([page(html, acts({ x: 90, y: 3 }))]);
+  assert.ok((await tip(1300))[0]! > there[0]! + 100);
+  assert.match((await says('out', 2600))!, / ab$/);
+});
+
 test('keys do what they do for anybody: shortcuts, Tab, Enter on a button, Escape for a dialog', async () => {
   const html = `<style>${PLAIN}:focus-visible{outline:none;background:#0f0}</style><button id="a">A</button><button id="b" onclick="d.showModal()">B</button><dialog id="d"><button id="in">In</button></dialog><p id="log" style="margin:90px 0 0">-</p>
     <script>addEventListener('keydown',(e)=>{if(e.key==='k'&&(e.metaKey||e.ctrlKey)){e.preventDefault();log.textContent='palette'}});const state=()=>{log.textContent=document.activeElement.id+' '+d.open};document.addEventListener('focusin',state);d.addEventListener('close',state)</script>`;

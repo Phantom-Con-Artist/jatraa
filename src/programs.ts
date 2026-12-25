@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
+import { setPriority } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -38,10 +39,13 @@ const reason = (stderr: string) => {
   return (telling.length ? telling : lines).slice(-4).join('\n').slice(-900);
 };
 
-interface RunOptions { input?: Buffer | string; cwd?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv; /** Bytes of output to accept. */ most?: number; seconds?: number }
+interface RunOptions { input?: Buffer | string; cwd?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv; /** Gives way to everything else that wants the processor. */ patient?: boolean; /** Bytes of output to accept. */ most?: number; seconds?: number }
 
-export function start(name: Program, args: string[], { cwd, env }: Pick<RunOptions, 'cwd' | 'env'> = {}): ChildProcessWithoutNullStreams {
-  return spawn(findProgram(name), args, { cwd, env: { ...process.env, ...env }, stdio: 'pipe', windowsHide: true });
+export function start(name: Program, args: string[], { cwd, env, patient }: Pick<RunOptions, 'cwd' | 'env' | 'patient'> = {}): ChildProcessWithoutNullStreams {
+  const child = spawn(findProgram(name), args, { cwd, env: { ...process.env, ...env }, stdio: 'pipe', windowsHide: true });
+  // Its threads begin later and take this over from it.
+  if (patient && child.pid) try { setPriority(child.pid, 10); } catch { /* then it runs like any other */ }
+  return child;
 }
 
 /** Runs a program to its end. */

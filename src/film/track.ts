@@ -2,7 +2,7 @@ import { mixColors, parseColor, type Rgba } from './color.ts';
 import { canonicalEase, easeAt, isSpring, springAt, springOf, type Ease } from './ease.ts';
 import { compile, fillIn, type Env, type Expression } from './expr.ts';
 import { HAIR, isAnimated, type Animated, type Key, type Kind, type Spec } from './format.ts';
-import { align, mixPaths, parsePath, type Path } from './path.ts';
+import { align, bendPaths, mixPaths, parsePath, type Path } from './path.ts';
 
 export interface Gradient { gradient: 'linear' | 'radial' | 'conic'; angle: number; x: number; y: number; radius: number; stops: Array<[number, Rgba]> }
 export type Paint = Rgba | Gradient;
@@ -47,7 +47,7 @@ export function parseValue(kind: Kind, value: unknown, values?: Values): unknown
     case 'number': { const n = lookUp(values, value); return typeof n === 'number' && Number.isFinite(n) ? n : null; }
     case 'color': return parseColor(lookUp(values, value));
     case 'paint': return parsePaint(value, values);
-    case 'path': return typeof value === 'string' ? parsePath(value) : null;
+    case 'path': { const line = lookUp(values, value); return typeof line === 'string' ? parsePath(line) : null; }
     case 'flag': return typeof value === 'boolean' ? value : null;
     case 'text': case 'choice': case 'code': case 'media': { const text = kind === 'text' && /^\$[A-Za-z_]\w*$/.test(String(value)) ? lookUp(values, value) : value; return typeof text === 'string' ? text : typeof text === 'number' ? String(text) : null; }
     default: return value;
@@ -61,12 +61,18 @@ export interface Track {
   keys: Parsed[] | null;
   /** Neighbouring outlines with equal points, by the key they lead to. */
   morphs?: Array<[Path, Path]>;
+  /** Those outlines turn and bend into each other. */
+  bends?: boolean;
+  /** An outline with {expressions} in it, as it is written. */
+  outline?: string;
   expr: Expression | null;
   /** Text with {expressions}. */
   template: boolean;
 }
 
 const HAS_SLOT = /\{[^{}]+\}/;
+/** An outline whose rules all give the same number: what it is before they are worked out, and how its writing is checked. */
+export const plainOutline = (text: string): Path | null => parsePath(text.replace(new RegExp(HAS_SLOT, 'g'), '1'));
 
 /** Reads a property from the file. Anything that never changes becomes a plain value. */
 export function readProperty(spec: Spec, raw: unknown, values: Values): { still: unknown } | { track: Track } {
@@ -74,6 +80,7 @@ export function readProperty(spec: Spec, raw: unknown, values: Values): { still:
   if (raw === undefined || raw === null) return { still: rest };
   const live = typeof raw === 'string' && raw.startsWith('$') && spec.kind !== 'code' && isAnimated(values?.[raw.slice(1)]);
   if (live) return { track: { kind: spec.kind, rest, keys: null, expr: compile(raw as string), template: false } };
+  if (spec.kind === 'path' && !spec.still && typeof raw === 'string' && HAS_SLOT.test(raw)) return { track: { kind: 'path', rest: plainOutline(raw) ?? rest, keys: null, expr: null, template: false, outline: raw } };
   if (!isAnimated(raw)) {
     const still = parseValue(spec.kind, raw, values) ?? rest;
     return spec.kind === 'text' && !spec.still && typeof still === 'string' && HAS_SLOT.test(still) ? { track: { kind: 'text', rest: still, keys: null, expr: null, template: true } } : { still };
@@ -102,7 +109,7 @@ function slopeAt(keys: Parsed[], i: number): number {
   return (w0 + w1) / (w0 / d0 + w1 / d1);
 }
 
-function atKeys({ kind, keys, morphs }: Track, t: number): unknown {
+function atKeys({ kind, keys, morphs, bends }: Track, t: number): unknown {
   const list = keys!;
   const last = list.length - 1;
   if (t <= list[0]!.t || last === 0) return list[0]!.v;
@@ -138,7 +145,7 @@ function atKeys({ kind, keys, morphs }: Track, t: number): unknown {
   if (!['color', 'paint', 'path'].includes(kind) || b.ease === 'hold') return a.v;
   let eased = b.ease === 'smooth' ? p * p * (3 - 2 * p) : easeAt(b.ease, p, length / 1000);
   if (isSpring(b.ease)) eased /= easeAt(b.ease, 1, length / 1000);
-  if (kind === 'path') { const [x, y] = morphs![k]!; return mixPaths(x, y, eased); }
+  if (kind === 'path') { const [x, y] = morphs![k]!; return (bends ? bendPaths : mixPaths)(x, y, eased); }
   const share = Math.max(0, Math.min(1, eased));
   return kind === 'color' ? mixColors(a.v as Rgba, b.v as Rgba, share) : mixPaints(a.v as Paint, b.v as Paint, share);
 }
@@ -150,6 +157,7 @@ export const keyedValue = (track: Track, t: number): unknown => (track.keys ? at
 export function readTrack(track: Track, t: number, env: (value: unknown) => Env): unknown {
   const value = keyedValue(track, t);
   if (track.template) return fillIn(String(value), env(value));
+  if (track.outline !== undefined) { const text = fillIn(track.outline, env(value)); const path = parsePath(text); if (!path) throw new Error(`its rules give no path: ${text.slice(0, 80)}`); return path; }
   if (!track.expr) return value;
   const made = track.expr(env(value));
   switch (track.kind) {
@@ -162,8 +170,8 @@ export function readTrack(track: Track, t: number, env: (value: unknown) => Env)
 }
 
 /** Whether the value stays as it is around this moment, so that it is worth drawing with care. */
-export function standsStill({ keys, expr, template }: Track, t: number): boolean {
-  if (expr || template) return false;
+export function standsStill({ keys, expr, template, outline }: Track, t: number): boolean {
+  if (expr || template || outline !== undefined) return false;
   if (!keys || t <= keys[0]!.t) return true;
   let k = keys.length - 1;
   while (keys[k]!.t > t + HAIR) k--;

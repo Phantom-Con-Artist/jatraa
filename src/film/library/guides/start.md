@@ -19,6 +19,7 @@ A film is data. Its layers lie back to front, so later ones cover earlier ones. 
 {"set": ["panel", "dot"], "opacity": 0.95}
 {"set": "dot", "opacity": null}                                // back to its default
 ```
+Long text, such as the source of a page or a shader, need not be sent again: quote the part that changes, `{"set": "app", "html": {"replace": "Good morning", "with": "Good evening"}}`. The quote must occur once; `"all": true` changes every place, and a list makes several changes.
 
 ## Move
 A property that moves has keys: [time, value, ease]. The time counts from the layer's own start, so a layer that is moved in time takes its motion along. The ease belongs to the key it arrives at.
@@ -40,6 +41,8 @@ Eases: `settle` for what arrives, `travel` for what crosses the frame, `drive` f
 {"move": "push", "at": 0, "length": 6000, "zoom": 1.08}           // the camera, added when there is none
 ```
 Each becomes ordinary keys, units and effects that you can change afterwards. `library "moves"` lists all, among them the joins from one scene to the next.
+
+To bring something into the middle of the picture, name it and let the camera work it out: `{"frame": "title", "at": 2000, "length": 900, "fill": 0.6}` goes to the layer until it fills 60 % of the frame, `{"frame": ".cta", "in": "app"}` to a part of a page, `{"frame": "film"}` back to the whole. A length of 0 is a cut.
 
 ## Letters, words and lines, one after another
 ```json
@@ -89,6 +92,7 @@ Clips on a track never overlap, and picture and sound are cut together. `library
 {"rename": "echo", "to": "shadow_title"}
 {"remove": "shadow_title"}
 ```
+A new group begins with the first of its layers, and times inside it count from there. The answer says when that is.
 
 ## The film itself
 ```json

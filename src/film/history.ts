@@ -1,4 +1,4 @@
-import { holds, type Film, type Layer } from './format.ts';
+import { holds, type Film, type Layer, type LayerType } from './format.ts';
 
 /** One difference between two films. Together they can be put back, or shown to people. */
 export type Change =
@@ -78,14 +78,14 @@ function rearrange({ inside, parents }: Flat, layers: Map<string, unknown>, gone
     left = arrives.size;
     for (const [id, to] of arrives) {
       const at = place.get(id);
-      if (at !== to && (!layers.has(id) || at !== leaves.get(id) || (to !== null && !place.has(to)) || isAround(id, to))) continue;
+      if (at !== to && (!layers.has(id) || at !== leaves.get(id) || (to !== null && !(place.has(to) && inside.has(to))) || isAround(id, to))) continue;
       place.set(id, to);
       arrives.delete(id);
     }
   }
   for (const [id, to] of arrives) {
     if (place.has(id)) clashes.push(`the place of ${id}`);
-    else if (layers.has(id)) { layers.delete(id); clashes.push(`${id}, because ${to} is gone`); } else clashes.push(`${id}, which is gone`);
+    else if (layers.has(id)) { layers.delete(id); clashes.push(`${id}, because ${to} is ${to !== null && place.has(to) ? 'no group any more' : 'gone'}`); } else clashes.push(`${id}, which is gone`);
   }
 
   // Never throw away what was put into a group later.
@@ -145,18 +145,30 @@ export function applyChanges(film: Film, changes: Change[]): { film: Film; clash
     if (change.to === undefined) delete next[name]; else (next as unknown as Record<string, unknown>)[name] = change.to;
   }
 
+  /** Whether a layer can hold others once the changes are made: what was a group may be a clip by now, and the other way round. */
+  const willHold = (id: string) => { const { type } = layers.get(id)!.own; return holds({ type: (changes.find((c) => c.kind === 'set' && c.id === id && c.name === 'type' && c.from === type) as Change & { kind: 'set' } | undefined)?.to as LayerType ?? type }); };
   for (const change of changes) {
     if (change.kind === 'add') {
       if (layers.has(change.id)) { clashes.push(`${change.id}, which exists again`); continue; }
       layers.set(change.id, { layer: change.layer, own: change.layer });
       if (holds(change.layer)) inside.set(change.id, []);
     } else if (change.kind === 'remove') gone.add(change.id);
-    else if (change.kind === 'inside' && change.parent !== null && layers.has(change.parent) && !inside.has(change.parent)) inside.set(change.parent, []); // it becomes a group again
+    else if (change.kind === 'inside' && change.parent !== null && layers.has(change.parent) && !inside.has(change.parent) && willHold(change.parent)) inside.set(change.parent, []); // it becomes a group again
   }
   rearrange(flat, layers, gone, changes, clashes);
 
+  // Another type comes with its own properties, so they change together or not at all. And only an empty group can become a clip.
+  const stays = new Set<string>();
   for (const change of changes) {
-    if (change.kind !== 'set') continue;
+    if (change.kind !== 'set' || change.name !== 'type' || !layers.has(change.id) || gone.has(change.id)) continue;
+    const later = holds({ type: change.to as LayerType }) ? [] : inside.get(change.id) ?? [];
+    if (later.length) clashes.push(`${change.id}, because ${later.join(', ')} ${later.length === 1 ? 'lies' : 'lie'} in it`);
+    else if (layers.get(change.id)!.own.type !== change.from) clashes.push(`${change.id}.type`);
+    else continue;
+    stays.add(change.id);
+  }
+  for (const change of changes) {
+    if (change.kind !== 'set' || stays.has(change.id)) continue;
     const entry = layers.get(change.id);
     if (!entry || gone.has(change.id) || !equal(entry.own[change.name], change.from)) { clashes.push(`${change.id}.${change.name}`); continue; }
     entry.own = { ...entry.own, [change.name]: change.to };
@@ -181,7 +193,7 @@ export function applyChanges(film: Film, changes: Change[]): { film: Film; clash
 
 const value = (v: unknown): string => {
   if (v === undefined) return 'default';
-  if (typeof v === 'object' && v !== null && Array.isArray((v as { keys?: unknown }).keys)) { const { keys } = v as { keys: Array<{ t: number; v: unknown }> }; return `${keys.length} ${keys.length === 1 ? 'key' : 'keys'}, ${value(keys[0]?.v)} to ${value(keys.at(-1)?.v)}`; }
+  if (typeof v === 'object' && v !== null && Array.isArray((v as { keys?: unknown }).keys)) { const { keys } = v as { keys: Array<{ t: number; v: unknown }> }; const [first, last] = [keys[0]?.v, keys.at(-1)?.v]; const far = equal(first, last) ? keys.map((k) => k.v).reduce((a, b) => (typeof b === 'number' && Math.abs(b - Number(first)) > Math.abs(Number(a) - Number(first)) ? b : a), first) : first; return `${keys.length} ${keys.length === 1 ? 'key' : 'keys'}, ${value(first)}${equal(far, first) ? '' : ` by way of ${value(far)}`} to ${value(last)}`; }
   if (typeof v === 'object' && v !== null && 'expr' in v) return `rule ${(v as { expr: string }).expr}`;
   const text = typeof v === 'string' ? v : JSON.stringify(v);
   return text.length > 40 ? `${text.slice(0, 38)}…` : text;

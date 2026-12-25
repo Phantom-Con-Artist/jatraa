@@ -1,12 +1,12 @@
 import { checkClips } from '../check-clips.ts';
 import { contrast, formatColor, luminance, parseColor, toLinear } from '../color.ts';
 import { FONTS } from '../fonts.ts';
-import { easesOf, happenings } from '../events.ts';
+import { easesOf, happenings, TRAVELS } from '../events.ts';
 import { isAnimated, isTrack, isWebsite, walk, type Film, type Layer } from '../format.ts';
 import { filmTime, innerOf, type Inner } from '../pace.ts';
 import type { Paint } from '../track.ts';
 import { lookUp } from '../track.ts';
-import { seenAt, type Seen } from './measure.ts';
+import { isSolid, seenAt, type Seen } from './measure.ts';
 import type { Projector } from './projector.ts';
 
 export interface Finding {
@@ -20,10 +20,36 @@ export interface Finding {
   fix?: string;
 }
 
+/** Something the check would call a fault, but which is meant. Kept in the plan of the film. */
+export interface Meant { rule: string; layers?: string[]; why?: string }
+/** What cannot be meant: it hurts people, or does not work. */
+export const NEVER_MEANT = ['flashing', 'broken', 'file', 'font', 'empty film', 'never found', 'did not work', 'page error'];
+const covers = ({ rule, layers }: Meant, f: Finding): boolean => rule === f.rule && !NEVER_MEANT.includes(rule) && (!layers?.length || (!!f.layers?.length && (f.layers.every((id) => layers.includes(id)) || layers.every((id) => f.layers!.includes(id)))));
+
 const COLUMNS = 32;
 const ROWS = 18;
 const s = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
 const px = (n: number) => `${Math.round(n)} px`;
+
+/** The share of the smaller of two layers that lies on the other one, by their corners: turned words do not fill the upright box around them. */
+function onTop(a: Seen, b: Seen): number {
+  const area = (list: Array<[number, number]>) => list.reduce((sum, [x, y], i) => { const [u, v] = list[(i + 1) % list.length]!; return sum + x * v - u * y; }, 0) / 2;
+  const [first, second] = [area(a.corners), area(b.corners)];
+  let left = a.corners;
+  for (const [i, [x, y]] of b.corners.entries()) {
+    const [u, v] = b.corners[(i + 1) % b.corners.length]!;
+    const side = ([m, n]: [number, number]) => ((u - x) * (n - y) - (v - y) * (m - x)) * Math.sign(second);
+    left = left.flatMap((p, k) => { const next = left[(k + 1) % left.length]!, [s, t] = [side(p), side(next)]; const cross = (): [number, number] => [p[0] + ((next[0] - p[0]) * s) / (s - t), p[1] + ((next[1] - p[1]) * s) / (s - t)]; return s >= 0 ? (t >= 0 ? [p] : [p, cross()]) : t > 0 ? [cross()] : []; });
+    if (left.length < 3) return 0;
+  }
+  return Math.abs(area(left)) / Math.max(1, Math.min(Math.abs(first), Math.abs(second)));
+}
+/** How much of the smaller of two boxes lies in the other. */
+const shared = (a: Seen['box'], b: Seen['box']): number => {
+  const [w, h] = [Math.min(a.right, b.right) - Math.max(a.left, b.left), Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)];
+  const area = (x: Seen['box']) => (x.right - x.left) * (x.bottom - x.top);
+  return w > 0 && h > 0 ? (w * h) / Math.max(1, Math.min(area(a), area(b))) : 0;
+};
 
 /** Joins moments that follow each other into stretches. */
 function stretches(times: number[], step: number): Array<[number, number]> {
@@ -46,7 +72,7 @@ export function readingTime(text: string): number {
   return Math.max(words <= 2 ? 0.8 : 1.2, (60 * words) / 150, clean.length / 17) + 0.25;
 }
 
-export async function check(projector: Projector, { from = 0, to }: { from?: number; to?: number } = {}): Promise<{ findings: Finding[]; looked: { frames: number; from: number; to: number } }> {
+export async function check(projector: Projector, { from = 0, to }: { from?: number; to?: number } = {}): Promise<{ findings: Finding[]; meant: string[]; looked: { frames: number; from: number; to: number } }> {
   const scene = projector.scene!;
   const { film } = scene;
   const end = Math.min(film.length, to ?? film.length);
@@ -57,6 +83,8 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
   const [W, H] = [film.width, film.height];
   const small = Math.min(1, 160 / W);
   const short = Math.min(W, H);
+  /** Nothing lies behind such a film: it is made to be laid over another one, which moves and gives it its light. */
+  const overlay = [from, (from + end) / 2, end - frame].every((T) => scene.background(T)[3] < 0.5);
 
   // 1. Every frame, very small: light, change, flashing.
   const light: Float32Array[] = [];
@@ -112,14 +140,7 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
   }
   for (const [a, b] of stretches(flashing, frame * every)) findings.push({ level: 'error', rule: 'flashing', at: Math.max(0, a - 1000), until: b, say: `More than three flashes in a second over a quarter of the frame or more. This can cause seizures (WCAG 2.3.1)`, fix: 'Flash less often, over a smaller area, or with less difference in light' });
 
-  // Nothing happens.
-  const calm = times.filter((_, i) => i > 0 && change[i]! < 0.0004);
-  const holds = (film.markers ?? []).filter((m) => m.kind === 'hold');
-  for (const [a, b] of stretches(calm, frame * every)) {
-    if (b - a < 1500 || holds.some((m) => m.at <= a + 400 && m.at + (m.length ?? Infinity) >= b - 400)) continue;
-    findings.push({ level: b - a > 3000 ? 'warning' : 'note', rule: 'dead air', at: a, until: b, say: `Nothing moves for ${s(b - a)}`, fix: 'Let something small keep moving, cut sooner, or mark it as meant: {"mark": "pause", "at": ' + Math.round(a) + ', "kind": "hold", "length": ' + Math.round(b - a) + '}' });
-  }
-  if (blank.includes(times[0]!) && from === 0) { const [first] = stretches(blank, frame * every); if (first![1] < end - frame * 2) findings.push({ level: first![1] > 500 ? 'warning' : 'note', rule: 'empty start', at: 0, until: first![1], say: `The first ${s(first![1] + frame)} are one flat colour. Players often show the first frame as the still picture`, fix: 'Begin with something already in the frame' }); }
+  if (blank.includes(times[0]!) && from === 0 && !overlay) { const [first] = stretches(blank, frame * every); if (first![1] < end - frame * 2) findings.push({ level: first![1] > 500 ? 'warning' : 'note', rule: 'empty start', at: 0, until: first![1], say: `The first ${s(first![1] + frame)} are one flat colour. Players often show the first frame as the still picture`, fix: 'Begin with something already in the frame' }); }
   if (blank.length > times.length * 0.98) findings.push({ level: 'error', rule: 'empty film', say: 'Every frame is one flat colour' });
   findings.push(...checkClips(film, { from, to: end, flat: stretches(blank, frame * every).map(([a, b]) => [a, b + frame]) }));
   const cutShort = to === undefined ? unfinished(film) : [];
@@ -135,7 +156,30 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
     together.push({ T, list });
     for (const seen of list) { const key = `${seen.id}#${seen.copy}`; const path = paths.get(key); if (path) path.push({ T, seen }); else paths.set(key, [{ T, seen }]); }
   }
-  const speedAt = (path: Array<{ T: number; seen: Seen }>, i: number) => { const [a, b] = [path[Math.max(0, i - 1)]!, path[Math.min(path.length - 1, i + 1)]!]; return b.T > a.T ? (Math.hypot(b.seen.x - a.seen.x, b.seen.y - a.seen.y) / (b.T - a.T)) * 1000 : 0; };
+  // Nothing happens.
+  /** Whether something in the picture is elsewhere at the end, or larger: too slow for a pixel to change from frame to frame, but the eye feels it. */
+  const drifts = (a: number, b: number) => {
+    const [one, two] = [together.findLast((n) => n.T <= a + step) ?? together[0], together.findLast((n) => n.T <= b)];
+    return !!one && !!two && one.list.some((s) => {
+      const then = two.list.find((o) => o.id === s.id && o.copy === s.copy);
+      const shown = s.opacity > 0.1 && s.type !== 'group' && s.box.right > -W / 2 && s.box.left < W / 2 && s.box.bottom > -H / 2 && s.box.top < H / 2;
+      const ground = s.type === 'shape' && [s.box, then?.box].every((o) => o && o.left <= -W / 2 && o.right >= W / 2 && o.top <= -H / 2 && o.bottom >= H / 2);
+      return shown && !ground && !!then && s.corners.some(([x, y], i) => Math.hypot(then.corners[i]![0] - x, then.corners[i]![1] - y) > short * 0.003);
+    });
+  };
+  const calm = times.filter((_, i) => i > 0 && change[i]! < 0.0004);
+  const holds = (film.markers ?? []).filter((m) => m.kind === 'hold');
+  for (const [a, b] of stretches(calm, frame * every)) {
+    if (overlay || b - a < 1500 || holds.some((m) => m.at <= a + 400 && m.at + (m.length ?? Infinity) >= b - 400) || drifts(a, b)) continue;
+    findings.push({ level: b - a > 3000 ? 'warning' : 'note', rule: 'dead air', at: a, until: b, say: `Nothing moves for ${s(b - a)}`, fix: 'Let something small keep moving, cut sooner, or mark it as meant: {"mark": "pause", "at": ' + Math.round(a) + ', "kind": "hold", "length": ' + Math.round(b - a) + '}' });
+  }
+  /** How fast it travels, or its edges do when it grows with the same words in it, in film pixels a second. */
+  const speedAt = (path: Array<{ T: number; seen: Seen }>, i: number) => {
+    const [a, b] = [path[Math.max(0, i - 1)]!, path[Math.min(path.length - 1, i + 1)]!];
+    if (b.T <= a.T) return 0;
+    const grows = a.seen.text === b.seen.text ? Math.max(Math.abs(b.seen.box.right - b.seen.box.left - a.seen.box.right + a.seen.box.left), Math.abs(b.seen.box.bottom - b.seen.box.top - a.seen.box.bottom + a.seen.box.top)) / 2 : 0;
+    return (Math.max(Math.hypot(b.seen.x - a.seen.x, b.seen.y - a.seen.y), grows) / (b.T - a.T)) * 1000;
+  };
 
   const texts: Array<{ id: string; path: Array<{ T: number; seen: Seen }>; rest: Array<{ T: number; seen: Seen }> }> = [];
   for (const path of paths.values()) {
@@ -147,8 +191,12 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
   for (const { id, path, rest } of texts) {
     // Cut off by the edge while it is meant to be read.
     const over = (b: Seen['box']) => ({ left: -W / 2 - b.left, right: b.right - W / 2, top: -H / 2 - b.top, bottom: b.bottom - H / 2 });
-    const cut = rest.map(({ T, seen }) => ({ T, o: over(seen.box) })).filter(({ o }) => Math.max(o.left, o.right, o.top, o.bottom) > 2);
-    if (cut.length) {
+    const cut = rest.map(({ T, seen }) => ({ T, seen, o: over(seen.box) })).filter(({ o, seen: { box } }) => Math.max(o.left, o.right, o.top, o.bottom) > 2 && box.right > -W / 2 && box.left < W / 2 && box.bottom > -H / 2 && box.top < H / 2);
+    // On a map or a wall that the camera goes along, names come into the frame and leave it. They only have to be whole for long enough.
+    const inside = stretches(rest.filter(({ seen }) => Math.max(...Object.values(over(seen.box))) <= 2).map(({ T }) => T), step).reduce((most, [a, b]) => Math.max(most, b - a), 0) / 1000;
+    if (cut.length && inside >= readingTime(rest[0]!.seen.text!) && speedAt(path, path.findIndex(({ T }) => T === cut[0]!.T)) > 4) {
+      findings.push({ level: 'note', rule: 'near the edge', at: cut[0]!.T, until: cut.at(-1)!.T, layers: [id], say: `${id} leaves the frame or comes into it while the picture moves; before or after that it is whole for ${inside.toFixed(1)} s` });
+    } else if (cut.length) {
       const [side, by] = Object.entries(cut[0]!.o).sort((a, b) => b[1] - a[1])[0]!;
       findings.push({ level: 'error', rule: 'cut off', at: cut[0]!.T, until: cut.at(-1)!.T, layers: [id], say: `${id} reaches ${px(by)} past the ${side} edge`, fix: `Make it smaller, set its width so that it wraps, or move it ${side === 'left' ? 'right' : side === 'right' ? 'left' : side === 'top' ? 'down' : 'up'}` });
     } else {
@@ -171,15 +219,24 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
     void path;
   }
 
+  /** Whether something that lets nothing through lies between two layers, where they would meet. */
+  const hidden = (T: number, list: Seen[], a: Seen, b: Seen): boolean => {
+    const meet = { left: Math.max(a.box.left, b.box.left), right: Math.min(a.box.right, b.box.right), top: Math.max(a.box.top, b.box.top), bottom: Math.min(a.box.bottom, b.box.bottom) };
+    return list.slice(list.indexOf(a) + 1, list.indexOf(b)).some((c) => {
+      return isSolid(projector, T, c) && c.box.left <= meet.left + 1 && c.box.right >= meet.right - 1 && c.box.top <= meet.top + 1 && c.box.bottom >= meet.bottom - 1;
+    });
+  };
+
   // Texts on top of each other.
   const clash = new Map<string, number[]>();
   for (const { T, list } of together) {
     const still = list.filter((seen) => seen.type === 'text' && seen.opacity > 0.6 && (seen.shown ?? 1) > 0.6 && seen.text!.trim());
     for (const [i, a] of still.entries()) for (const b of still.slice(i + 1)) {
       if (a.id === b.id) continue;
-      const [w, h] = [Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left), Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top)];
-      const area = (x: Seen) => (x.box.right - x.box.left) * (x.box.bottom - x.box.top);
-      if (w > 0 && h > 0 && (w * h) / Math.max(1, Math.min(area(a), area(b))) > 0.06) { const key = [a.id, b.id].join('\u0001'); clash.set(key, [...(clash.get(key) ?? []), T]); }
+      const on = onTop(a, b);
+      if (on > 0.06 && hidden(T, list, a, b)) continue;
+      // The same words in one place are its shadow or its glow.
+      if (on > 0.06 && !(a.text === b.text && on > 0.5)) { const key = [a.id, b.id].join('\u0001'); clash.set(key, [...(clash.get(key) ?? []), T]); }
     }
   }
   for (const [key, at] of clash) for (const [a, b] of stretches(at, step)) if (b - a > 120) { const layers = key.split('\u0001'); findings.push({ level: b - a > 400 ? 'warning' : 'note', rule: 'texts collide', at: a, until: b, layers, say: `${layers[0]} and ${layers[1]} lie on top of each other` }); break; }
@@ -193,14 +250,16 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
     const colors = Array.isArray(fill) ? [fill] : fill.stops.map(([, c]) => c);
     if (colors.every((c) => c[3] < 0.2)) continue;
     const scale = Math.min(1, 640 / W);
-    const others = new Set([...scene.places.values()].filter((p) => !p.children.length && p.id !== id && p.layer.type !== 'adjust').map((p) => p.id));
+    // The same words in the same place are its glow, shadow or outline, not something behind it.
+    const twins = new Set(seenAt(projector, T).filter((o) => o.id !== id && o.type === 'text' && o.text === seen.text && shared(o.box, seen.box) > 0.5).map((o) => o.id));
+    const others = new Set([...scene.places.values()].filter((p) => !p.children.length && p.id !== id && !twins.has(p.id) && p.layer.type !== 'adjust').map((p) => p.id));
     const picture = await projector.exact({ T, scale, samples: 1, only: others });
-    const bytes = projector.read(picture);
+    const bytes = projector.read(picture, { alpha: overlay });
     const [w, h] = [picture.width, picture.height];
     projector.gl.release(picture);
     const levels: number[] = [];
     const [x0, x1, y0, y1] = [(seen.box.left + W / 2) * scale, (seen.box.right + W / 2) * scale, (seen.box.top + H / 2) * scale, (seen.box.bottom + H / 2) * scale].map(Math.round) as [number, number, number, number];
-    for (let y = Math.max(0, y0); y < Math.min(h, y1); y += 2) for (let x = Math.max(0, x0); x < Math.min(w, x1); x += 2) { const i = (y * w + x) * 4; levels.push(luminance([toLinear(bytes[i]! / 255), toLinear(bytes[i + 1]! / 255), toLinear(bytes[i + 2]! / 255)])); }
+    for (let y = Math.max(0, y0); y < Math.min(h, y1); y += 2) for (let x = Math.max(0, x0); x < Math.min(w, x1); x += 2) { const i = (y * w + x) * 4; if (bytes[i + 3]! > 200) levels.push(luminance([toLinear(bytes[i]! / 255), toLinear(bytes[i + 1]! / 255), toLinear(bytes[i + 2]! / 255)])); }
     if (levels.length < 4) continue;
     levels.sort((a, b) => a - b);
     const own = colors.map((c) => luminance(c));
@@ -244,10 +303,11 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
   const eases = [...easesOf(film)].sort((a, b) => b[1] - a[1]);
   const all = eases.reduce((n, [, k]) => n + k, 0);
   if (all >= 10 && eases[0]![1] / all > 0.8) findings.push({ level: 'note', rule: 'sameness', say: `${Math.round((eases[0]![1] / all) * 100)}% of all movements use ${eases[0]![0]}`, fix: 'Heavy things start slowly and stop late; light things snap. Give each its own curve' });
-  const begins = happenings(film).filter((h) => h.kind === 'enters' || h.kind === 'departs' || h.kind === 'parts begin');
+  // What is on its way when the film opens does not begin: the eye finds it moving.
+  const begins = happenings(film).filter((h) => h.kind === 'enters' || h.kind === 'parts begin' || (h.kind === 'departs' && TRAVELS.test(h.what) && h.T > frame));
   for (const h of begins) {
     const near = [...new Set(begins.filter((o) => o.T >= h.T && o.T < h.T + 60).map((o) => o.layer))];
-    if (near.length > 5 && h.T >= from && h.T < end) { findings.push({ level: 'note', rule: 'all at once', at: h.T, layers: near.slice(0, 8), say: `${near.length} layers begin to move within 60 ms, so the eye does not know where to look`, fix: 'Let the most important one lead, and the others follow by 60 to 120 ms' }); break; }
+    if (near.length > 5 && h.T >= from && h.T < end) { findings.push({ level: 'note', rule: 'all at once', at: h.T, layers: near.slice(0, 8), say: `${near.length} layers begin to move within 60 ms (${near.slice(0, 8).join(', ')}${near.length > 8 ? ', …' : ''}), so the eye does not know where to look`, fix: 'Let the most important one lead, and the others follow by 60 to 120 ms' }); break; }
   }
   if (film.brand?.colors?.length) {
     const allowed = film.brand.colors.map((c) => parseColor(lookUp(film.values, c))).filter((c) => c !== null);
@@ -259,7 +319,9 @@ export async function check(projector: Projector, { from = 0, to }: { from?: num
   if (film.brand?.fonts?.length) { const odd = [...walk(film.layers)].filter(({ layer }) => layer.type === 'text' && !film.brand!.fonts!.includes((layer.font as string) ?? 'Archivo')).map(({ layer }) => layer.id); if (odd.length) findings.push({ level: 'warning', rule: 'brand font', layers: odd, say: `Not in a brand font: ${odd.slice(0, 8).join(', ')}` }); }
 
   const order = { error: 0, warning: 1, note: 2 };
-  return { findings: findings.sort((a, b) => order[a.level] - order[b.level] || (a.at ?? 0) - (b.at ?? 0)), looked: { frames: times.length, from, to: end } };
+  const known = Array.isArray(film.plan?.meant) ? (film.plan.meant as Meant[]) : [];
+  const meant = [...new Set(findings.flatMap((f) => { const by = known.find((m) => covers(m, f)); return by ? [`${f.rule}${f.layers?.length ? ` (${f.layers.slice(0, 4).join(', ')}${f.layers.length > 4 ? ` and ${f.layers.length - 4} more` : ''})` : ''}${by.why ? `: ${by.why}` : ''}`] : []; }))];
+  return { meant, findings: findings.filter((f) => !known.some((m) => covers(m, f))).sort((a, b) => order[a.level] - order[b.level] || (a.at ?? 0) - (b.at ?? 0)), looked: { frames: times.length, from, to: end } };
 }
 
 /** Movements with a key on either side of the film's last moment. */

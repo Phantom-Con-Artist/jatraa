@@ -1,5 +1,6 @@
 import { multiply, project, type Mat4, IDENTITY } from '../matrix.ts';
 import { cover, type Box, type Drawn, type Passing } from '../scene.ts';
+import type { Paint } from '../track.ts';
 import type { Projector } from './projector.ts';
 
 /** Where a layer is in the frame at one moment. Film pixels from the centre, like x and y in the film. */
@@ -24,6 +25,8 @@ export interface Seen {
   shown?: number; size?: number;
   /** For groups without a size: the box is that of what is inside. */
   loose?: boolean;
+  /** The layer in front that hides all of it, when one was asked for. */
+  under?: string;
   /** Corners of each part that is on its way. */
   parts?: Array<{ box: Box; opacity: number }>;
 }
@@ -71,6 +74,27 @@ export function seenAt(projector: Projector, T: number, { parts = false } = {}):
   };
   visit(projector.scene!.frame({ T, F: T }), IDENTITY, 1, []);
   return list;
+}
+
+/** Whether nothing behind a layer can be seen through it: a plain, full rectangle. */
+export function isSolid(projector: Projector, T: number, { id, type, opacity, rotation }: Seen): boolean {
+  const place = projector.scene!.places.get(id)!, { layer } = place;
+  if (opacity < 0.97 || type !== 'shape' || !['rect', undefined].includes(layer.shape as string | undefined) || layer.path || layer.blend || layer.blur || layer.trimEnd || layer.effects?.length || Math.abs(rotation % 90) > 0.5) return false;
+  let fill: Paint;
+  try { fill = projector.scene!.valueAt(place, 'fill', T) as Paint; } catch { return false; }
+  return (Array.isArray(fill) ? [fill] : fill.stops.map(([, one]) => one)).every((one) => one[3] > 0.97);
+}
+
+/** Says of every layer which one in front hides all of it that lies in the frame. */
+export function findCovers(projector: Projector, T: number, list: Seen[]) {
+  const [w, h] = [projector.scene!.film.width / 2, projector.scene!.film.height / 2];
+  const solid = list.map((c, i) => ({ c, i })).filter(({ c }) => isSolid(projector, T, c));
+  if (solid.length) for (const [i, s] of list.entries()) {
+    const box = { left: Math.max(-w, s.box.left), right: Math.min(w, s.box.right), top: Math.max(-h, s.box.top), bottom: Math.min(h, s.box.bottom) };
+    if (box.right <= box.left || box.bottom <= box.top || ['camera', 'sound', 'adjust', 'act', 'pointer'].includes(s.type)) continue;
+    const over = solid.find(({ c, i: k }) => k > i && !c.path.includes(s.id) && c.box.left <= box.left + 1 && c.box.right >= box.right - 1 && c.box.top <= box.top + 1 && c.box.bottom >= box.bottom - 1);
+    if (over) s.under = over.c.id;
+  }
 }
 
 /** Whether a part has come out from behind the edge that hides it. */

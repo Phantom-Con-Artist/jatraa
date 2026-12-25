@@ -3,7 +3,7 @@ import { canonicalEase, CURVES, SPECIAL, type Ease } from './ease.ts';
 import { compile } from './expr.ts';
 import { COPIES, EFFECTS, effectsFor, effectSpecs, holds, isAnimated, isHeard, SOUND_EFFECTS, specsOf, STRUCTURE, TRANSITION, TYPES, walk, type Effect, type Film, type Key, type Layer, type LayerType, type Spec } from './format.ts';
 import { parsePath } from './path.ts';
-import { lookUp, parsePaint } from './track.ts';
+import { lookUp, parsePaint, plainOutline } from './track.ts';
 
 /** Something in an edit that cannot be done, said so that the one who wrote it can put it right. */
 export class EditError extends Error {}
@@ -31,6 +31,26 @@ export function closest(word: string, words: Iterable<string>): string | null {
 const meant = (word: string, words: Iterable<string>) => { const near = closest(word, words); return near ? ` Did you mean "${near}"?` : ''; };
 
 const COMMON_NAMES: Record<string, string> = { color: 'fill', colour: 'fill', background: 'fill', fontSize: 'size', fontFamily: 'font', fontWeight: 'weight', letterSpacing: 'tracking', lineHeight: 'leading', textAlign: 'align', borderRadius: 'radius', cornerRadius: 'radius', alpha: 'opacity', rotate: 'rotation', rotateX: 'rotationX', rotateY: 'rotationY', translateX: 'x', translateY: 'y', start: 'at', duration: 'length', startTime: 'at', d: 'path', content: 'text', visible: 'hidden', parent: 'in', children: 'layers', volume: 'gain', mask: 'matte', strokeColor: 'stroke', lineWidth: 'strokeWidth', delay: 'at' };
+
+/** Those of them that mean exactly the same, so that they are understood. */
+const SAME = ['color', 'colour', 'fontSize', 'fontFamily', 'fontWeight', 'lineHeight', 'textAlign', 'borderRadius', 'cornerRadius', 'alpha', 'rotate', 'rotateX', 'rotateY', 'translateX', 'translateY', 'd', 'content', 'strokeColor', 'lineWidth'];
+/** The properties of a layer, and of the layers in it, by the names they have here. `notes` hears what was understood as what. */
+export function inOurWords<T extends Record<string, unknown>>(type: unknown, properties: T, notes: string[]): T {
+  if (typeof type !== 'string' || !(type in TYPES)) return properties;
+  const specs = specsOf(type as LayerType);
+  let changed = false;
+  const own = Object.fromEntries(Object.entries(properties).map(([name, value]) => {
+    if (name === 'layers' && Array.isArray(value)) { const layers = value.map((l) => (typeof l === 'object' && l !== null ? inOurWords((l as Layer).type, l as Record<string, unknown>, notes) : l)); changed ||= layers.some((l, i) => l !== value[i]); return [name, layers]; }
+    const here = SAME.includes(name) && !(name in specs) ? COMMON_NAMES[name]! : name;
+    // A line height in pixels is another number, so it is asked for again.
+    if (here === name || !(here in specs) || here in properties || (name === 'lineHeight' && Number(value) > 4)) return [name, value];
+    changed = true;
+    const note = `${name} is called ${here} here, and was understood as that`;
+    if (!notes.includes(note)) notes.push(note);
+    return [here, value];
+  }));
+  return changed ? (own as T) : properties;
+}
 
 const short = (value: unknown) => { const text = JSON.stringify(value) ?? String(value); return text.length > 60 ? `${text.slice(0, 57)}…` : text; };
 
@@ -62,6 +82,7 @@ function readPlain(spec: Spec, value: unknown, film: Film, what: string): unknow
     if (spec.keyed) throw new EditError(`${what} takes a number${spec.still ? '' : ' or keys'}, not a value of the film`);
     if (!(value.slice(1) in (film.values ?? {}))) throw new EditError(`${what}: the film has no value ${value}.${meant(value.slice(1), Object.keys(film.values ?? {}))} Define it first: {"film": {"values": {"${value.slice(1)}": …}}}`);
     if (['number', 'color', 'paint'].includes(spec.kind)) { const found = lookUp(film.values, value); if (spec.kind === 'number' ? typeof found !== 'number' : !parsePaint(found)) throw new EditError(`${what} needs a ${spec.kind === 'number' ? 'number' : 'colour'}, but ${value} is ${short(found)}`); }
+    if (spec.kind === 'path') { const line = lookUp(film.values, value); if (typeof line !== 'string' || parsePath(line) === null) throw new EditError(`${what} needs an SVG path, but ${value} is ${short(line)}`); }
     return value;
   }
   if (spec.unit === 'ms' && typeof value === 'string') value = readTime(film, value, what);
@@ -73,7 +94,12 @@ function readPlain(spec: Spec, value: unknown, film: Film, what: string): unknow
     }
     case 'color': if (parseColor(value) === null) throw new EditError(`${what}: ${short(value)} is not a colour. Write #rrggbb, #rrggbbaa, oklch(0.7 0.15 30) or a film value such as $accent`); return value;
     case 'paint': if (parsePaint(value, film.values) === null) throw new EditError(`${what}: ${short(value)} is neither a colour nor a gradient. A gradient is {"gradient": "linear", "angle": 90, "stops": [[0, "#fff"], [1, "#888"]]}, with 2 to 8 stops`); return value;
-    case 'path': if (typeof value !== 'string' || parsePath(value) === null) throw new EditError(`${what}: ${short(value)} is not an SVG path. It is text such as "M0 0 C 50 0 100 50 100 100"`); return value;
+    case 'path':
+      if (typeof value === 'string' && value.includes('{') && !spec.still) {
+        for (const [, source] of value.matchAll(/\{([^{}]+)\}/g)) checkRule(source!, what, film);
+        if (plainOutline(value)) return value;
+      }
+      if (typeof value !== 'string' || parsePath(value) === null) throw new EditError(`${what}: ${short(value)} is not an SVG path. It is text such as "M0 0 C 50 0 100 50 100 100"`); return value;
     case 'flag': if (typeof value !== 'boolean') throw new EditError(`${what} must be true or false, not ${short(value)}`); return value;
     case 'choice': if (!spec.options!.includes(value as string)) throw new EditError(`${what} must be one of ${spec.options!.filter(Boolean).join(', ')}, not ${short(value)}.${meant(String(value), spec.options!)}`); return value;
     case 'text': {
@@ -106,6 +132,7 @@ export function readKeys(spec: Spec, list: unknown, film: Film, what: string): K
     const [t, v, ease] = Array.isArray(raw) ? raw : [(raw as Key).t, (raw as Key).v, (raw as Key).ease];
     const at = Number(readTime(film, t, `${what}, a key’s time`).toFixed(3));
     const key: Key = { t: at, v: readPlain(spec, v, film, `${what} at ${at} ms`) };
+    if (spec.kind === 'path' && String(key.v).includes('{')) throw new EditError(`${what}: a path with rules in it has no keys. Its movement comes from the rules, such as {map(t, 0, 1.5, 0, 300, 'settle')}`);
     if (ease !== undefined && ease !== null) key.ease = readEase(ease, `${what} at ${at} ms`);
     if (spec.keyed && typeof key.ease === 'string' && /^(spring|elastic|bounce)/.test(key.ease)) throw new EditError(`${what} cannot swing. Use smooth, linear, hold, power2.inOut or a bezier`);
     keys.set(at, key);
@@ -155,6 +182,8 @@ export function readUnits(list: unknown, layer: { id: string; type: string }, fi
     const unit = { ...(raw as Record<string, unknown>) };
     for (const name of Object.keys(unit)) if (!UNIT.includes(name)) throw new EditError(`${what} has no "${name}".${meant(name, UNIT)} It has ${UNIT.join(', ')}`);
     const allowed = layer.type === 'text' ? ['glyph', 'word', 'line', 'copy'] : layer.type === 'element' ? ['match', 'glyph', 'word', 'line', 'copy'] : layer.type === 'group' || layer.type === 'web' ? ['child', 'copy'] : ['copy'];
+    const by = { letter: 'glyph', letters: 'glyph', char: 'glyph', character: 'glyph', characters: 'glyph', glyphs: 'glyph', words: 'word', lines: 'line', copies: 'copy', children: 'child', layer: 'child' }[String(unit.by)];
+    if (by && allowed.includes(by)) unit.by = by;
     if (!allowed.includes(unit.by as string)) throw new EditError(`${what}.by must be ${allowed.join(', ')} on a ${layer.type} layer, not ${short(unit.by)}`);
     if (unit.order !== undefined && !['forward', 'backward', 'center', 'edges', 'random'].includes(unit.order as string)) throw new EditError(`${what}.order must be forward, backward, center, edges or random`);
     for (const name of ['at', 'step', 'length', 'within']) if (unit[name] !== undefined) unit[name] = readTime(film, unit[name], `${what}.${name}`);
@@ -165,6 +194,8 @@ export function readUnits(list: unknown, layer: { id: string; type: string }, fi
       if (typeof unit[side] !== 'object' || unit[side] === null) throw new EditError(`${what}.${side} must be an object such as {"y": 40, "opacity": 0}`);
       for (const [name, value] of Object.entries(unit[side])) {
         if (!DELTA.includes(name)) throw new EditError(`${what}.${side} has no "${name}".${meant(name, DELTA)} It has ${DELTA.join(', ')}`);
+        // A rule is written the way it is elsewhere, or as the bare text it is kept as.
+        if (typeof value === 'object' && value !== null && Object.keys(value).join() === 'expr' && typeof (value as { expr: unknown }).expr === 'string') { (unit[side] as Record<string, unknown>)[name] = (value as { expr: string }).expr; checkRule((value as { expr: string }).expr, `${what}.${side}.${name}`, film); continue; }
         if (name === 'color') { if (!parseColor(lookUp(film.values, value))) throw new EditError(`${what}.${side}.color: ${short(value)} is not a colour`); }
         else if (typeof value === 'string') checkRule(value, `${what}.${side}.${name}`, film);
         else if (typeof value !== 'number' || !Number.isFinite(value)) throw new EditError(`${what}.${side}.${name} must be a number or an expression, not ${short(value)}`);
@@ -236,9 +267,11 @@ function readCels(value: unknown, what: string, film: Film): unknown {
     const at = readTime(film, cel?.at, `${what}.${i}.at`);
     if (typeof cel.svg === 'string' && /<svg\b/i.test(cel.svg)) return { at, svg: cel.svg };
     if (typeof cel.use === 'number' && cel.use >= 0 && cel.use < value.length && typeof (value[cel.use] as Record<string, unknown>)?.svg === 'string') return { at, use: cel.use };
-    throw new EditError(`${what}.${i} needs svg with a whole <svg> picture, or use with the number of a cel that has one`);
+    throw new EditError(`${what}.${i} needs svg with a whole <svg> picture, or use with the number of a drawing in this list that has one. They are counted from 0, so here ${value.length > 1 ? `from 0 to ${value.length - 1}` : 'there is only 0'}; it is not a time${cel.use === undefined ? '' : `. ${JSON.stringify(cel.use)} ${typeof cel.use === 'number' && value[cel.use] ? 'has no svg of its own' : 'is not among them'}`}`);
   });
-  return cels.sort((a, b) => a.at - b.at);
+  // Numbers of drawings go along when the list is put in order of time.
+  const sorted = [...cels].sort((a, b) => a.at - b.at);
+  return sorted.map((cel) => ('use' in cel ? { ...cel, use: sorted.indexOf(cels[cel.use!]!) } : cel));
 }
 
 /** Where a page comes from: a file of the film, or a website. */

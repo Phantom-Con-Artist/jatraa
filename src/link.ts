@@ -13,6 +13,9 @@ const PROTOCOL = 2;
 export type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 export interface ToolResult { content: Content[]; isError?: boolean }
 
+/** What a tool can do at most, so that an agent's program knows when to ask the person first. What `changes` a film can always be taken back; what `fetches` may load something from the web. */
+export type Does = 'reads' | 'changes' | 'fetches' | 'overwrites';
+
 /** Who comes in: to make films, or to look into web pages. */
 export interface Hello { name: string; kind: 'film' | 'pages'; /** Where the agent was started. */ cwd?: string; /** The film it was working on before. */ folder?: string | null }
 /** Where agents do their work, in the app or without it. */

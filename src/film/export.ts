@@ -21,8 +21,9 @@ const tags = ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace',
 const toVideo = (format: string) => ['-vf', `scale=out_color_matrix=bt709:out_range=limited:flags=accurate_rnd+full_chroma_int,format=${format}`];
 const pick = <T>(quality: Quality, draft: T, high: T, best: T): T => ({ draft, high, best })[quality];
 
+// Slower presets of x264 were measured on drawn and on grainy films: no better, no smaller, but up to four times the work.
 export const FORMATS: Record<string, Format> = {
-  mp4: { ending: '.mp4', about: 'H.264, plays everywhere', pixels: 'yuv420p', sound: true, alpha: false, video: (q) => ['-c:v', 'libx264', '-preset', pick(q, 'veryfast', 'slow', 'slower'), '-crf', pick(q, '23', '17', '13'), '-profile:v', 'high', '-pix_fmt', 'yuv420p', ...tags], audio: ['-c:a', 'aac', '-b:a', '256k'], mux: ['-movflags', '+faststart'] },
+  mp4: { ending: '.mp4', about: 'H.264, plays everywhere', pixels: 'yuv420p', sound: true, alpha: false, video: (q) => ['-c:v', 'libx264', '-preset', pick(q, 'veryfast', 'medium', 'medium'), '-crf', pick(q, '23', '16', '13'), '-profile:v', 'high', '-pix_fmt', 'yuv420p', ...tags], audio: ['-c:a', 'aac', '-b:a', '256k'], mux: ['-movflags', '+faststart'] },
   hevc: { ending: '.mp4', about: 'H.265 with 10 bits: smoother gradients, half the size', pixels: 'yuv420p10le', sound: true, alpha: false, video: (q) => ['-c:v', 'libx265', '-preset', pick(q, 'veryfast', 'medium', 'slow'), '-crf', pick(q, '25', '19', '15'), '-pix_fmt', 'yuv420p10le', '-tag:v', 'hvc1', '-x265-params', 'log-level=error', ...tags], audio: ['-c:a', 'aac', '-b:a', '256k'], mux: ['-movflags', '+faststart'] },
   av1: { ending: '.mp4', about: 'AV1 with 10 bits, the smallest files for the web', pixels: 'yuv420p10le', sound: true, alpha: false, video: (q) => ['-c:v', 'libsvtav1', '-preset', pick(q, '10', '6', '4'), '-crf', pick(q, '35', '24', '18'), '-pix_fmt', 'yuv420p10le', ...tags], audio: ['-c:a', 'aac', '-b:a', '256k'], mux: ['-movflags', '+faststart'] },
   prores: { ending: '.mov', about: 'ProRes 4444 with transparency, for other editing programs', pixels: 'rgba64le', sound: true, alpha: true, video: () => [...toVideo('yuva444p10le'), '-c:v', 'prores_ks', '-profile:v', '4', '-alpha_bits', '16', '-vendor', 'apl0', ...tags], audio: ['-c:a', 'pcm_s24le'] },
@@ -94,7 +95,7 @@ export async function exportFilm(rig: Rig, options: ExportOptions = {}, { film =
     const track = join(work, 'sound.wav');
     if (format.sound && hasSound(film)) {
       const made = await soundtrack(rig, film, track, { from, to, target: options.loudness, signal, progress: (done, what) => progress(Math.round(done * total), total, what) });
-      if (made) { sound = { lufs: Number(made.lufs.toFixed(1)), peak: Number(made.peak.toFixed(1)) }; if (made.held < -6) notes.push(`The loudest moments were held back by ${Math.abs(made.held).toFixed(0)} dB to reach ${made.target} LUFS. A quieter target, or softer hits, would sound more open`); } else notes.push('The film has sound layers, but nothing can be heard');
+      if (made) { sound = { lufs: Number(made.lufs.toFixed(1)), peak: Number(made.peak.toFixed(1)) }; if (made.target !== null && Math.abs(made.lufs - made.target) > 0.7) notes.push(`It is ${made.lufs.toFixed(1)} LUFS and not ${made.target}: ${made.lufs < made.target ? 'its loudest hits leave no more room. More sound between them would bring it closer' : 'it is too quiet in most places to be measured well'}`); else if (made.held < -6) notes.push(`The loudest moments were held back by ${Math.abs(made.held).toFixed(0)} dB to reach ${made.target} LUFS. A quieter target, or softer hits, would sound more open`); } else notes.push('The film has sound layers, but nothing can be heard');
     } else if (name === 'wav') throw new EditError('The film has no sound');
 
     const out = format.ending ? join(work, `film${format.ending}`) : join(work, 'frames');
@@ -160,7 +161,7 @@ async function verify(path: string, name: string, report: Report) {
 }
 
 async function encode(args: string[], feed: ((write: (bytes: Buffer) => Promise<void>) => Promise<void>) | null, signal?: AbortSignal) {
-  const child = start('ffmpeg', ['-v', 'error', '-y', ...(feed ? [] : ['-nostdin']), ...args]);
+  const child = start('ffmpeg', ['-v', 'error', '-y', ...(feed ? [] : ['-nostdin']), ...args], { patient: true });
   let words = '';
   child.stderr.setEncoding('utf8').on('data', (d: string) => { words = (words + d).slice(-4000); });
   child.stdout.resume();
@@ -181,26 +182,53 @@ async function encode(args: string[], feed: ((write: (bytes: Buffer) => Promise<
 
 interface Shoot { count: number; time(n: number): number; scale: number; pixels: Pixels; bare: boolean; most: number; signal?: AbortSignal; progress: Progress }
 
-/** Draws the frames on two pages at once and hands them on in order. */
+/** After so many frames it is known whether a second page would help, if there are enough left for it. */
+const [TRIAL, ENOUGH] = [6, 20];
+
+/**
+ * Draws the frames and hands them on in order. Two pages at once are quicker as long as the graphics card has time to spare.
+ * When it is what everything waits for, a second page would only take the same memory once more.
+ */
 async function drawAll(rig: Rig, film: Film, { count, time, scale, pixels, bare, most, signal, progress }: Shoot, write: (bytes: Buffer) => Promise<void>) {
   const main = await rig.camera();
-  const cameras: Camera[] = [await main.another(), ...(count > 20 ? [await main.another()] : [])];
+  const first = await main.another();
+  const cameras: Camera[] = [first];
+  /** How many frames each of them still has to draw. */
+  const due = new Map([[first, 0]]);
+  let second: Promise<void> | null = null;
+  const help = async () => {
+    const { waits, held } = await first.json<{ waits: number; held: number }>('about');
+    if (waits > 0.42 || held > 400) return;
+    const one = await main.another();
+    try { await one.load(film); } catch { await one.close().catch(() => {}); return; }
+    due.set(one, 0);
+    cameras.push(one);
+  };
   try {
-    await Promise.all(cameras.map((camera) => camera.load(film)));
-    const ahead = cameras.length * 3;
+    await first.load(film);
     const coming: Array<Promise<Buffer>> = [];
     let asked = 0;
-    const next = () => { const n = asked++; const frame = cameras[n % cameras.length]!.ask('frame', { T: time(n), scale, most, pixels, bare, next: [cameras.length] }, signal).then(({ body }) => body); frame.catch(() => {}); coming.push(frame); };
-    while (asked < Math.min(count, ahead)) next();
+    const next = () => {
+      const n = asked++;
+      const camera = cameras.reduce((a, b) => (due.get(b)! < due.get(a)! ? b : a));
+      due.set(camera, due.get(camera)! + 1);
+      const frame = camera.ask('frame', { T: time(n), scale, most, pixels, bare, next: [cameras.length] }, signal).then(({ body }) => body).finally(() => { due.set(camera, due.get(camera)! - 1); });
+      frame.catch(() => {});
+      coming.push(frame);
+    };
+    const fill = () => { while (asked < count && coming.length < cameras.length * 3) next(); };
+    fill();
     const faultless = async () => { const { problems } = await cameras[0]!.json<{ problems: Record<string, string> }>('problems'); const first = Object.entries(problems)[0]; if (first) throw new EditError(`${first[0]}: ${first[1]}`); };
     for (let n = 0; n < count; n++) {
       if (signal?.aborted) throw new Error('Stopped');
       const bytes = await coming.shift()!;
       if (n % 60 === 0) await faultless(); // a long export must not end with a fault from its first second
-      if (asked < count) next();
+      if (n === TRIAL && count - n > ENOUGH) second = help().catch(() => {}); // without it, it goes on with one
+      fill();
       await write(bytes);
       progress(n + 1, count, 'Drawing');
     }
     await faultless();
-  } finally { await Promise.all(cameras.map((camera) => camera.close().catch(() => {}))); }
+    progress(count, count, 'Every frame is drawn, the file is being written');
+  } finally { await second; await Promise.all(cameras.map((camera) => camera.close().catch(() => {}))); }
 }

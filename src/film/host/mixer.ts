@@ -127,6 +127,17 @@ export class Mix {
     this.#loudness.catch(() => { this.#loudness = null; });
     return this.#loudness;
   }
+  /** How loud it is in a file: turned up or down, and with its peaks held back. */
+  async finished(by: number, most: number): Promise<Loudness> {
+    const all = await Promise.all(this.pieces.map((_, n) => this.whole(n, by, most)));
+    return loudnessOf(this.#cut(all.map(({ loud }) => ({ ...loud, stems: {} }))));
+  }
+  /** How loud a stretch of it is, and the curve of its loudness in steps of 100 ms. */
+  async stretch(from: number, to: number): Promise<Pick<Loudness, 'lufs' | 'short'>> {
+    const parts = await Promise.all(this.pieces.map((_, n) => this.tell(n)));
+    const energy = parts.flatMap((p) => [...p.energy]).slice(Math.floor(from / 100), Math.ceil(to / 100));
+    return loudnessOf([{ energy: Float64Array.from(energy), peak: 0 }]);
+  }
   /** How loud each of its stems is by itself. */
   async apart(): Promise<Map<string, Loudness>> {
     const all = this.#cut(await Promise.all(this.pieces.map((_, n) => this.tell(n))));

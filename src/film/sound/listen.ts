@@ -11,6 +11,8 @@ export interface Heard {
   beats: number[];
   /** How sure the beat is, 0 to 1. */
   sure: number;
+  /** Where something is heard, between pauses of a quarter of a second or more: the phrases of a voice. */
+  parts: Array<[from: number, to: number]>;
 }
 
 const HOP = RATE / 100;
@@ -34,6 +36,18 @@ function levels(x: Float32Array): number[] {
   for (let at = 0; at < x.length; at += HOP) { let sum = 0; const end = Math.min(x.length, at + HOP * 2); for (let i = at; i < end; i++) sum += x[i]! ** 2; out.push(Math.sqrt(sum / (end - at))); }
   const loud = [...out].sort((a, b) => a - b)[Math.floor(out.length * 0.97)] || 1e-6;
   return out.map((v) => Number(Math.min(1, v / Math.max(loud, 1e-4)).toFixed(3)));
+}
+
+/** Stretches that are clearly louder than the pauses around them. */
+function partsOf(x: Float32Array): Array<[number, number]> {
+  const loud: number[] = [];
+  for (let at = 0; at < x.length; at += HOP) { let sum = 0; const end = Math.min(x.length, at + HOP * 2); for (let i = at; i < end; i++) sum += x[i]! ** 2; loud.push(10 * Math.log10(sum / (end - at) + 1e-12)); }
+  const sorted = [...loud].sort((a, b) => a - b), top = sorted[Math.floor(sorted.length * 0.95)] ?? -120, floor = sorted[Math.floor(sorted.length * 0.05)] ?? -120;
+  // Between the noise of the room and the voice, closer to the noise.
+  const line = Math.max(-60, Math.min(top - 14, floor + (top - floor) * 0.35));
+  const found: Array<[number, number]> = [];
+  for (const [i, level] of loud.entries()) { if (level < line) continue; const last = found.at(-1); if (last && i - last[1] < 25) last[1] = i + 1; else found.push([i, i + 1]); }
+  return found.filter(([a, b]) => b - a >= 8).map(([a, b]) => [Number((a / 100).toFixed(2)), Number((b / 100).toFixed(2))]);
 }
 
 const window = Float32Array.from({ length: SIZE }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / SIZE));
@@ -121,7 +135,7 @@ function beatsOf(flux: Float32Array): { tempo: number; beats: number[]; sure: nu
 export function listen({ left, right }: Samples): Heard {
   const mono = left === right ? left : Float32Array.from(left, (v, i) => (v + right[i]!) / 2);
   const flux = novelty(mono);
-  return { seconds: Number((mono.length / RATE).toFixed(3)), all: levels(mono), low: levels(pass(pass(mono, 160, false), 160, false)), mid: levels(pass(pass(mono, 200, true), 2500, false)), high: levels(pass(mono, 3000, true)), onsets: onsetsOf(flux), ...beatsOf(flux) };
+  return { parts: partsOf(mono), seconds: Number((mono.length / RATE).toFixed(3)), all: levels(mono), low: levels(pass(pass(mono, 160, false), 160, false)), mid: levels(pass(pass(mono, 200, true), 2500, false)), high: levels(pass(mono, 3000, true)), onsets: onsetsOf(flux), ...beatsOf(flux) };
 }
 
 /** A shape to draw: the lowest and highest sample of each stretch, -127 to 127. */

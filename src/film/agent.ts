@@ -1,9 +1,9 @@
 import { join } from 'node:path';
 import { z } from 'zod';
-import type { Content, Room, ToolResult } from '../link.ts';
+import type { Content, Does, Room, ToolResult } from '../link.ts';
 import { EditError, readTime } from './check-value.ts';
 import { partInWords, type About, type Desk, type Focus, type Guest, type Looking, type Part, type Say, type Step } from './desk.ts';
-import type { Finding } from './draw/check.ts';
+import { NEVER_MEANT, type Finding, type Meant } from './draw/check.ts';
 import type { Claimed, Outcome } from './draw/expect.ts';
 import type { LookParams, Region } from './draw/look.ts';
 import type { Seen, Track } from './draw/measure.ts';
@@ -12,17 +12,22 @@ import type { Colors } from './draw/pixels.ts';
 import { applyEdits, type Edit } from './edit.ts';
 import { happenings } from './events.ts';
 import { FORMATS } from './export.ts';
+import { CEILING } from './sound/loudness.ts';
+import { placeSounds } from './sound/mix.ts';
 import { isTrack, LOUDNESS, newFilm, usersOf, walk, type Film, type Layer, type Media, isWebsite } from './format.ts';
 import { matchTo, RECORDED, saveCube, setRecorded, setView } from './host/colour.ts';
 import { addMedia, runTool, TOOLBOX } from './host/toolbox.ts';
 import type { Rig } from './host/rig.ts';
-import { combination, combinationsNear, contents, deal, lookUp, nameOf, search } from './library/shelf.ts';
+import { combination, combinationsNear, contents, deal, kinds, lookUp, nameOf, search } from './library/shelf.ts';
 import { describeTrack } from './motion.ts';
 import { around, clipsAround, moments, outline, summary, writeLayer } from './outline.ts';
 import { filmTime, innerOf, type Inner } from './pace.ts';
+import { parsePath, rulerOf, stopsOf } from './path.ts';
 import { assignRoles, buildPalette, HARMONIES, type Harmony, type Palette, type Shade } from './palette.ts';
-import { spark, tellBox, tellChange, tellColors, tellGaps, tellHeard, tellPage, tellRemarks, underneath, when, whole } from './tell.ts';
+import { spark, standFor, tellBox, tellChange, tellColors, tellGaps, tellHeard, tellPage, tellRemarks, underneath, when, whole } from './tell.ts';
+import { lettersOf } from './web/acts.ts';
 import type { Remark } from './web/talk.ts';
+import { lookUp as valueFor } from './track.ts';
 import { crossingsOf } from './transitions.ts';
 import type { Job, Member, Place, Workshop } from './workshop.ts';
 
@@ -134,13 +139,15 @@ async function whereNow(call: Call, ids: string[]): Promise<string[]> {
   // What is done in a page has no place of its own. The page is played past it, so that it can say what did not work.
   const done = ids.filter((id) => call.layers([id])[0]!.type === 'act').map((id) => all.get(id)!.end);
   if (done.length) await call.rig.ask('seen', { T: Math.min(film.length - 1000 / film.fps, Math.max(...done) + 1000 / film.fps) }, { film, signal: call.signal });
-  const shown = ids.filter((id) => { const layer = call.layers([id])[0]!; const life = all.get(id)!; return !['sound', 'camera', 'adjust', 'act'].includes(layer.type) && !fills(layer) && !layer.hidden && life.end > life.start; }).slice(0, 12);
-  if (!shown.length) return [];
+  const keys = ids.flatMap((id) => { const [layer] = call.layers([id]) as [Layer]; return layer.type === 'act' && layer.do === 'type' ? [`  ${id} strikes its keys at ${lettersOf(layer).slice(0, 60).map(([t]) => Math.round(all.get(id)!.inner.film(t))).join(' ')} ms`] : []; });
+  const seen = ids.filter((id) => { const layer = call.layers([id])[0]!; const life = all.get(id)!; return !['sound', 'camera', 'adjust', 'act', 'pointer'].includes(layer.type) && !fills(layer) && !layer.hidden && life.end > life.start; });
+  const [shown, more] = [seen.slice(0, 16), seen.slice(16)];
+  if (!shown.length) return keys;
   const left = new Map(shown.map((id) => [id, atRest(film, id, all)]));
   const lines: string[] = [];
   for (let round = 0; round < 3 && left.size; round++) {
     const T = Math.max(...left.values());
-    const seen = whole(await call.rig.ask<Seen[]>('seen', { T }, { film, signal: call.signal }));
+    const seen = whole(await call.rig.ask<Seen[]>('seen', { T, covers: true }, { film, signal: call.signal }));
     const here = seen.filter((w) => left.has(w.id));
     if (here.length) lines.push(`At ${when(T, film.fps)}`, ...here.map((w) => `  ${tellBox(w, film)}`));
     for (const w of here) left.delete(w.id);
@@ -150,7 +157,8 @@ async function whereNow(call: Call, ids: string[]): Promise<string[]> {
       if (layer.type === 'element') lines.push(`  ${id} is not in its page at ${when(T, film.fps)}: nothing there fits ${String(layer.select ?? '')}. measure "page" lists what does`);
     }
   }
-  return lines;
+  if (more.length) lines.push(`  and ${more.length} more, not measured here: ${more.slice(0, 40).join(', ')}${more.length > 40 ? ', …' : ''}. measure "layers" tells where they are`);
+  return [...lines, ...keys];
 }
 
 /** What is in the web pages of a moment. */
@@ -165,11 +173,46 @@ async function pagesAt(call: Call, T: number, ids?: string[], within?: string): 
   return pages;
 }
 
-/** Turns {"fit": id, "width": n} into a size or a scale, which only the camera can find out. */
+/** Turns {"frame": what, "at": …} into a movement of the film's camera that ends with it in the middle, so large that it fills its share of the picture. */
+async function framed(call: Call, film: Film, edit: Edit): Promise<Edit> {
+  const { frame, in: inside, at = 0, length = 900, fill = 0.7, ease, ...other } = edit as { frame: unknown; in?: string; at?: unknown; length?: unknown; fill?: unknown; ease?: string };
+  if (typeof frame !== 'string' || Object.keys(other).length || !(Number(fill) > 0 && Number(fill) <= 2)) throw new EditError('frame takes the id of a layer, a part of a page such as "#invoice", or "film" for the whole picture: {"frame": "title", "at": 2400, "length": 900, "fill": 0.7}. fill is the share of the picture it fills');
+  const [begin, long] = [call.time(at, 'at', film), readTime(film, length, 'length')];
+  let to = { zoom: 1, x: 0, y: 0 };
+  if (frame !== 'film') {
+    const T = Math.min(film.length - 1000 / film.fps, begin + long);
+    // Without the camera, everything is where the camera would have to go.
+    let bare: Film = { ...film, layers: film.layers.filter((l) => l.type !== 'camera') };
+    let id = frame;
+    if (![...walk(film.layers)].some(({ layer }) => layer.id === frame)) {
+      const pages = [...walk(film.layers)].map(({ layer }) => layer).filter((l) => l.type === 'web' && (inside === undefined || l.id === inside));
+      if (pages.length !== 1) throw new EditError(`There is no layer "${frame}"${pages.length ? `. If it is a part of a page, say in which with "in": ${pages.map((p) => p.id).join(', ')}` : ''}`);
+      id = 'framed-part';
+      bare = applyEdits(bare, [{ add: { id, type: 'element', select: frame }, in: pages[0]!.id }]).film;
+    }
+    const seen = whole(await call.rig.ask<Seen[]>('seen', { T }, { film: bare, signal: call.signal })).find((w) => w.id === id);
+    if (!seen || !(seen.box.right > seen.box.left && seen.box.bottom > seen.box.top)) throw new EditError(`"${frame}" is not in the picture at ${Math.round(T)} ms, when the camera would arrive`);
+    to = standFor(seen.box, film, Number(fill));
+  }
+  const camera = film.layers.find((l) => l.type === 'camera' && !l.hidden);
+  const frameLong = 1000 / film.fps;
+  if (long > 0) return { move: 'aim', ...to, at: begin, length: long, ...(ease ? { ease } : {}) };
+  // Without a length it is a cut, or how the film begins.
+  if (begin >= frameLong) return { move: 'aim', ...to, at: begin - frameLong, length: frameLong, ease: 'hold' };
+  return camera ? { set: camera.id, ...to } : { add: { type: 'camera', ...to } };
+}
+
+/** Turns {"fit": id, "width": n} into a size or a scale, and {"frame": …} into a movement of the camera, which only the camera can find out. */
 async function fitted(call: Call, edits: Edit[]): Promise<{ edits: Edit[]; notes: string[] }> {
   const notes: string[] = [];
   const done: Edit[] = [];
   for (const edit of edits) {
+    if (typeof edit === 'object' && edit !== null && 'frame' in edit) {
+      const made = await framed(call, done.length ? applyEdits(call.film, done).film : call.film, edit);
+      done.push(made);
+      notes.push(`The camera frames ${String((edit as { frame: unknown }).frame)} with ${['zoom', 'x', 'y'].map((name) => `${name} ${String((made.add as object | undefined ?? made)[name as never])}`).join(', ')}`);
+      continue;
+    }
     if (typeof edit !== 'object' || edit === null || !('fit' in edit)) { done.push(edit); continue; }
     const { fit, width, height, ...other } = edit as { fit: string; width?: number; height?: number };
     if (Object.keys(other).length || (!(Number(width) > 0) && !(Number(height) > 0))) throw new EditError('fit takes width, height or both, in film pixels: {"fit": "title", "width": 1400}');
@@ -276,7 +319,7 @@ async function filmReport(call: Call, { from, to, depth }: { from?: unknown; to?
 
 // The tools
 
-interface Tool<S extends z.ZodRawShape> { description: string; input: S; run(call: Call, input: z.infer<z.ZodObject<S>>): Promise<Content[]> }
+interface Tool<S extends z.ZodRawShape> { description: string; does: Does; input: S; run(call: Call, input: z.infer<z.ZodObject<S>>): Promise<Content[]> }
 const tool = <S extends z.ZodRawShape>(definition: Tool<S>) => definition;
 const time = z.union([z.number(), z.string()]);
 const ids = z.array(z.string()).min(1);
@@ -285,6 +328,7 @@ const span = { from: time.optional(), to: time.optional() };
 
 export const TOOLS = {
   film: tool({
+    does: 'changes',
     description: 'What is there: size, length, values, markers, media, all layers with their times, the plan, open requests, who else is here. With layers: these in full, as JSON that edit takes back. open, create and list change or show which film you work on.',
     input: {
       open: z.string().optional().describe('Folder or name of a film'),
@@ -306,10 +350,12 @@ export const TOOLS = {
   }),
 
   edit: tool({
+    does: 'fetches',
     description: `Changes the film: a list of edits that all work or change nothing, kept as one step. The person sees it at once. library "start" explains the language; in short:
 {"add": {"id": "title", "type": "text", "text": "Hello", "size": 160, "y": -40}}  {"set": "title", "fill": "$accent", "opacity": [[0, 0], [300, 1]]}
-{"key": "title.x", "at": 500, "v": 40, "ease": "settle"}  {"move": "rise", "on": "title"}  {"look": "warm print"}  {"land": "title", "on": "drop"}
+{"key": "title.x", "at": 500, "v": 40, "ease": "settle"}  {"move": "rise", "on": "title"}  {"look": "warm print"}  {"pixel": "waterfall"}  {"land": "title", "on": "drop"}
 {"film": {"length": 8000, "values": {"accent": "#e2472b"}}}  {"mark": "drop", "at": 3500}  {"remove": "title"}  {"fit": "title", "width": 1400}
+{"frame": "title", "at": 2000, "length": 900}  the camera goes there, also to a part of a page (".cta") or back to the whole ("film")  {"set": "page", "html": {"replace": "old words", "with": "new"}}  changes a part of a long text
 Footage on tracks: {"clip": "interview", "from": "12s", "to": "16s"}  {"trim": "interview", "to": 3600, "ripple": true}  {"cut": [2000, 2400]}  {"transition": "street", "type": "dissolve", "length": 500}  and roll, slip, slide, close, speed, freeze: library "tracks".
 Also unkey, order, shift, trim, stagger, retime, copy, rename, group, ungroup, split, draw, undraw, unmark.
 Answers with what changed, where the layers are now, and what cannot be drawn.`,
@@ -340,12 +386,13 @@ Answers with what changed, where the layers are now, and what cannot be drawn.`,
         // Of a transition the way from one clip to the other says most.
         const passing = step.changes.length && step.changes.every((c) => c.kind === 'set' && (c.name === 'transition' || c.name === 'ending')) ? crossingsOf(film).find(({ joint: { a, b }, track }) => track.track === 'picture' && (touched.includes(b?.id ?? '') || (!b && touched.includes(a!.id)))) : undefined;
         const times = see === true ? passing ? [0.02, 0.3, 0.5, 0.7, 0.98].map((p) => Math.min(last, passing.from + (passing.to - passing.from) * p)) : moments(film, from, Math.max(to, from + 1), 4) : [...new Set(see.map((t) => Math.min(last, call.time(t, 'see', film))))].sort((a, b) => a - b);
-        return [...out, await call.during(`${step.what}`, { from: times[0]!, to: times.at(-1)! }, () => call.picture(`Looked at ${times.length} moments after step ${step.id}`, { mode: 'frames', times }, film)), ...text(times.map((T) => `${when(T, film.fps)}  ${around(film, T, 80)}`).join('\n'))];
+        return [...out, await call.during(`${step.what}`, { from: times[0]!, to: times.at(-1)! }, () => call.picture(`Looked at ${times.length} moments after step ${step.id}`, { mode: 'frames', times }, film)), ...text(times.map((T) => `${when(T, film.fps)}  ${around(film, T, 80, times)}`).join('\n'))];
       });
     },
   }),
 
   look: tool({
+    does: 'reads',
     description: `Pictures of the film. Without a time: a sheet of the moments that matter. at: one moment large, or a list. from and to: that stretch.
 as "onion": several moments in one frame; "trail": the way layers travel, a dot for each frame; "slice": one line of the picture over time, where a moving edge draws its easing curve; "before": a moment without and with a step; "scopes": waveform, parade, vectorscope and histogram of a moment, or of up to four next to each other, to match shots.
 around follows a layer closely, region shows a part, only draws just these layers, show adds boxes, the safe area or a grid with coordinates; "elements" numbers what is in the web pages of one moment and lists what finds each. reveal shows on which part of the picture an effect with a mask or a picked colour works.`,
@@ -353,13 +400,14 @@ around follows a layer closely, region shows a part, only draws just these layer
       at: z.union([time, z.array(time).min(1).max(30)]).optional(), ...span, count: z.number().int().min(1).max(30).optional().describe('How many moments'),
       as: z.enum(['frames', 'onion', 'trail', 'slice', 'before', 'scopes']).optional(),
       layers: ids.optional().describe('For trail and onion: which layers'), only: ids.optional(), around: z.string().optional(),
-      region: region.optional().describe('x, y, width, height; x and y are its top left corner, from the middle of the frame'),
+      region: region.optional().describe('x, y, width, height; x and y are its top left corner, from the middle of the frame as the camera shows it'),
       show: z.array(z.enum(['boxes', 'safe', 'grid', 'elements'])).optional(), reveal: z.string().optional().describe('An effect, such as "sky.grade": what it leaves alone turns grey'),
+      blur: z.boolean().optional().describe('With motion blur, as the finished file has it. Without it stills are sharp'),
       line: z.array(z.number()).length(4).optional().describe('For slice: x1, y1, x2, y2. Usually across the middle'),
       step: z.number().int().optional().describe('For before: which step. Usually your last one'),
-      width: z.number().int().min(200).max(2400).optional().describe('Of the whole picture, in pixels'),
+      width: z.number().int().min(200).max(2400).optional().describe('In pixels, of the whole picture. When that leaves less than 200 for each moment, of each'),
     },
-    async run(call, { at, from, to, count, as = 'frames', layers, only, around: follow, region: part, show, reveal, line, step, width }) {
+    async run(call, { at, from, to, count, as = 'frames', layers, only, around: follow, region: part, show, reveal, blur, line, step, width }) {
       const { film, desk, guest } = call;
       call.layers([...(layers ?? []), ...(only ?? []), ...(follow ? [follow] : [])]);
       const given = at === undefined ? null : (Array.isArray(at) ? at : [at]).map((t) => call.time(t, 'at')).sort((a, b) => a - b);
@@ -398,8 +446,8 @@ around follows a layer closely, region shows a part, only draws just these layer
       return call.during(said.replace('Looked', 'looking'), { from: a, to: b, ...(layers ?? (follow ? [follow] : null) ? { layers: layers ?? [follow!] } : {}) }, async () => {
         const pages = show?.includes('elements') ? await pagesAt(call, times[0]!) : [];
         const tags = pages.flatMap(({ width: w, height: h, items }) => items.filter((item) => !item.away).map((item) => ({ box: item.box, wide: item.width * item.height > w * h * 0.6 }))).map(({ box, wide }, i) => ({ n: i + 1, box, wide }));
-        const image = await call.picture(said, { mode: as, times, ...(tags.length && { tags: tags.filter((tag) => !tag.wide).map(({ n, box }) => ({ n, box })) }), width: width ?? (times.length === 1 ? 1024 : undefined), layers, only, around: follow, region: part as Region | undefined, line: line as LookParams['line'], boxes: show?.includes('boxes'), safe: show?.includes('safe'), grid: show?.includes('grid'), reveal });
-        const words = as === 'frames' || as === 'scopes' ? times.map((T) => { const near = around(film, T, 80); return `${when(T, film.fps)}${near ? `  ${near}` : ''}`; }).join('\n') : said;
+        const image = await call.picture(said, { mode: as, times, ...(tags.length && { tags: tags.filter((tag) => !tag.wide).map(({ n, box }) => ({ n, box })) }), width: width ?? (times.length === 1 ? 1024 : undefined), layers, only, around: follow, region: part as Region | undefined, line: line as LookParams['line'], boxes: show?.includes('boxes'), safe: show?.includes('safe'), grid: show?.includes('grid'), reveal, blur });
+        const words = as === 'frames' || as === 'scopes' ? times.map((T) => { const near = around(film, T, 80, times); return `${when(T, film.fps)}${near ? `  ${near}` : ''}`; }).join('\n') : said;
         let next = 1;
         const inPages = pages.flatMap((page) => { const lines = tellPage(page, next); next += page.items.filter((item) => !item.away).length; return lines; });
         return [image, ...text([words, ...(pages.length ? ['In the pages, by the numbers in the picture; x and y are film pixels from the middle', ...inPages] : []), ...(await call.faults())].join('\n'))];
@@ -408,6 +456,7 @@ around follows a layer closely, region shows a part, only draws just these layer
   }),
 
   measure: tool({
+    does: 'reads',
     description: `Exact numbers, cheaper and more certain than pictures.
 layers: where each is in the frame at a moment. page: what is in a web page then, with a selector for each part, its words, its place, and what can be clicked or typed into. motion: how layers move over a stretch, in words and numbers. values: every property at a moment, rules and values worked out. gaps: distances, paddings, what lines up. color: main colours, light, the levels on the scopes, casts, clipping, skin, colours at points. change: how much moves from frame to frame, still stretches, jumps. sound: loudness and mix of the film, or tempo, beats and hits of a sound.`,
     input: {
@@ -426,7 +475,7 @@ layers: where each is in the frame at a moment. page: what is in a web page then
       return call.during(`measuring ${what === 'color' ? 'colours' : what}`, { from: a, to: b, ...(layers && what !== 'sound' ? { layers } : {}) }, async () => {
         switch (what) {
           case 'layers': {
-            const seen = whole(await rig.ask<Seen[]>('seen', { T: a }, { film, signal })).filter((w) => !layers || layers.includes(w.id));
+            const seen = whole(await rig.ask<Seen[]>('seen', { T: a, covers: true }, { film, signal })).filter((w) => !layers || layers.includes(w.id));
             const missing = (layers ?? []).filter((id) => !seen.some((w) => w.id === id));
             return looked(`Layers at ${when(a, film.fps)}, back to front`, [...seen.slice(0, 80).map((w) => `  ${'  '.repeat(w.path.length)}${tellBox(w, film)}`), ...(missing.length ? [`Not in the picture then: ${missing.join(', ')}`] : [])]);
           }
@@ -452,10 +501,13 @@ layers: where each is in the frame at a moment. page: what is in a web page then
           }
           case 'values': {
             const values = await rig.ask<Record<string, Record<string, unknown>>>('values', { T: a, layers: layers ?? film.layers.map((l) => l.id).slice(0, 30) }, { film, signal });
-            return looked(`Values at ${when(a, film.fps)}`, Object.entries(values).map(([id, own]) => `  ${id}  ${JSON.stringify(own)}`));
+            const lines = new Map([...walk(film.layers)].map(({ layer }) => [layer.id, layer]));
+            // What travels on a line, or draws one, has to know where along it the corners lie.
+            const corners = (id: string) => (['along', 'path'] as const).flatMap((name) => { const text = valueFor(film.values, lines.get(id)?.[name]); const path = typeof text === 'string' ? parsePath(text) : null; const stops = path?.length ? stopsOf(path) : []; return stops.length > 2 ? [`  ${id}.${name} is ${Math.round(rulerOf(path!).length)} px long; its points and the progress there: ${stops.slice(0, 60).map(({ x, y, share }) => `${Math.round(x)},${Math.round(y)} at ${Number(share.toFixed(4))}`).join('; ')}`] : []; });
+            return looked(`Values at ${when(a, film.fps)}`, Object.entries(values).flatMap(([id, own]) => [`  ${id}  ${JSON.stringify(own)}`, ...corners(id)]));
           }
           case 'color': return looked(`Colours at ${when(a, film.fps)}`, tellColors(await rig.ask<Colors>('colors', { T: a, points, region: part }, { film, signal }), nameOf));
-          case 'change': return looked(`Change from ${s(a)} to ${s(b)}, in each frame`, tellChange(await rig.ask('energy', { from: a, to: b }, { film, signal }), film.fps));
+          case 'change': return looked(`Change from ${s(a)} to ${s(b)}, in each frame`, tellChange(await rig.ask('energy', { from: a, to: b }, { film, signal }), film.fps, [...new Set(film.layers.filter((l) => l.track === 'picture' && !l.hidden).flatMap((l) => (l.layers ?? []).map((c) => c.at ?? 0)))].filter((T) => T > a + 1 && T < b).sort((x, y) => x - y)));
           case 'sound': {
             const all = lives(film);
             const sounds = [...walk(film.layers)].map(({ layer }) => layer).filter((l) => l.type === 'sound');
@@ -474,12 +526,20 @@ layers: where each is in the frame at a moment. page: what is in a web page then
             const mix = rig.sound(film);
             const [loudness, apart] = [await mix.loudness(), await mix.apart()];
             const gain = rig.gainOf(film, loudness.lufs);
+            const goal = film.loudness ?? LOUDNESS;
+            // Short loud hits are held back in a file, and then it stays below what was asked for.
+            const ready = film.loudness !== null && Number.isFinite(loudness.lufs) && loudness.peak + gain > CEILING && film.length < 300_000 ? (await mix.finished(10 ** (gain / 20), 10 ** (CEILING / 20))).lufs : null;
+            const part = from !== undefined || to !== undefined ? await mix.stretch(a, b) : null;
+            const level = (T: number) => loudness.short[Math.max(0, Math.min(loudness.short.length - 1, Math.round(T / 100)))] ?? -120;
+            /** How far a hit stands out from what is heard before it. */
+            const standsOut = (T: number) => { const now = Math.max(level(T), level(T + 100), level(T + 200)); const before = Math.min(level(T - 300), level(T - 400), level(T - 500)); return now < -70 ? '' : T < 500 || before < -70 ? `, ${now.toFixed(1)} LUFS there, out of silence` : `, ${now.toFixed(1)} LUFS there, ${Math.abs(now - before).toFixed(1)} dB ${now >= before ? 'over' : 'under'} what is before it`; };
             const tracks = film.layers.filter((l) => l.track === 'sound' && !l.hidden);
+            const heardFrom = new Map(placeSounds(film).map((p) => [p.id, p]));
             return looked('Sound of the film, as it is mixed now', [
-              `  ${loudness.lufs.toFixed(1)} LUFS, peak ${loudness.peak.toFixed(1)} dB. ${film.loudness === null ? 'A file keeps it like this' : `In a file it is ${(film.loudness ?? LOUDNESS)} LUFS: ${gain > 0 ? '+' : ''}${gain.toFixed(1)} dB`}`,
+              `  ${loudness.lufs.toFixed(1)} LUFS, peak ${loudness.peak.toFixed(1)} dB. ${film.loudness === null ? 'A file keeps it like this' : `In a file it is ${ready !== null && ready < goal - 0.7 ? `${ready.toFixed(1)} LUFS and not ${goal}, as its loudest hits leave no more room` : `${goal} LUFS`}: ${gain > 0 ? '+' : ''}${gain.toFixed(1)} dB${Math.abs(gain) > 9 ? '. If it is meant to be this quiet, say so: {"film": {"loudness": -20}}, or null to leave it as mixed' : ''}`}`,
               ...(tracks.length ? tracks.map((t) => { const own = apart.get(t.id); return `  ${t.id}  ${own && Number.isFinite(own.lufs) ? `${own.lufs.toFixed(1)} LUFS, peak ${own.peak.toFixed(1)} dB` : 'nothing is heard'}${typeof t.gain === 'number' ? `, turned by ${t.gain} dB` : ''}${t.effects?.length ? `  ${t.effects.map((e) => e.type).join(', ')}` : ''}`; }) : []),
-              `  0 ms ${spark(loudness.short.map((v) => Math.max(-60, v)), 72, Math.max(-59, ...loudness.short), -60)} ${film.length} ms`,
-              ...sounds.map((l) => { const { start, end } = all.get(l.id)!; return `  ${l.id}  ${l.src ? String(l.src) : String(l.make)}  ${typeof l.lands === 'number' && l.lands >= 0 ? `lands at ${l.lands}` : `${Math.round(start)} to ${Math.round(end)}`}  ${typeof l.gain === 'number' ? `${l.gain} dB` : 'its own level'}${l.role ? `  ${String(l.role)}` : ''}`; }),
+              ...(part ? [`  From ${Math.round(a)} to ${Math.round(b)} ms it is ${Number.isFinite(part.lufs) ? `${part.lufs.toFixed(1)} LUFS` : 'silent, or too short to say'}`, `  ${Math.round(a)} ms ${spark(part.short.map((v) => Math.max(-60, v)), 72, Math.max(-59, ...part.short), -60)} ${Math.round(b)} ms, a step for each ${part.short.length > 72 ? `${Math.round((b - a) / 72)} ms` : '100 ms'}`] : [`  0 ms ${spark(loudness.short.map((v) => Math.max(-60, v)), 72, Math.max(-59, ...loudness.short), -60)} ${film.length} ms`]),
+              ...sounds.map((l) => { const { from: start, to: end } = heardFrom.get(l.id) ?? { from: all.get(l.id)!.start, to: all.get(l.id)!.end }; return `  ${l.id}  ${l.src ? String(l.src) : String(l.make)}  ${typeof l.lands === 'number' && l.lands >= 0 ? `lands at ${l.lands}${standsOut(all.get(all.get(l.id)!.inside.at(-1) ?? '')?.inner.film(l.lands) ?? l.lands)}` : `${Math.round(start)} to ${Math.round(end)}`}  ${typeof l.gain === 'number' ? `${l.gain} dB` : 'its own level'}${l.role ? `  ${String(l.role)}` : ''}`; }),
               ...((film.media ?? []).some((m) => m.kind === 'sound') ? ['With "layers": [id] it tells tempo, beats and hits of one sound'] : []),
             ]);
           }
@@ -489,25 +549,39 @@ layers: where each is in the frame at a moment. page: what is in a web page then
   }),
 
   check: tool({
-    description: 'Plays every frame and finds faults: words cut off, hidden, too small, too pale or gone too soon; layers never seen; flashing; dead air; missing fonts and files; stiff or uniform motion; breaks of the brand. Also tries what you expect, such as "title.bottom < line.top - 20", on every frame of its stretch. library "checking" tells more.',
+    does: 'changes',
+    description: 'Plays every frame and finds faults: words cut off, hidden, too small, too pale or gone too soon; layers never seen; flashing; dead air; missing fonts and files; stiff or uniform motion; breaks of the brand. Also tries what you expect, such as "title.bottom < line.top - 20", on every frame of its stretch. What it finds but is as it should be, say with "meant". library "checking" tells more.',
     input: {
       ...span,
       expect: z.array(z.union([z.string(), z.object({ that: z.string(), at: time.optional(), ...span, within: z.number().optional().describe('How far off still counts') })])).max(60).optional(),
-      keep: z.boolean().optional().describe('Keep these expectations with the film and try them every time'),
+      keep: z.boolean().optional().describe('true keeps these expectations with the film and tries them every time, false forgets them'),
+      meant: z.array(z.object({ rule: z.string().describe('As the finding calls it, such as "texts collide"'), layers: ids.optional(), why: z.string().max(200) })).max(40).optional().describe('Findings that are no faults here. Kept with the film, and left out from now on'),
     },
-    async run(call, { from, to, expect = [], keep }) {
+    async run(call, { from, to, expect = [], keep, meant }) {
       const { rig, signal, desk, guest } = call;
+      if (meant?.length) {
+        const no = meant.find((m) => NEVER_MEANT.includes(m.rule));
+        if (no) throw new EditError(`"${no.rule}" is always a fault: ${no.rule === 'flashing' ? 'it can cause seizures' : 'something is missing or does not work'}`);
+        for (const m of meant) call.layers(m.layers);
+        const known = (Array.isArray(call.film.plan?.meant) ? call.film.plan.meant : []) as Meant[];
+        const same = (a: Meant, b: Meant) => a.rule === b.rule && [...(a.layers ?? [])].sort().join() === [...(b.layers ?? [])].sort().join();
+        desk.edit(guest, [{ film: { plan: { meant: [...known.filter((k) => !meant.some((m) => same(k, m))), ...meant] } } }], { what: `Says what is meant: ${meant.map((m) => `${m.rule}${m.layers ? ` of ${m.layers.join(' and ')}` : ''}`).join(', ')}`.slice(0, 120) });
+      }
       const given = expect.map((e) => (typeof e === 'string' ? { that: e } : e));
       const kept = (Array.isArray(call.film.plan?.expect) ? call.film.plan.expect : []) as Array<{ that: string }>;
-      const list = [...kept.filter((k) => !given.some((g) => g.that === k.that)), ...given];
-      if (keep && given.length) desk.edit(guest, [{ film: { plan: { expect: list } } }], { what: `Keeps ${given.length} expectation${given.length === 1 ? '' : 's'} with the film` });
+      const others = kept.filter((k) => !given.some((g) => g.that === k.that));
+      if (keep === false && others.length < kept.length) desk.edit(guest, [{ film: { plan: { expect: others } } }], { what: `Forgets ${kept.length - others.length} expectation${kept.length - others.length === 1 ? '' : 's'}` });
+      const list = keep === false ? others : [...others, ...given];
       const { film } = call;
       const [a, b] = call.span(from, to);
       const claims: Claimed[] = list.map((c: { that: string; at?: unknown; from?: unknown; to?: unknown; within?: number }) => ({ that: c.that, within: c.within, ...(c.at === undefined ? {} : { at: call.time(c.at, 'at') }), ...(c.from === undefined ? {} : { from: call.time(c.from, 'from') }), ...(c.to === undefined ? {} : { to: call.time(c.to, 'to') }) }));
       return call.during('checking the film', { from: a, to: b }, async () => {
-        const { findings, looked } = await rig.ask<{ findings: Finding[]; looked: { frames: number } }>('check', { ...(from === undefined ? {} : { from: a }), ...(to === undefined ? {} : { to: b }) }, { film, signal });
+        const { findings, meant: known, looked } = await rig.ask<{ findings: Finding[]; meant: string[]; looked: { frames: number } }>('check', { ...(from === undefined ? {} : { from: a }), ...(to === undefined ? {} : { to: b }) }, { film, signal });
         const outcomes = claims.length ? await rig.ask<Outcome[]>('expect', { list: claims }, { film, signal }) : [];
         const sound = rig.hasSound ? await rig.sound(film).loudness() : null;
+        // One that cannot be tried would be in the way every time.
+        const able = given.filter((g) => !outcomes.some((o) => o.that === g.that && o.say.startsWith('cannot be tried')));
+        if (keep && able.length) desk.edit(guest, [{ film: { plan: { expect: [...others, ...able] } } }], { what: `Keeps ${able.length} expectation${able.length === 1 ? '' : 's'} with the film` });
         const failing = outcomes.filter((o) => !o.ok);
         const count = (level: Finding['level']) => findings.filter((f) => f.level === level).length;
         const verdict = `${count('error')} errors, ${count('warning')} warnings, ${count('note')} notes${outcomes.length ? `; ${outcomes.length - failing.length} of ${outcomes.length} expectations hold` : ''}`;
@@ -515,23 +589,25 @@ layers: where each is in the frame at a moment. page: what is in a web page then
         return text([
           `Checked ${looked.frames} frames from ${s(a)} to ${s(b)}: ${verdict}`,
           ...findings.slice(0, 20).map((f) => finding(f, film.fps)), ...(findings.length > 20 ? [`and ${findings.length - 20} more, less urgent`] : []),
+          ...(known.length ? ['Left out, as it is meant', ...known.slice(0, 12).map((line) => `  ${line}`)] : []),
           ...(outcomes.length ? ['What you expect', ...[...failing, ...outcomes.filter((o) => o.ok)].map(claim)] : []),
-          ...(sound && Number.isFinite(sound.lufs) ? [`Sound: ${sound.lufs.toFixed(1)} LUFS, peak ${sound.peak.toFixed(1)} dB${sound.peak > -0.3 ? '. It is close to clipping: lower the loudest layer' : ''}`] : []),
+          ...(sound && Number.isFinite(sound.lufs) ? [`Sound: ${sound.lufs.toFixed(1)} LUFS, peak ${sound.peak.toFixed(1)} dB as it is mixed${film.loudness === null ? ', and a file keeps it so' : `; a file is made ${film.loudness ?? LOUDNESS} LUFS loud`}${film.loudness === null && sound.peak > -0.3 ? '. That is close to clipping: lower the loudest layer' : ''}`] : []),
         ].join('\n'));
       });
     },
   }),
 
   library: tool({
+    does: 'reads',
     description: `What Jatraa knows. Without anything: the table of contents. about: a page, guide, layer type, effect, move, look or idea by its name ("start", "procedure", "text", "glow", "rise", "eases", "drawing"). search: words. deal: researched directions for a film, so that you do not take the first idea that comes to mind.
 palette: a whole set of colours, checked for contrast and colour blindness: {"base": "#e2472b", "harmony": "triad", "ground": "dark"}, {"from": "photo"}, {"colors": [...]}, {"wada": 214} or {"near": "#e2472b"}.`,
     input: {
       about: z.string().optional(), search: z.string().optional(),
-      deal: z.object({ fits: z.string().optional().describe('Kind of film, such as launch, social, brand'), tones: z.array(z.string()).optional(), count: z.number().int().min(1).max(6).optional(), seed: z.number().int().optional(), not: z.array(z.string()).optional() }).optional(),
+      deal: z.object({ fits: z.string().optional().describe(`Kind of film: ${kinds().join(', ')}`), tones: z.array(z.string()).optional(), count: z.number().int().min(1).max(6).optional(), seed: z.number().int().optional(), not: z.array(z.string()).optional() }).optional(),
       palette: z.object({ base: z.string().optional(), harmony: z.enum(Object.keys(HARMONIES) as [Harmony, ...Harmony[]]).optional(), ground: z.enum(['dark', 'light', 'colour']).optional(), strength: z.number().min(0).max(2).optional(), turn: z.number().optional().describe('Degrees to the second hue, instead of a harmony'), from: z.string().optional().describe('Id of a picture or clip among the media'), colors: z.array(z.string()).min(2).max(12).optional(), wada: z.number().int().optional(), near: z.string().optional() }).optional(),
     },
     async run(call, { about, search: words, deal: wish, palette }) {
-      if (words) { const hits = search(words); return text(hits.length ? hits.join('\n') : `Nothing speaks of “${words}”. Without anything, library lists what there is`); }
+      if (words) { const hits = search(words); return text([...(about ? [lookUp(about), '', `Found for “${words}”`] : []), hits.length ? hits.join('\n') : `Nothing speaks of “${words}”. Without anything, library lists what there is`].join('\n')); }
       if (wish) return text(deal(wish));
       if (palette) {
         const { base, from, colors, wada, near, ground = 'dark', harmony, strength, turn } = palette;
@@ -553,6 +629,7 @@ palette: a whole set of colours, checked for contrast and colour blindness: {"ba
   }),
 
   media: tool({
+    does: 'overwrites',
     description: `Files of the film: pictures, clips, sounds, fonts, LUTs. add copies one in and gives it an id to use as src (for fonts: the family to use). see shows one. Without anything: a list, with what is known about each. Say what you saw or heard in one with edit {"file": "interview", "about": "12-16 s how it began"}.
 run starts a program in the film's folder, on files in it: {"program": "magick", "args": ["media/photo.jpg", "-resize", "1600x", "media/photo-small.png"]}. There are ${Object.entries(TOOLBOX).map(([name, about]) => `${name} (${about})`).join(', ')}. With add in the same call, what it made is added.`,
     input: {
@@ -582,6 +659,7 @@ run starts a program in the film's folder, on files in it: {"program": "magick",
   }),
 
   color: tool({
+    does: 'changes',
     description: `Colour that comes from outside the film, worked out with OpenColorIO. One of these at a time; each is one step and answers with before and after.
 recorded: how clips or pictures were recorded, so that grey log footage looks right: {"recorded": "S-Log3", "on": ["shot"]}. There are ${Object.keys(RECORDED).join(', ')}; "ordinary" takes it off.
 like: gives the film, or one clip or picture, the colours of a picture among the media or of a moment of the film: {"like": "photo", "on": ["shot"], "amount": 0.7}.
@@ -605,10 +683,11 @@ Grading by hand is the effect "grade", ready looks are {"look": …}, both in ed
       const { step, lines } = await call.during('working on the colours', null, async () => {
         if (recorded !== undefined) { if (!on?.length) throw new EditError('Say which clips or pictures with "on"'); return setRecorded(desk, guest, on, recorded === 'ordinary' ? null : recorded, view); }
         if (like === undefined) return setView(desk, guest, view === 'film' ? 'film' : null);
-        if (on && on.length > 1) throw new EditError('Match one clip or picture at a time');
         const source = typeof like === 'string' && before.media?.some((m) => m.id === like) ? like : call.time(like, 'like');
         const [a, b] = call.span(from, to);
-        return matchTo(rig, guest, { like: source, layer: on?.[0], from: a, to: b, amount }, signal);
+        const all: Awaited<ReturnType<typeof matchTo>> = { step: null, lines: [] };
+        for (const layer of on?.length ? on : [undefined]) { const { step, lines } = await matchTo(rig, guest, { like: source, layer, from: a, to: b, amount }, signal); all.step = step ?? all.step; all.lines.push(...lines); }
+        return all;
       });
       if (!step) return text(['Nothing changed', ...lines].join('\n'));
       const life = on?.length ? lives(call.film).get(on[0]!) : undefined;
@@ -618,6 +697,7 @@ Grading by hand is the effect "grade", ready looks are {"look": …}, both in ed
   }),
 
   history: tool({
+    does: 'changes',
     description: 'The steps of the film by everyone, and named versions. undo takes back your latest step, or one by its number, whatever came later. keep saves the film as it is under a name, restore goes back to one.',
     input: { do: z.enum(['list', 'undo', 'redo', 'keep', 'restore']).optional(), step: z.number().int().optional(), name: z.string().optional(), count: z.number().int().min(1).max(200).optional() },
     async run(call, { do: action = 'list', step, name, count = 25 }) {
@@ -639,10 +719,11 @@ Grading by hand is the effect "grade", ready looks are {"look": …}, both in ed
   }),
 
   export: tool({
+    does: 'changes',
     description: `Makes a file from the film as it is now; the film can change meanwhile. Formats: ${Object.entries(FORMATS).map(([name, { about }]) => `${name} (${about})`).join(', ')}. Usually mp4 in the film’s own size. It goes into renders/ in the film’s folder. A long export goes on by itself; ask again with its job number.`,
     input: {
       format: z.enum(Object.keys(FORMATS) as [string, ...string[]]).optional(), file: z.string().optional().describe('Within the film’s folder'), width: z.number().int().optional(), ...span,
-      quality: z.enum(['draft', 'high', 'best']).optional(), loudness: z.number().nullable().optional().describe('In LUFS. Left out, what the film says, usually -14. null leaves the mix as it is'), transparent: z.boolean().optional(), fps: z.number().optional().describe('For gif and webp'),
+      quality: z.enum(['draft', 'high', 'best']).optional().describe('high unless you say otherwise. The eye sees no difference to best, which is for files that will be edited again: slower, and larger by half. draft is quick, to try something'), loudness: z.number().nullable().optional().describe('In LUFS. Left out, what the film says, usually -14. null leaves the mix as it is'), transparent: z.boolean().optional(), fps: z.number().optional().describe('For gif and webp'),
       job: z.number().int().optional(), stop: z.boolean().optional().describe('Stops that job'),
     },
     async run(call, { job: number, stop, from, to, ...options }) {
@@ -669,6 +750,7 @@ Grading by hand is the effect "grade", ready looks are {"look": …}, both in ed
   }),
 
   talk: tool({
+    does: 'changes',
     description: `Talk with the person who has the film open. say: a short remark, about a time, layers or an area. ask: a question with options; waits for the answer. take: you take on their request with this number. done: it is dealt with; say what you did in a sentence or two. wait: until they say or do something, when you have nothing left to do.`,
     input: {
       say: z.string().optional(), about: z.object({ at: time.optional(), until: time.optional(), layers: ids.optional(), region: region.optional() }).optional(),

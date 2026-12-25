@@ -4,6 +4,7 @@ import { openCels } from '../src/film/draft.ts';
 import { applyEdits, EditError, type Edit } from '../src/film/edit.ts';
 import { newFilm, walk, type Film, type Key, type Layer } from '../src/film/format.ts';
 import { applyChanges, describe, differences, equal, reversed } from '../src/film/history.ts';
+import { pathBounds, rulerOf, type Path } from '../src/film/path.ts';
 import { readFilm } from '../src/film/project.ts';
 import { Scene } from '../src/film/scene.ts';
 
@@ -26,7 +27,7 @@ test('layers are added with short spellings and stored in one form', () => {
 
 test('mistakes are explained in words that help', () => {
   fails([{ set: 'titel', x: 1 }], /no layer "titel"\. Did you mean "title"\?/);
-  fails([{ set: 'title', color: '#fff' }], /Here it is called "fill"/);
+  fails([{ set: 'title', letterSpacing: 2 }], /Here it is called "tracking"/);
   fails([{ set: 'title', opacity: 1.5 }], /from 0 to 1, not 1\.5/);
   fails([{ set: 'title', x: 'sin(t)' }], /\{"expr": "sin\(t\)"\}/);
   fails([{ set: 'title', x: { expr: 'sin(' } }], /ends too early/);
@@ -159,6 +160,97 @@ test('any step can be taken back later, unless the same thing has changed since'
   assert.deepEqual(back.film.layers.map((l) => l.id), ['bg', 'card']);
   assert.ok(!('fill' in layer(back.film, 'title')));
   assert.match(describe(differences(a, b)).join('\n'), /removed bg\n.*added new|added new/);
+});
+
+test('a step is taken back as far as the layers of today allow it', () => {
+  const step = (film: Film, ...edits: object[]) => { const next = applyEdits(film, edits).film; return { next, back: reversed(differences(film, next)), again: differences(film, next) }; };
+  const media: Film['media'] = [{ id: 'talk', kind: 'video', file: 'media/a.mp4', width: 1920, height: 1080, length: 9000, fps: 30 }];
+  const film = applyEdits(newFilm('steps', { length: 6000, media }), [{ clip: { id: 'room', type: 'group', layers: [{ id: 'chair', type: 'shape' }] }, length: 2000 }]).film;
+  // The room lost its chair, and then became a clip of its own: there is no room for the chair any more.
+  const empty = step(film, { remove: 'chair' });
+  const clip = step(empty.next, { clip: 'talk', instead: 'room' });
+  assert.equal(layer(clip.next, 'room').type, 'video');
+  const chair = applyChanges(clip.next, empty.back);
+  assert.deepEqual([chair.clashes, 'layers' in layer(chair.film, 'room')], [['chair, because room is no group any more'], false]);
+  // It is a room again, somebody puts a lamp in it, and the clip cannot come back over the lamp.
+  const lamp = step(applyChanges(clip.next, clip.back).film, { add: { id: 'lamp', type: 'shape' }, in: 'room' });
+  const over = applyChanges(lamp.next, clip.again);
+  assert.deepEqual([over.clashes, layer(over.film, 'room').type, layer(over.film, 'room').src, layer(over.film, 'room').layers!.map((l) => l.id)], [['room, because lamp lies in it'], 'group', undefined, ['lamp']]);
+  assert.ok(equal(readFilm(JSON.parse(JSON.stringify(over.film))), over.film));
+});
+
+test('a group that is left with sound alone gives up its blur, and one that gets a picture its echo', () => {
+  const film = applyEdits(newFilm('mixed'), [{ add: { id: 'scene', type: 'group', effects: [{ type: 'blur' }], layers: [{ id: 'box', type: 'shape' }, { id: 'hit', type: 'sound', make: 'impact' }] } }, { add: { id: 'noise', type: 'group', effects: [{ type: 'echo' }, { type: 'eq' }], layers: [{ id: 'tick', type: 'sound', make: 'tick' }] } }]).film;
+  const quiet = applyEdits(film, [{ remove: 'box' }]);
+  assert.deepEqual([layer(quiet.film, 'scene').effects, quiet.notes], [undefined, ['scene holds only sound now, so its blur went']]);
+  assert.ok(equal(applyChanges(quiet.film, reversed(differences(film, quiet.film))).film, film));
+  assert.equal(layer(applyEdits(film, [{ remove: 'box' }, { add: { type: 'text', text: 'Hi' }, in: 'scene' }]).film, 'scene').effects!.length, 1); // between two edits it may be without a picture
+  const seen = applyEdits(film, [{ add: { type: 'text', text: 'Hi' }, in: 'noise' }]);
+  assert.deepEqual([layer(seen.film, 'noise').effects, seen.notes], [undefined, ['noise holds a picture now, so its echo and eq went. Put them on the sounds in it, or on a group with nothing but sound']]);
+});
+
+test('drawings are shown again by their number, also when they come in any order', () => {
+  const svg = (n: number) => `<svg viewBox="0 0 10 10"><path d="M0 0L10 ${n}"/></svg>`;
+  const { film } = applyEdits(newFilm('cels'), [{ add: { id: 'bird', type: 'cels', cels: [{ at: 200, svg: svg(2) }, { at: 300, use: 0 }, { at: 0, svg: svg(1) }] } }]);
+  assert.deepEqual(layer(film, 'bird').cels, [{ at: 0, svg: svg(1) }, { at: 200, svg: svg(2) }, { at: 300, use: 1 }]);
+  assert.throws(() => applyEdits(film, [{ set: 'bird', cels: [{ at: 0, svg: svg(1) }, { at: 100, use: 400 }] }]), /counted from 0, so here from 0 to 1; it is not a time\. 400 is not among them/);
+});
+
+test('the camera follows what travels along a path, and one path serves several layers', () => {
+  const { film } = applyEdits(newFilm('train', { length: 6000 }), [
+    { film: { values: { route: 'M0 0 L 400 0 L 400 300' } } },
+    { add: { id: 'map', type: 'group', x: 50, layers: [{ id: 'line', type: 'shape', path: '$route', stroke: '#fff' }, { id: 'train', type: 'shape', width: 20, height: 20, along: '$route', progress: [[0, 0], [2000, 1, 'linear']] }] } },
+    { move: 'follow', layer: 'train', stiff: 4, x: 80 },
+  ]);
+  const scene = new Scene(film), camera = scene.places.get('camera')!;
+  assert.equal(scene.valueAt(scene.places.get('train')!, 'cx', 1000), 350);
+  assert.ok(Math.abs((scene.valueAt(camera, 'x', 5000) as number) - 530) < 1 && Math.abs((scene.valueAt(camera, 'y', 5000) as number) - 300) < 1);
+  assert.equal(scene.problems.size, 0);
+  assert.throws(() => applyEdits(film, [{ move: 'follow' }]), /needs "layer"/);
+  // From a moment on, it leaves what it did before.
+  const later = new Scene(applyEdits(film, [{ set: 'camera', x: 7, y: 7 }, { move: 'follow', layer: 'train', at: 3000 }]).film);
+  assert.deepEqual([later.valueAt(later.places.get('camera')!, 'x', 2900), Math.round(later.valueAt(later.places.get('camera')!, 'x', 5900) as number)], [7, 450]);
+});
+
+test('names from CSS that mean the same are understood, and those that mean something else are not', () => {
+  const { film, notes } = applyEdits(newFilm('css'), [
+    { add: { id: 'room', type: 'group', layers: [{ id: 'a', type: 'text', text: 'Hello', fontSize: 60, color: '#ff0000', lineHeight: 1.2 }] } },
+    { set: 'a', fontWeight: 300, units: [{ by: 'letter', step: 20, from: { opacity: 0 } }] },
+  ]);
+  const { size, fill, leading, weight, units, fontSize } = layer(film, 'a');
+  assert.deepEqual([size, fill, leading, weight, units![0]!.by, fontSize], [60, '#ff0000', 1.2, 300, 'glyph', undefined]);
+  assert.deepEqual(notes.filter((n) => n.includes('understood')).map((n) => n.split(' ')[0]), ['fontSize', 'color', 'lineHeight', 'fontWeight']);
+  for (const [properties, why] of [[{ lineHeight: 60 }, /Here it is called "leading"/], [{ letterSpacing: 2 }, /Here it is called "tracking"/], [{ fontSize: 50, size: 40 }, /Here it is called "size"/], [{ duration: 1 }, /has no "duration"/]] as const) assert.throws(() => applyEdits(film, [{ set: 'a', ...properties }]), why);
+  assert.throws(() => applyEdits(film, [{ set: 'a', text: [{ replace: 'x', to: 'y' }] }]), /Several at once are a list of these/);
+});
+
+test('a path can have rules for numbers, and they go along when layers are renamed, moved or cut', () => {
+  const pathAt = (film: Film, id: string, T: number) => { const scene = new Scene(film); return pathBounds(scene.valueAt(scene.places.get(id)!, 'path', T) as Path); };
+  const box = (id: string, more: Partial<Layer>): Layer => ({ id, type: 'shape', width: 20, height: 20, ...more });
+  let { film } = applyEdits(newFilm('rope'), [{ add: [box('a', { x: { keys: [{ t: 0, v: -200 }, { t: 1000, v: 100 }] } }), box('b', { x: 200, y: 50 }), { id: 'rope', type: 'shape', stroke: '#fff', path: 'M {a.cx} {a.cy} L {b.cx} {b.cy}' }] }]);
+  assert.deepEqual([pathAt(film, 'rope', 0), pathAt(film, 'rope', 1000)], [[-200, 0, 200, 50], [100, 0, 200, 50]]);
+  ({ film } = applyEdits(film, [{ rename: 'a', to: 'ball' }]));
+  assert.equal(layer(film, 'rope').path, 'M {ball.cx} {ball.cy} L {b.cx} {b.cy}');
+  ({ film } = applyEdits(newFilm('cut'), [{ clip: { id: 'grow', type: 'shape', path: 'M 0 0 L {t * 100} 0', length: 2000 }, on: 'V1', at: 0 }, { split: 'grow', at: 1000 }]));
+  assert.deepEqual([pathAt(film, 'grow', 500)[2], pathAt(film, 'grow2', 1500)[2]], [50, 150], 'the second half goes on where the first one ends');
+  for (const [path, why] of [['M 0 0 L {foo(1)} 0', /no function foo/], ['M 0 0 L {nothing} 0', /"nothing" is not known/], ['hello {t}', /not an SVG path/], [[[0, 'M0 0 L{t} 0'], [100, 'M0 0 L9 0']], /has no keys/]] as const) assert.throws(() => applyEdits(film, [{ add: { id: 'x', type: 'shape', path } }]), why);
+});
+
+test('with "morph": "bend" a line keeps its length while it curls up, and closed outlines stay closed', () => {
+  const ring = 'M0 -95.49 A95.49 95.49 0 1 0 0 95.49 A95.49 95.49 0 1 0 0 -95.49';
+  const longs = (morph: string, from: string, to: string) => {
+    const scene = new Scene(applyEdits(newFilm('bend'), [{ add: { id: 'line', type: 'shape', morph, path: [[0, from], [1000, to, 'linear']] } }]).film);
+    return [0, 200, 500, 800, 1000].map((T) => { const path = scene.valueAt(scene.places.get('line')!, 'path', T) as Path; return { long: Math.round(rulerOf(path).length), box: pathBounds(path).map(Math.round), gap: Math.max(...path.map(({ pts }) => Math.hypot(pts.at(-2)! - pts[0]!, pts.at(-1)! - pts[1]!))) }; });
+  };
+  const [bent, straight] = [longs('bend', 'M-300 0 L300 0', ring), longs('straight', 'M-300 0 L300 0', ring)];
+  assert.ok(bent.every(({ long }) => Math.abs(long - 600) < 8), JSON.stringify(bent));
+  assert.ok(straight[2]!.long < 420);
+  assert.deepEqual([bent[0]!.box, bent[4]!.box], [[-300, 0, 300, 0], [-95, -95, 95, 95]]);
+  // A line of two parts that join does not tear.
+  const parts = new Scene(applyEdits(newFilm('parts'), [{ add: { id: 'line', type: 'shape', morph: 'bend', path: [[0, 'M-300 0 L0 0 M0 0 L300 0'], [1000, 'M0 -95 A95 95 0 0 0 0 95 M0 95 A95 95 0 0 0 0 -95', 'linear']] } }]).film);
+  const [one, two] = parts.valueAt(parts.places.get('line')!, 'path', 430) as Path;
+  assert.ok(Math.hypot(one!.pts.at(-2)! - two!.pts[0]!, one!.pts.at(-1)! - two!.pts[1]!) < 0.01);
+  assert.ok(longs('bend', 'M-50 -50 H50 V50 H-50 Z', 'M0 -80 L70 50 L-70 50 Z').every(({ gap }) => gap < 0.01));
 });
 
 test('what a film says about itself can stand in any order', () => {

@@ -1,4 +1,4 @@
-import { checkId, closest, EditError, readLayer, readTime } from './check-value.ts';
+import { checkId, closest, EditError, inOurWords, readLayer, readTime } from './check-value.ts';
 import { cloneOf, divide, list, nextName, only, reachOf, shiftInside, someOf, tidy, type Draft, type Edit } from './draft.ts';
 import { effectsFor, HAIR, isHeard, isTrack, skipOf, specsOf, STRUCTURE, type Film, type Layer, type LayerType, type Media } from './format.ts';
 import { coverOf, isBent } from './pace.ts';
@@ -214,14 +214,14 @@ function addClip(draft: Draft, edit: Edit, told: Told): { wishes: Wishes; end: n
     const name = as === undefined ? free(draft, clip) : checkId(as, draft.ids);
     if (media.kind === 'image') { if (from !== undefined) fail(`${clip} is a picture, so it has no "from". Say how long it stays with "length"`); picture = { id: name, type: 'image', src: clip, length: long, ...framed(film, media) }; } else {
       if (media.kind === 'video' && sound !== 'only') picture = { id: name, type: 'video', ...base, ...framed(film, media) };
-      if (media.kind === 'sound' || (media.sound && sound !== false)) heard = { id: picture ? free(draft, `${name}_sound`) : name, type: 'sound', ...base };
+      if (media.kind === 'sound' || (media.sound && sound !== false)) heard = { id: picture ? free(draft, `${name}_sound`) : name, type: 'sound', ...base, ...(picture ? { role: 'room' } : {}) }; // what a camera hears by the way pushes no music down
     }
     if (picture && heard) picture.link = heard.link = freshLink(draft, picture.id);
   } else if (typeof clip === 'object' && clip !== null && !Array.isArray(clip)) {
     if (speed !== undefined) more.speed = speed;
     if (from !== undefined || to !== undefined) fail('"from" and "to" choose a part of a file. For a new layer give its "length"');
     const { at: own, ...rest } = clip as Edit;
-    const layer = readLayer({ ...rest, ...(as === undefined ? {} : { id: as }) }, film, draft.ids);
+    const layer = readLayer({ ...inOurWords(rest.type, rest, draft.notes), ...(as === undefined ? {} : { id: as }) }, film, draft.ids);
     if (isTrack(layer) || layer.type === 'camera') fail(layer.type === 'camera' ? 'A camera cannot be a clip. Add it beside the tracks' : 'That is a track. Add it with {"add": …}');
     layer.length = Math.max(timeOf(film, 1), onGrid(film, length === undefined ? layer.length ?? naturalLength(film, layer) : readTime(film, length, 'length')));
     if (at === undefined && T === undefined && own !== undefined) begins = { at: own, T: undefined };
@@ -242,6 +242,7 @@ function addClip(draft: Draft, edit: Edit, told: Told): { wishes: Wishes; end: n
     if (music) draft.layer(track).steady = true;
     draft.notes.push(`${track} is a new track${music ? ' and steady: it stays as it is when time is put in or taken out elsewhere' : ''}`);
   }
+  if (picture?.fit === 'contain' && typeof clip === 'string') { const { width = 1, height = 1 } = mediaOf(draft, clip); if (Math.abs(Math.log((width / height) / (film.width / film.height))) > 0.05) draft.notes.push(`${picture.id} is ${width}×${height}, so it stands between bars. {"set": "${picture.id}", "fit": "cover"} fills the frame; x, y and scale then move and enlarge that`); }
   draft.notes.push(`${parts.map((l) => `${l.id} on ${tracks.get(l.id)}`).join(', ')} from ${where} to ${tidy(where + Math.max(...parts.map(endOf)))} ms`);
   const wishes = new Map<Layer, Edit>();
   for (const [name, value] of Object.entries(more)) { const layer = meant(name, picture, heard); wishes.set(layer, { ...wishes.get(layer), [name]: value }); }

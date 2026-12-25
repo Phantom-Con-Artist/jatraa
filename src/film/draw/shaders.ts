@@ -2,6 +2,8 @@ import { FULL, STEPS } from '../curve.ts';
 
 /** What runs on the graphics card. Colours are linear light with premultiplied alpha; row 0 is the top. */
 export const MAX_STOPS = 8;
+/** Colours that a cycle can have. */
+export const MOST_COLORS = 64;
 
 const COLOR = `
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -282,7 +284,7 @@ vec2 way(float degrees) { float a = radians(degrees); return vec2(cos(a), sin(a)
 ${COLOR}${NOISE}`;
 
 export const EFFECT_CODE: Record<string, string> = {
-  streak: `${EFFECT}uniform float length_, angle, uPass; void main() { vec2 p = local(), d = way(angle) * length_ * (uPass < 0.5 ? 1.0 : 0.0625); vec4 sum = vec4(0.0); for (int i = 0; i < 16; i++) sum += at(p + d * ((float(i) + 0.5) / 16.0 - 0.5)); o = sum / 16.0; }`,
+  streak: `${EFFECT}uniform float length_, angle, uPass; void main() { vec2 p = local(), d = way(angle) * length_ * (uPass < 0.5 ? 1.0 : 0.0625); vec4 sum = vec4(0.0); float all = 0.0; for (int i = 0; i < 16; i++) { float u = (float(i) + 0.5) / 16.0 - 0.5, w = uPass < 0.5 ? smoothstep(0.56, 0.2, abs(u)) : 1.0; sum += at(p + d * u) * w; all += w; } o = sum / all; }`,
   rush: `${EFFECT}uniform float amount, x, y, uPass; void main() { vec2 p = local(), c = vec2(x, y); float k = amount * (uPass < 0.5 ? 1.0 : 0.0625); vec4 sum = vec4(0.0); for (int i = 0; i < 16; i++) sum += at(mix(p, c, k * (float(i) + 0.5) / 16.0)); o = sum / 16.0; }`,
   bright: `${EFFECT}uniform float threshold; void main() { vec4 c = texture(uSrc, v); float l = dot(encode(c.a > 0.0 ? c.rgb / c.a : vec3(0.0)), LUMA); o = c * (threshold <= 0.0 ? 1.0 : smoothstep(threshold, min(1.0, threshold + 0.15), l)); }`,
   glow: `${EFFECT}uniform sampler2D uSoft, uWide; uniform float strength; uniform vec3 color; void main() { vec4 c = texture(uSrc, v); o = c + vec4((texture(uSoft, v).rgb * 0.6 + texture(uWide, v).rgb * 0.4) * color * strength, 0.0); }`,
@@ -299,6 +301,75 @@ export const EFFECT_CODE: Record<string, string> = {
   split: `${EFFECT}uniform float amount, angle; void main() { vec2 p = local(), d = way(angle) * amount; vec4 a = at(p - d), b = at(p), c = at(p + d); o = vec4(a.r, b.g, c.b, max(b.a, max(a.a, c.a))); }`,
   lens: `${EFFECT}uniform float amount; void main() { vec2 c = (uBox.xy + uBox.zw) * 0.5, h = (uBox.zw - uBox.xy) * 0.5, p = local() - c; float r = length(p) / length(h); o = at(c + p * (amount >= 0.0 ? mix(1.0 - amount * 0.5, 1.0, r * r) : 1.0 - amount * r * r) ); }`,
   pixels: `${EFFECT}uniform float size; void main() { vec2 p = (floor(local() / size) + 0.5) * size; vec4 sum = vec4(0.0); for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) sum += at(p + (vec2(x, y) - 1.5) * size * 0.25); o = sum / 16.0; }`,
+  cycle: `${EFFECT}uniform vec3 uFrom[${MOST_COLORS}]; uniform vec4 uInto[${MOST_COLORS}], uPaper; uniform int uCount, uBy, uMark; uniform bool uBack, uInk, uFull; uniform float uPhase, uFade, uRepeat, uAngle, uLength, uRough, uNear, uSize, uOwn, uScreen, uSwell, uDither;
+    float bayer(ivec2 c) { int x = c.x ^ c.y; return (float((x & 1) << 3 | (c.y & 1) << 2 | (x & 2) | (c.y & 2) >> 1) + 0.5) / 16.0; }
+    int slot(float i) { int all = uBack ? max(2 * uCount - 2, 1) : uCount, k = int(mod(i, float(all))); return k < uCount ? k : (all - k) % uCount; }
+    float high(int k) { float s = float(k) / float(max(uCount - 1, 1)); return uCount < 2 ? 1.0 : uBack ? s : 1.0 - abs(2.0 * s - 1.0); }
+    vec3 between(vec3 a, vec3 b, float t) { return max(fromLab(mix(toLab(a), toLab(b), t)), 0.0); }
+    vec4 pixel(vec2 p) { vec3 q = uFwd * vec3(p, 1.0); return texelFetch(uSrc, clamp(ivec2(floor(q.xy / q.z - uArea.xy)), ivec2(0), textureSize(uSrc, 0) - 1), 0); }
+    bool cells, printed; mat2 turned; vec2 mid, reach;
+    /** What one cell is printed with: its colour, how large its mark is, and whether there is anything in it. */
+    void cellAt(vec2 id, out vec4 ink, out float grow, out float a) {
+      vec4 here_ = texture(uSrc, v), c = here_; vec2 p = local(); ivec2 cell = ivec2(cells ? id : floor(here()));
+      if (cells) {
+        // A layer that fills its box is not empty beyond it, so the cells along its border are whole.
+        vec2 inside = uFull ? max(reach - 0.5 / uScale, 0.0) : vec2(1e9);
+        p = turned * ((id + 0.5) * uSize);
+        if (uBy == 1 || uBy == 5) c = pixel(mid + clamp(p - mid, -inside, inside));
+        else { c = vec4(0.0); for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) c += at(mid + clamp(p + turned * ((vec2(x, y) - 1.5) * uSize * 0.25) - mid, -inside, inside)); c /= 16.0; }
+      }
+      float even = bayer(cell & 3), n = float(uCount);
+      a = !cells ? c.a : printed && uPaper.a > 0.0 ? here_.a : step(mix(0.5, even, uDither), c.a);
+      if (c.a < 1e-3) c = here_;
+      vec3 own = c.a > 0.0 ? c.rgb / c.a : vec3(0.0), lab = toLab(own); float light = clamp(lab.x, 0.0, 1.0), off = (even - 0.5) * uDither, pos = 0.0; bool still_ = false;
+      if (uBy == 0) pos = clamp(floor(light * uRepeat * n + off), 0.0, max(ceil(uRepeat * n) - 1.0, 0.0));
+      else if (uBy == 1) { float best = 1e9; for (int i = 0; i < uCount; i++) { float d = distance(lab, uFrom[i]); if (d < best) { best = d; pos = float(i); } } still_ = best > uNear + 0.004; }
+      else if (uBy == 5) { still_ = own.g + own.b > 1e-4; pos = floor(own.r * uRepeat * n); }
+      else {
+        vec2 m = p - mid; float along = uBy == 2 ? dot(m, way(uAngle)) / uLength : uBy == 3 ? length(m) / uLength : atan(m.y, m.x) / 6.28318530718 * max(1.0, floor(uRepeat + 0.5));
+        pos = floor((along + (fbm(vec3(m / uLength * 2.0, 7.0), 4) - 0.5) * 3.0 * uRough) * n + off);
+      }
+      float turns = floor(uPhase), f = uFade > 0.0 ? clamp((uPhase - turns - 1.0 + uFade) / uFade, 0.0, 1.0) : 0.0; int k = slot(pos - turns), next = slot(pos - turns - 1.0);
+      ink = vec4(own, 1.0);
+      if (!still_) {
+        ink = uInto[k]; vec4 b = uInto[next];
+        // What fades in from nothing has its own colour from the start.
+        if (f > 0.0 && k != next) ink = vec4(between(ink.a > 0.0 ? ink.rgb : b.rgb, b.a > 0.0 ? b.rgb : ink.rgb, f), mix(ink.a, b.a, f));
+        if (uOwn > 0.0 && uBy != 5) ink.rgb = between(ink.rgb, own, uOwn);
+      }
+      if (still_ || uBy == 5) light = clamp(toLab(ink.rgb).x, 0.0, 1.0);
+      grow = mix(uInk ? 1.0 - light : light, mix(high(k), high(next), f), still_ ? 0.0 : uSwell);
+    }
+    /** How far a point lies outside a mark, in cells. */
+    float outside(vec2 q, float grow) {
+      vec2 e = abs(q); if (grow <= 0.004) return 1.0;
+      if (uMark == 1) return length(q) - sqrt(grow) * 0.72;
+      if (uMark == 2) return (e.x + e.y - sqrt(grow)) * 0.70710678;
+      if (uMark == 3) return e.y - grow * 0.5;
+      if (uMark == 4) return abs(length(q) - 0.3) - grow * 0.2;
+      return min(max(e.x - 0.46, e.y - grow * 0.4), max(e.y - 0.46, e.x - grow * 0.4));
+    }
+    vec4 over(vec4 top, vec4 under) { return top + under * (1.0 - top.a); }
+    vec4 marked(vec4 ink, float grow, float a, vec2 q) { return vec4(ink.rgb, 1.0) * ink.a * a * clamp(0.5 - outside(q, grow) * uSize * uScale, 0.0, 1.0); }
+    void main() {
+      cells = uSize > 0.0; printed = cells && uMark > 0; mid = (uBox.xy + uBox.zw) * 0.5; reach = (uBox.zw - uBox.xy) * 0.5;
+      vec2 w = way(uScreen), p = local(), id = vec2(0.0), q = vec2(0.0); turned = mat2(w.x, w.y, -w.y, w.x);
+      float edge = 1.0, grow, a; vec4 ink;
+      if (cells) { vec2 g = p * turned / uSize, cut = clamp((reach - abs(p - mid)) * uScale + 0.5, 0.0, 1.0); id = floor(g); q = g - id - 0.5; if (uFull) edge = cut.x * cut.y; }
+      if (edge <= 0.0) { o = vec4(0.0); return; }
+      cellAt(id, ink, grow, a);
+      if (!printed) { o = vec4(ink.rgb, 1.0) * ink.a * a * edge; return; }
+      // Large marks reach into the cells beside them, and a line goes on into the next cell without a step.
+      vec2 to = vec2(q.x < 0.0 ? -1.0 : 1.0, q.y < 0.0 ? -1.0 : 1.0); vec4 ink2; float grow2, a2; vec4 more = vec4(0.0);
+      if (uMark == 3) { cellAt(id + vec2(to.x, 0.0), ink2, grow2, a2); if (a2 > 0.0) grow = mix(grow, grow2, abs(q.x)); }
+      else if (uMark < 3) {
+        if (abs(q.x) > 0.27) { cellAt(id + vec2(to.x, 0.0), ink2, grow2, a2); more = marked(ink2, grow2, a2, q - vec2(to.x, 0.0)); }
+        if (abs(q.y) > 0.27) { cellAt(id + vec2(0.0, to.y), ink2, grow2, a2); more = over(more, marked(ink2, grow2, a2, q - vec2(0.0, to.y))); }
+      }
+      o = over(marked(ink, grow, a, q), more);
+      if (uPaper.a > 0.0) o = over(o, vec4(uPaper.rgb, 1.0) * uPaper.a * texture(uSrc, v).a);
+      o *= edge;
+    }`,
   dots: `${EFFECT}uniform float size, angle; uniform vec3 color; uniform vec4 paper; void main() { vec2 p = local(), a = way(angle); mat2 turn = mat2(a.x, a.y, -a.y, a.x); vec2 g = p * turn / size, cell = floor(g) + 0.5; float ink = 0.0, soft = 0.7 / (size * uScale); vec4 here_ = texture(uSrc, v); for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { vec2 mid = cell + vec2(x, y); vec4 c = at(turn * (mid * size)); float l = c.a > 0.0 ? dot(encode(c.rgb / c.a), LUMA) : 1.0; float r = sqrt(clamp(1.0 - l, 0.0, 1.0)) * 0.72 * c.a; ink = max(ink, r <= 0.0 ? 0.0 : 1.0 - smoothstep(r - soft, r + soft, length(g - mid))); } vec4 back = vec4(paper.rgb * paper.a, paper.a) * here_.a; o = vec4(color * ink, ink) + back * (1.0 - ink); }`,
   sweep: `${EFFECT}uniform float progress, angle, width, strength; uniform vec3 color; void main() { vec4 c = texture(uSrc, v); vec2 h = (uBox.zw - uBox.xy) * 0.5, d = way(angle); float reach = dot(abs(d), h) + width, x = dot(local() - (uBox.xy + uBox.zw) * 0.5, d) - mix(-reach, reach, progress); float k = exp(-pow(x / (width * 0.42), 2.0) * 2.0); o = vec4(c.rgb + color * k * strength * c.a, c.a); }`,
   wipe: `${EFFECT}uniform float progress, angle, softness; void main() { vec2 h = (uBox.zw - uBox.xy) * 0.5, d = way(angle); float reach = dot(abs(d), h), x = dot(local() - (uBox.xy + uBox.zw) * 0.5, d), soft = max(softness, 0.75 / uScale); float front = mix(-reach - soft, reach, progress); o = texture(uSrc, v) * (1.0 - smoothstep(front, front + soft, x)); }`,

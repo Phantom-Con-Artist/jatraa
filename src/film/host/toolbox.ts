@@ -1,5 +1,5 @@
-import { readdirSync, statSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { mkdirSync, readdirSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run, type Program } from '../../programs.ts';
 import type { Desk, Guest } from '../desk.ts';
@@ -23,7 +23,9 @@ const POLICY = fileURLToPath(new URL('./magick/', import.meta.url));
  */
 const OUTSIDE = /(^|[\s='"|:,;[(])(~|\/[\w.~]|[A-Za-z]:[\\/]|\\\\)/;
 const UPWARDS = /(^|[\\/\s='":,|])\.\.([\\/]|$)/;
-const ADDRESS = /(^|[^\w.-])(?:https?|s?ftps?|scp|smb|tcp|udp(?:lite)?|d?tls|rtmp\w*|rtsp|s?rtp|srt|gopher\w*|file|concat\w*|subfile|crypto|async|cache|data|pipe|fd|unix|ip[fn]s|hls|mms[ht]|icecast|sctp|rist|zmq|ephemeral|msl|url|show|win|x|print|screenshot|clipboard):/i;
+const ADDRESS = /(^|[^\w.-])(?:https?|s?ftps?|scp|smb|tcp|udp(?:lite)?|d?tls|rtmp\w*|rtsp|s?rtp|srt|gopher\w*|file|concat\w*|subfile|crypto|async|cache|data|pipe|fd|unix|ip[fn]s|hls|mms[ht]|icecast|sctp|rist|zmq):/i;
+/** What ImageMagick takes for more than a file. In ffmpeg, print: is only an option of a filter. */
+const MAGIC = /(^|[^\w.-])(?:ephemeral|msl|url|show|win|x|print|screenshot|clipboard):/i;
 const DEVICES = ['alsa', 'pulse', 'jack', 'oss', 'sndio', 'openal', 'x11grab', 'xcbgrab', 'kmsgrab', 'fbdev', 'v4l2', 'video4linux2', 'dshow', 'gdigrab', 'vfwcap', 'avfoundation', 'decklink', 'android_camera', 'xv', 'sdl', 'sdl2', 'opengl', 'caca', 'audiotoolbox'];
 const REFUSED: Partial<Record<keyof typeof TOOLBOX, string[]>> = { magick: ['import', 'display', 'animate', 'conjure', 'mogrify', '-script', '-process', '-display'], ffmpeg: ['-safe', '-protocol_whitelist', '-filter_script', '-filter_complex_script'], ffprobe: ['-protocol_whitelist'] };
 
@@ -34,7 +36,7 @@ export function vet(program: keyof typeof TOOLBOX, args: string[], used: string[
     if (REFUSED[program]?.includes(arg.toLowerCase())) no(arg, 'this is not allowed here');
     if (args[i - 1] === '-f' && DEVICES.includes(arg.toLowerCase())) no(arg, 'it reaches a screen, camera or microphone');
     if (OUTSIDE.test(arg) || UPWARDS.test(arg)) no(arg, 'it only works on files in the film’s folder, named from there, such as media/photo.jpg. Add other files first');
-    if (ADDRESS.test(arg)) no(arg, 'it only works on files in the film’s folder, not on addresses');
+    if (ADDRESS.test(arg) || (program === 'magick' && MAGIC.test(arg))) no(arg, 'it only works on files in the film’s folder, not on addresses');
     if (/(^|[:'"])@|^\s*\|/.test(arg)) no(arg, 'it cannot take its orders from a file or another program');
     if (name.startsWith(OWN) || name === FILE) no(arg, 'this belongs to Jatraa. Change the film with edit');
   }
@@ -42,10 +44,10 @@ export function vet(program: keyof typeof TOOLBOX, args: string[], used: string[
   if (program !== 'ffprobe' && args.length > 1 && used.includes(last)) throw new EditError(`${last} is used by the film. Write to a new file, so that earlier steps still find it`);
 }
 
-/** Every file of the film with its size and age. */
+/** Every file of the film with its size and age. The film itself may be saved at any time, by whoever works on it. */
 function files(folder: string, inside = '', found = new Map<string, string>()): Map<string, string> {
   for (const entry of readdirSync(join(folder, inside), { withFileTypes: true })) {
-    if (entry.name === OWN || found.size > 20_000) continue;
+    if (entry.name === OWN || (!inside && entry.name === FILE) || found.size > 20_000) continue;
     const path = inside ? `${inside}/${entry.name}` : entry.name;
     if (entry.isDirectory()) files(folder, path, found); else if (entry.isFile()) { const { size, mtimeMs } = statSync(join(folder, path)); found.set(path, `${size} ${mtimeMs}`); }
   }
@@ -56,9 +58,12 @@ const size = (bytes: number) => (bytes > 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` 
 /** Runs a program in the film's folder and tells what it said and made. */
 export async function runTool({ folder, film }: Desk, program: keyof typeof TOOLBOX, args: string[], signal?: AbortSignal): Promise<string> {
   vet(program, args, (film.media ?? []).map((m) => m.file));
+  // The folder that the last file goes into may not be there yet.
+  const into = dirname(args.at(-1) ?? '');
+  if (program !== 'ffprobe' && args.length > 1 && into !== '.' && !args.at(-1)!.startsWith('-')) mkdirSync(join(folder, into), { recursive: true });
   const before = files(folder);
   const lead = program === 'ffmpeg' ? ['-hide_banner', '-nostdin', '-nostats'] : program === 'ffprobe' ? ['-hide_banner'] : [];
-  const { stdout, stderr } = await run(program, [...lead, ...args], { cwd: folder, signal, seconds: 540, most: 1 << 26, env: program === 'magick' ? { MAGICK_CONFIGURE_PATH: POLICY } : {} });
+  const { stdout, stderr } = await run(program, [...lead, ...args], { cwd: folder, signal, seconds: 540, most: 1 << 26, patient: true, env: program === 'magick' ? { MAGICK_CONFIGURE_PATH: POLICY } : {} });
   const made = [...files(folder)].filter(([path, state]) => before.get(path) !== state).map(([path, state]) => `${path} (${size(Number(state.split(' ')[0]))})`);
   const words = [stdout.includes(0) ? '' : stdout.toString().trim(), stderr.trim()].filter(Boolean).join('\n');
   // ffmpeg describes every input at length; what its filters measured stands at the end.

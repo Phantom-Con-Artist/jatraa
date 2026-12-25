@@ -1,12 +1,21 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { isOpen, Link, type Hello, type Seat, type ToolResult } from './link.ts';
+import { type Does, isOpen, Link, type Hello, type Seat, type ToolResult } from './link.ts';
 
 /** Programs as people know them. Others are shown by the name they give. */
 const NAMES: Record<string, string> = { 'claude-code': 'Claude Code', 'claude-ai': 'Claude', 'codex-mcp-client': 'Codex', 'cursor-vscode': 'Cursor', 'Visual Studio Code': 'VS Code', 'gemini-cli-mcp-client': 'Gemini CLI' };
 
-interface Kit { instructions: string; tools: Record<string, { description: string; input: z.ZodRawShape }>; /** Work without the app. */ alone(hello: Hello): Promise<Seat> }
+/** Said in the words of the protocol. Programs such as Codex take a tool that says nothing for a destructive one, and ask at every step or refuse. */
+const HINTS: Record<Does, ToolAnnotations> = {
+  reads: { readOnlyHint: true, openWorldHint: false },
+  changes: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  fetches: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  overwrites: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+};
+
+interface Kit { instructions: string; tools: Record<string, { description: string; does: Does; input: z.ZodRawShape }>; /** Work without the app. */ alone(hello: Hello): Promise<Seat> }
 
 async function kit(kind: Hello['kind']): Promise<Kit> {
   if (kind === 'pages') {
@@ -62,8 +71,8 @@ export async function serve(kind: Hello['kind']): Promise<void> {
     } finally { running--; }
   };
 
-  for (const [name, { description, input }] of Object.entries(tools)) {
-    server.registerTool(name, { description, inputSchema: z.strictObject(input) }, (args: unknown, { signal }: { signal: AbortSignal }) => run(name, args, signal) as any);
+  for (const [name, { description, does, input }] of Object.entries(tools)) {
+    server.registerTool(name, { description, annotations: HINTS[does], inputSchema: z.strictObject(input) }, (args: unknown, { signal }: { signal: AbortSignal }) => run(name, args, signal) as any);
   }
 
   let stopping = false;

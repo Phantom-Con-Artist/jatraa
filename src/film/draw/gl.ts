@@ -6,6 +6,11 @@ const HEAD = '#version 300 es\nprecision highp float;\nprecision highp int;\npre
 /** Covers a surface. v runs from 0 at the top row to 1 at the bottom, like every picture here. */
 const COVER = `${HEAD}out vec2 v;\nvoid main() { v = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(v * 2.0 - 1.0, 0.0, 1.0); }`;
 
+/** Spare pictures are kept for as many frames as this, but never less than so many bytes. */
+const SPARE_FRAMES = 16;
+const LEAST_ROOM = 96e6;
+const bytesOf = ({ width, height, exact }: Surface): number => width * height * (exact ? 16 : 8);
+
 export interface Program { program: WebGLProgram; uniforms: Map<string, { at: WebGLUniformLocation; type: number; size: number }> }
 
 export class Gl {
@@ -13,7 +18,11 @@ export class Gl {
   readonly maxSize: number;
   readonly #precise: boolean;
   #programs = new Map<string, Program>();
-  #free = new Map<string, Surface[]>();
+  /** Pictures that nobody uses at the moment. What was given back last is at the end. */
+  #spare: Surface[] = [];
+  #spareBytes = 0;
+  /** How many bytes of them are kept. */
+  #room = LEAST_ROOM;
   #none: WebGLTexture;
   #empty: WebGLVertexArrayObject;
 
@@ -86,9 +95,10 @@ export class Gl {
     [width, height] = [Math.max(1, Math.ceil(width)), Math.max(1, Math.ceil(height))];
     const { gl } = this;
     const exact = sum && this.#precise; // adding many moments needs more digits
-    const waiting = this.#free.get(`${width}x${height}${exact}`);
-    let surface = waiting?.pop();
-    if (!surface) {
+    const known = this.#spare.findLastIndex((s) => s.width === width && s.height === height && !!s.exact === exact);
+    let surface = known < 0 ? undefined : this.#spare.splice(known, 1)[0]!;
+    if (surface) this.#spareBytes -= bytesOf(surface);
+    else {
       const texture = gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texStorage2D(gl.TEXTURE_2D, 1, exact ? gl.RGBA32F : gl.RGBA16F, width, height);
@@ -97,28 +107,31 @@ export class Gl {
       gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
       surface = { texture, frame, width, height, exact };
-      this.#made++;
     }
     if (clear) this.clear(surface);
     return surface;
   }
 
-  #made = 0;
   release(...surfaces: Array<Surface | null | undefined>) {
-    for (const surface of surfaces) {
-      if (!surface) continue;
-      const key = `${surface.width}x${surface.height}${!!surface.exact}`;
-      const list = this.#free.get(key);
-      if (list) list.push(surface); else this.#free.set(key, [surface]);
-    }
+    for (const surface of surfaces) if (surface) { this.#spare.push(surface); this.#spareBytes += bytesOf(surface); }
+    this.#thin();
   }
 
-  /** Lets go of pictures nobody uses, once there are many: moving layers leave a trail of odd sizes. */
-  tidy(most = 48) {
-    if (this.#made <= most) return;
-    for (const list of this.#free.values()) for (const { texture, frame } of list) { this.gl.deleteTexture(texture); this.gl.deleteFramebuffer(frame); this.#made--; }
-    this.#free.clear();
+  /** Says how large the pictures are that are drawn now. That decides how much is kept for the next one. */
+  expect(width: number, height: number) { this.#room = Math.max(LEAST_ROOM, SPARE_FRAMES * width * height * 8); this.#thin(); }
+  /** Moving layers leave a trail of odd sizes. Those that were not wanted for the longest time go first. */
+  #thin(room = this.#room) {
+    while (this.#spareBytes > room && this.#spare.length) {
+      const old = this.#spare.shift()!;
+      this.#spareBytes -= bytesOf(old);
+      this.gl.deleteTexture(old.texture);
+      this.gl.deleteFramebuffer(old.frame);
+    }
   }
+  /** Gives back everything that nobody uses. */
+  rest() { this.#thin(0); }
+  /** How many bytes are kept in spare pictures. */
+  get spare(): number { return this.#spareBytes; }
 
   clear(surface: Surface, color: ArrayLike<number> = [0, 0, 0, 0]) {
     const { gl } = this;
@@ -135,15 +148,15 @@ export class Gl {
     for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, side, repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE);
   }
 
-  /** A texture from a canvas or picture. Masks keep red and green as coverage; pictures become premultiplied linear light. */
-  upload(source: TexImageSource, width: number, height: number, kind: 'mask' | 'picture'): WebGLTexture {
+  /** A texture from a canvas or picture. Masks keep red and green as coverage, and only red when they have no outline; pictures become premultiplied linear light. */
+  upload(source: TexImageSource, width: number, height: number, kind: 'fill' | 'mask' | 'picture'): WebGLTexture {
     const { gl } = this;
     const texture = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-    if (kind === 'mask') {
+    if (kind !== 'picture') {
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, gl.RG, gl.UNSIGNED_BYTE, source);
+      if (kind === 'fill') gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, source); else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, gl.RG, gl.UNSIGNED_BYTE, source);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.generateMipmap(gl.TEXTURE_2D);
       this.#sampling(true);
@@ -167,6 +180,17 @@ export class Gl {
     gl.generateMipmap(gl.TEXTURE_2D);
     this.#sampling(true);
     return ready;
+  }
+
+  /** Puts something else into a few places of a mask. */
+  patch(texture: WebGLTexture, places: Iterable<{ source: TexImageSource; x: number; y: number }>, kind: 'fill' | 'mask') {
+    const { gl } = this;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    for (const { source, x, y } of places) gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, kind === 'fill' ? gl.RED : gl.RG, gl.UNSIGNED_BYTE, source);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.generateMipmap(gl.TEXTURE_2D);
   }
 
   /** The same for a page as a browser draws it: its colours are already multiplied by alpha, but not as light. */

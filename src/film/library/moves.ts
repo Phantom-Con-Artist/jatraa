@@ -1,5 +1,5 @@
 import type { Ease } from '../ease.ts';
-import { isAnimated, specsOf, type Animated, type Film, type Key, type Layer, type Spec } from '../format.ts';
+import { isAnimated, specsOf, walk, type Animated, type Film, type Key, type Layer, type Spec } from '../format.ts';
 import { keyedValue, readProperty as readTrack } from '../track.ts';
 
 /**
@@ -187,6 +187,22 @@ export const MOVES: Record<string, Move> = {
     const to = (['x', 'y'] as const).filter((axis) => Number.isFinite(m.p[axis]));
     if (!to.length) throw new Error('needs "x" or "y": the point the camera travels to');
     return camera(m, (c) => Object.fromEntries(to.map((axis) => [axis, between(c, axis, () => m.p[axis], 'travel')])));
+  } },
+  aim: { about: 'the camera goes to a point and a size of its own. {"frame": id} works both out from a layer or a part of a page', kind: 'camera', length: 900, params: { zoom: n(NaN, '×', 'how close it is then'), x: n(NaN, 'px', 'to here'), y: n(NaN, 'px', 'to here'), ease: pick('travel', ['travel', 'sine.inOut', 'power2.inOut', 'settle', 'expo.inOut', 'hold'], 'how it gets there; hold jumps, as a cut does') }, make: (m) => {
+    const to = (['zoom', 'x', 'y'] as const).filter((name) => Number.isFinite(m.p[name]));
+    if (!to.length) throw new Error('needs "zoom", "x" or "y": where the camera goes');
+    return camera(m, (c) => Object.fromEntries(to.map((name) => [name, between(c, name, () => m.p[name], m.p.ease)])));
+  } },
+  follow: { about: 'the camera stays with a layer that moves, on a path too: {"move": "follow", "layer": "train"}', kind: 'camera', length: 600, params: { layer: { kind: 'text', rest: '', about: 'id of the layer that it follows' }, stiff: n(1.6, '', 'how closely: 0.6 trails far behind, 5 sticks to it', { min: 0.05 }), x: n(0, 'px', 'look this far beside its middle, such as ahead of it'), y: n(0, 'px', 'the same, down') }, make: (m) => {
+    const path = [...walk(m.film.layers)], found = path.find(({ layer }) => layer.id === m.p.layer);
+    if (!found) throw new Error(`needs "layer": the id of what the camera follows${m.p.layer ? `; there is no "${m.p.layer}"` : ''}`);
+    // Where a layer is counts in the group it lies in.
+    const outer: string[] = [];
+    for (let up = found.parent; up; up = path.find(({ layer }) => layer.id === up!.id)?.parent ?? null) outer.push(up.id);
+    return camera(m, (c) => Object.fromEntries((['x', 'y'] as const).map((axis) => {
+      const there = `follow(${[...outer.map((id) => `${id}.${axis}`), `${m.p.layer}.c${axis}`].join(' + ')}, ${m.p.stiff}, 1)${m.p[axis] ? ` ${m.p[axis] < 0 ? '-' : '+'} ${Math.abs(m.p[axis])}` : ''}`;
+      return [axis, { expr: c.at > 0 ? `mix(value, ${there}, smooth(${seconds(c.at)}, ${seconds(c.at + c.length)}, t))` : there }];
+    })));
   } },
   crash: { about: 'a sudden zoom onto something', kind: 'camera', length: 320, params: { zoom: n(2, '×', 'how much closer'), x: n(0, 'px', 'onto this point'), y: n(0, 'px', 'onto this point') }, make: (m) => camera(m, (c) => ({ zoom: between(c, 'zoom', (v) => v * m.p.zoom, 'expo.inOut'), x: between(c, 'x', () => m.p.x, 'expo.inOut'), y: between(c, 'y', () => m.p.y, 'expo.inOut') })) },
   handheld: { about: 'someone holds the camera', kind: 'camera', length: 0, params: { amount: n(7, 'px', 'how unsteady') }, make: (m) => camera(m, () => ({ shake: m.p.amount })) },

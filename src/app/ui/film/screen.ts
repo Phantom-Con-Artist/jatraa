@@ -2,6 +2,7 @@ import { isTrack, walk, type Film } from '../../../film/format.ts';
 import { Projector, type PageThen } from '../../../film/draw/projector.ts';
 import { seenAt, type Seen } from '../../../film/draw/measure.ts';
 import type { Scene } from '../../../film/scene.ts';
+import { standFor, whole } from '../../../film/tell.ts';
 import type { Remark } from '../../../film/web/talk.ts';
 import { crossingsOf } from '../../../film/transitions.ts';
 import { onFootage, roughOf } from './footage.ts';
@@ -161,6 +162,19 @@ export class Screen {
     const tracks = new Set([...walk(this.#film?.layers ?? [])].flatMap(({ layer }) => (isTrack(layer) ? [layer.id] : [])));
     const all = seenAt(this.#projector, T);
     return tracks.size ? all.filter((s) => !tracks.has(s.id)).map((s) => (s.path.some((id) => tracks.has(id)) ? { ...s, path: s.path.filter((id) => !tracks.has(id)) } : s)) : all;
+  }
+
+  /** Where the camera has to go so that a layer is in the middle at a moment and fills most of the picture. */
+  standFor(id: string, T: number): { zoom: number; x: number; y: number } | null {
+    const { projector } = this;
+    const film = this.#film;
+    if (!projector?.scene || !film) return null;
+    // Without a camera, everything is where the camera would have to go.
+    projector.load({ ...film, layers: film.layers.filter((l) => l.type !== 'camera') });
+    const box = whole(seenAt(projector, T)).find((s) => s.id === id)?.box;
+    projector.load(film);
+    this.redraw();
+    return box && box.right > box.left && box.bottom > box.top ? standFor(box, film) : null;
   }
 
   /** What is in a page at a moment, where it lies in the frame. */

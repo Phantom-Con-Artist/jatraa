@@ -1,6 +1,6 @@
 import { EditError, type Fault } from './check-value.ts';
 import { divide, Draft, shiftInside, tidy } from './draft.ts';
-import { HAIR, isHeard, isTrack, newFilm, skipOf, walk, type Film, type Layer } from './format.ts';
+import { effectsFor, HAIR, isHeard, isTrack, newFilm, skipOf, walk, type Film, type Layer } from './format.ts';
 import { contentAt, isBent, roomOf } from './pace.ts';
 import { DEFAULT_SECONDS, landing } from './sound/make.ts';
 
@@ -357,6 +357,20 @@ export function settle(draft: Draft, faults?: Fault[], between = false) {
   if (draft.before.fps === draft.film.fps && draft.before.layers !== draft.film.layers) for (const { layer } of walk(draft.before.layers)) if (isTrack(layer)) known.add(layer);
   if (draft.before.fps === draft.film.fps && draft.before.layers === draft.film.layers && !faults) return;
   for (const { layer } of [...walk(draft.film.layers)]) if (isTrack(layer) && !known.has(layer) && draft.ids.has(layer.id)) settleTrack(draft, layer.id, faults, between);
+  if (!between) settleEffects(draft);
+}
+
+/** A group that is left with nothing but sound has no picture to blur, and one that gets a picture is no longer a sound. */
+function settleEffects(draft: Draft) {
+  for (const { layer } of [...walk(draft.film.layers)]) {
+    if (layer.type !== 'group' || !layer.effects?.length) continue;
+    const fitting = effectsFor(layer);
+    const lost = layer.effects.filter((e) => !(e.type in fitting)).map((e) => e.type);
+    if (!lost.length) continue;
+    const left = layer.effects.filter((e) => e.type in fitting);
+    if (left.length) draft.layer(layer.id).effects = left; else delete draft.layer(layer.id).effects;
+    draft.notes.push(`${layer.id} holds ${isHeard(layer) ? `only sound now, so its ${lost.join(' and ')} went` : `a picture now, so its ${lost.join(' and ')} went. Put ${lost.length > 1 ? 'them' : 'it'} on the sounds in it, or on a group with nothing but sound`}`);
+  }
 }
 
 function settleTrack(draft: Draft, id: string, faults: Fault[] | undefined, between: boolean) {

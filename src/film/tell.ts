@@ -20,6 +20,7 @@ export function whole(list: Seen[]): Whole[] {
     const known = all.get(seen.id);
     if (!known) { all.set(seen.id, { ...seen, copies: 1 }); continue; }
     known.copies++;
+    if (seen.under !== known.under) delete known.under;
     known.opacity = Math.max(known.opacity, seen.opacity);
     known.box = { left: Math.min(known.box.left, seen.box.left), top: Math.min(known.box.top, seen.box.top), right: Math.max(known.box.right, seen.box.right), bottom: Math.max(known.box.bottom, seen.box.bottom) };
   }
@@ -28,10 +29,14 @@ export function whole(list: Seen[]): Whole[] {
 const wide = (b: Box) => b.right - b.left;
 const tall = (b: Box) => b.bottom - b.top;
 
+/** Where the camera stands when a box is in the middle and fills this share of the picture. The box is where it is without a camera. */
+export const standFor = (box: Box, film: Film, fill = 0.7) => ({ zoom: Number(Math.min((film.width * fill) / wide(box), (film.height * fill) / tall(box)).toFixed(3)), x: Math.round((box.left + box.right) / 2), y: Math.round((box.top + box.bottom) / 2) });
+
 /** Where a layer is in the frame, in one line. */
 export function tellBox(s: Whole, film: Film): string {
   if (['camera', 'sound', 'adjust'].includes(s.type)) return `${s.id} (${s.type})`;
   const { box } = s;
+  if (s.type === 'group' && s.loose !== false && wide(box) < 0.01 && tall(box) < 0.01) return `${s.id}  nothing in it is seen at this moment`;
   const out = [['left', -film.width / 2 - box.left], ['right', box.right - film.width / 2], ['top', -film.height / 2 - box.top], ['bottom', box.bottom - film.height / 2]].filter((o): o is [string, number] => (o[1] as number) > 1);
   const gone = box.right <= -film.width / 2 || box.left >= film.width / 2 || box.bottom <= -film.height / 2 || box.top >= film.height / 2;
   return [
@@ -41,6 +46,7 @@ export function tellBox(s: Whole, film: Film): string {
     Math.abs(s.rotation) > 0.05 ? `turned ${n(s.rotation, 1)}°` : '',
     s.opacity < 0.995 ? `opacity ${n(s.opacity, 2)}` : '',
     s.shown !== undefined && s.shown < 0.99 ? `${n(s.shown * 100)}% of its letters have arrived` : '',
+    s.under ? `HIDDEN behind ${s.under}, which lies in front of it: {"order": "${s.id}", "after": "${s.under}"} brings it forward` : '',
     gone ? 'OUTSIDE THE FRAME' : out.length && s.type !== 'group' && wide(box) < film.width * 0.98 && tall(box) < film.height * 0.98 ? `reaches past the frame: ${out.map(([side, by]) => `${side} ${n(by)}`).join(', ')}` : '',
   ].filter(Boolean).join('  ');
 }
@@ -134,18 +140,20 @@ export function tellColors({ main, points, light, crushed, blown, levels }: Colo
 }
 
 /** How much moves over time: a curve, the calm stretches and the jumps. */
-export function tellChange({ at, change }: { at: number[]; change: number[] }, fps: number): string[] {
+/** How much the picture changes from frame to frame. `cuts` are those that are known from the tracks. */
+export function tellChange({ at, change }: { at: number[]; change: number[] }, fps: number, cuts: number[] = []): string[] {
   if (!at.length) return ['There are too few frames to compare'];
   const top = Math.max(...change);
   const calm: Array<[number, number]> = [];
   for (const [i, c] of change.entries()) if (c < 0.0006) { const last = calm.at(-1); if (last && at[i]! - last[1] <= (at[1] ?? at[0]!) - at[0]! + 0.5) last[1] = at[i]!; else calm.push([at[i]!, at[i]!]); }
   const quiet = calm.filter(([a, b]) => b - a > 200);
-  const jumps = change.map((c, i) => ({ c, T: at[i]!, by: c / Math.max(0.002, ((change[i - 1] ?? 0) + (change[i + 1] ?? 0)) / 2) })).filter((j) => j.c > 0.03 && j.by > 4).sort((a, b) => b.c - a.c).slice(0, 12).sort((a, b) => a.T - b.T);
+  const jumps = change.map((c, i) => ({ c, T: at[i]!, by: c / Math.max(0.002, ((change[i - 1] ?? 0) + (change[i + 1] ?? 0)) / 2) })).filter((j) => j.c > 0.03 && j.by > 4 && !cuts.some((T) => Math.abs(T - j.T) < 1500 / fps)).sort((a, b) => b.c - a.c).slice(0, 12).sort((a, b) => a.T - b.T);
   return [
     `${n(at[0]!)} ms ${spark(change, 72, top)} ${n(at.at(-1)!)} ms`,
     `The most in one frame: ${n(top * 100, 1)}% at ${when(at[change.indexOf(top)]!, fps)}. On average ${n((change.reduce((a, b) => a + b, 0) / change.length) * 100, 2)}%`,
     quiet.length ? `Still: ${quiet.slice(0, 12).map(([a, b]) => `${n(a)} to ${n(b)}`).join(', ')} ms` : 'It never stands still for longer than 200 ms',
-    ...(jumps.length ? [`Jumps, as at a cut: ${jumps.map((j) => `${n(j.T)} ms (${n(j.c * 100)}%)`).join(', ')}`] : []),
+    ...(cuts.length ? [`Cuts on the tracks: ${cuts.map((T) => n(T)).join(' ')} ms`] : []),
+    ...(jumps.length ? [`${cuts.length ? 'Other jumps' : 'Jumps'}, as at a cut: ${jumps.map((j) => `${n(j.T)} ms (${n(j.c * 100)}%)`).join(', ')}`] : []),
   ];
 }
 
@@ -160,6 +168,7 @@ export function tellHeard(id: string, heard: Heard, film: (ms: number) => number
     `  loudness ${spark(heard.all)}`,
     `  bass     ${spark(heard.low)}`,
     heard.tempo ? `  ${n(heard.tempo, 1)} beats a minute, ${heard.sure > 0.6 ? 'clear' : heard.sure > 0.35 ? 'fairly clear' : 'uncertain'} (${n(heard.sure, 2)}). Beats at ${beats.map(T).sort((a, b) => a - b).slice(0, 96).map((t) => n(t)).join(' ')}${beats.length > 96 ? ` … ${beats.length} in all` : ''}` : '  no steady beat',
+    ...(heard.parts.length > 1 && heard.parts.length <= 60 ? [`  heard, with pauses between: ${heard.parts.filter(([a, b]) => within(a) || within(b)).map(([a, b]) => `${n(film(a * 1000) ?? start)}–${n(film(b * 1000) ?? T(a) + (b - a) * 1000)}`).join(' ')} ms`] : []),
     hits.length ? `  clearest hits at ${hits.sort((a, b) => T(a[0]) - T(b[0])).map(([s, strength]) => `${n(T(s))}${strength > 0.8 ? '!' : ''}`).join(' ')}` : '  no clear hits',
   ];
 }

@@ -156,9 +156,9 @@ export function moments(film: Film, from: number, to: number, most: number): num
   return chosen.sort((a, b) => a - b);
 }
 
-/** What goes on around a moment, in a few words. */
-export function around(film: Film, T: number, reach: number): string {
-  const near = happenings(film).filter((h) => Math.abs(h.T - T) <= reach);
+/** What goes on around a moment, in a few words. Of several moments that are looked at, each has what is closest to it. */
+export function around(film: Film, T: number, reach: number, others: number[] = []): string {
+  const near = happenings(film).filter((h) => { const off = Math.abs(h.T - T); return off <= reach && !others.some((o) => Math.abs(h.T - o) < off); });
   const words = [...new Map(near.map((h) => [`${h.layer} ${h.kind}`, `${h.layer} ${h.kind === 'parts done' ? 'has arrived' : h.kind === 'parts begin' ? 'begins' : h.kind}${h.what && !h.kind.startsWith('parts') ? ` (${h.what})` : ''}`])).values()];
   return words.slice(0, 4).join(', ');
 }

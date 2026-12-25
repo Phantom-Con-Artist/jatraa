@@ -96,14 +96,17 @@ export function happenings(film: Film): Happening[] {
   return list.sort((a, b) => a.T - b.T);
 }
 
-/** Which eases a film uses to bring things in, and how often: sameness shows here. */
+/** What the eye follows: a change of colour or of an effect does not pull it away. */
+export const TRAVELS = /^(x|y|z|along|progress|scale[XY]?|rotation[XY]?|skew|opacity|width|height|path|zoom|trim(Start|End|Offset))$/;
+
+/** Which eases a film uses for its movements, and how often: sameness shows here. */
 export function easesOf(film: Film): Map<string, number> {
   const count = new Map<string, number>();
   const visit = (value: unknown) => {
     if (isAnimated(value)) { for (const key of (value.keys ?? []).slice(1)) { const name = isSpring(key.ease) ? 'spring' : typeof key.ease === 'string' ? key.ease : key.ease ? 'own curve' : 'power2.inOut'; count.set(name, (count.get(name) ?? 0) + 1); } return; }
     if (Array.isArray(value)) value.forEach(visit); else if (typeof value === 'object' && value !== null) Object.values(value).forEach(visit);
   };
-  const own = (layer: Layer) => { visit({ ...layer, layers: undefined, units: undefined }); for (const u of layer.units ?? []) { const name = typeof u.ease === 'string' ? u.ease : u.ease ? 'own curve' : 'settle'; count.set(name, (count.get(name) ?? 0) + 1); } };
+  const own = (layer: Layer) => { if (layer.type === 'sound') return; visit(Object.entries(layer).filter(([name]) => TRAVELS.test(name)).map(([, value]) => value)); for (const u of layer.units ?? []) { const name = typeof u.ease === 'string' ? u.ease : u.ease ? 'own curve' : 'settle'; count.set(name, (count.get(name) ?? 0) + 1); } };
   for (const { layer } of walk(film.layers)) own(layer);
   return count;
 }

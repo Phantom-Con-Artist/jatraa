@@ -1,10 +1,11 @@
 import { CURVES } from '../ease.ts';
 import { FUNCTION_NOTES } from '../expr.ts';
 import { FONTS } from '../fonts.ts';
-import { COMMON, COPIES, EFFECTS, effectSpecs, PART, PASSAGE_NOTES, SOUND_EFFECTS, TRANSITION, TYPES, type LayerType, type Passage, type Spec } from '../format.ts';
+import { COMMON, COPIES, EFFECTS, effectSpecs, MARKS, PART, PASSAGE_NOTES, SOUND_EFFECTS, TRANSITION, TYPES, type LayerType, type Passage, type Spec } from '../format.ts';
 import { HARMONIES } from '../palette.ts';
 import { LOOKS } from './looks.ts';
 import { MOVES, type Move } from './moves.ts';
+import { PIXEL_KINDS, PIXELS } from './pixels.ts';
 import { TREATMENT_KINDS, TREATMENTS } from './treatments.ts';
 
 /** The reference, written from the same tables that check every edit, so that it is never wrong. */
@@ -40,8 +41,8 @@ function typePage(type: LayerType): string {
   const own = TYPES[type] as Record<string, Spec>;
   const shown = !['sound', 'camera', 'adjust', 'act', 'pointer'].includes(type);
   const more: Partial<Record<LayerType, string>> = {
-    text: 'Fonts: library "fonts". Letters, words and lines one after another: library "units". A line of text is only wrapped when width is set.',
-    shape: 'A path is drawn around its own 0,0. Keys on path morph it: keep the number and order of the points. To draw a line on: {"move": "draw", "on": id}.',
+    text: 'Fonts: library "fonts". Letters, words and lines one after another: library "units". A line of text is only wrapped when width is set.\nx and y place its middle. To keep its left edge where it is, however long the words get: "pin": "left", "x": 120 puts that edge 120 px from the left side of the frame; "top-left", "right" and the others work the same way.\nA number that counts: "text": "{comma(round(value))}" with keys on value, or {"move": "count", "on": id}.',
+    shape: 'A path is drawn around its own 0,0. Keys on path morph it: keep the number and order of the points. A path of several parts (M … M …) morphs part by part, in their order. "morph": "bend" lets a line keep its length while it curls up, as when a chart becomes a ring.\nNumbers in a path can be rules: "M {a.cx} {a.cy} L {b.cx} {b.cy}" on a shape at 0,0 always joins a and b, "M 0 0 Q 100 {sin(t * 3) * 40} 200 0" swings.\nTo draw a line on: {"move": "draw", "on": id}. trimStart and trimEnd run through all parts one after the other, as if they were one line.',
     image: 'Give width or height to size it. {"add": {"type": "image", "svg": "<svg …>", "split": true, …}} brings an SVG in as a group whose parts are layers with the names they have in the SVG.',
     group: 'With track it holds clips that follow one another: library "tracks". Otherwise at and length count within the parent. When a camera is inside, the group is filmed on its own and shown as a flat picture of its width and height, or of the whole frame.',
     adjust: 'Put it on top. With a matte it changes only a part of the picture; opacity says how much.',
@@ -99,7 +100,7 @@ Picture and sound of one file have the same link and are edited together, unless
 {"file": id, "about": "12-16 s how it began"}  what is in a file, for everyone who works with it      name  what people call it      note  its origin and licence      remove: true  takes it out when nothing uses it
 
 Of a track: {"set": "A2", "steady": true} lets it stay as it is when time is put in or taken out elsewhere, as music does by itself; locked keeps everyone away from it; hidden switches it off.
-With a ripple, layers beside the tracks and markers follow too; beats stay with the music. The film ends with its clips, unless its length was set.`,
+With a ripple, layers beside the tracks and markers follow too; beats stay with the music. The film ends with its clips and grows with them; a length that is set in the same step holds. Clips lie on whole frames, so for cuts on a beat give each its at, or roll the cuts there afterwards.`,
   },
   transitions: {
     about: 'how one clip of a track becomes the next: dissolve, dip, wipe, push and more',
@@ -120,6 +121,16 @@ Each clip plays on for its half of the time, so its file needs that much more: b
 Sound that is cut at the same place fades across along with it. On a sound track {"transition": id, "length": 400} is a crossfade.
 A clip that is cut anew keeps its transition with the end it belongs to. For layers beside the tracks, library "moves" has joins from one scene to the next.`,
   },
+  values: {
+    about: 'named colours and numbers that many layers share, and one animated number that drives them all',
+    text: () => `Values of the film: {"film": {"values": {"accent": "#ffcf6b", "open": [[0, 0], [900, 1, "settle"]]}}}
+"$accent" stands for it wherever a colour or a number can be: changing the value changes all of them. null takes one out.
+A path can be one too: {"film": {"values": {"route": "M0 0 L 400 90"}}}, then "path": "$route" for the line and "along": "$route" for what travels on it.
+A number can have keys, its times counting in the film. Then it is one lever for many layers, such as all bars of a chart:
+{"set": "bar", "scaleX": "$open"}   {"set": "bar", "width": {"expr": "open * 640"}}   {"set": "label", "text": "{round(open * 100)} %", "x": {"expr": "bar.right + 40"}}
+{"key": "$open", "at": 2400, "v": 0.5}  one key more      {"film": {"values": {"open": {"expr": "smooth(0, 1, T / 3)"}}}}  or a rule
+Shaders and web pages have values of their own, which can follow one of the film: library "shader", "web". Rigs for characters: library "rigs".`,
+  },
   copies: { about: 'one layer many times', text: () => `copies: {…} repeats a layer\n${table(COPIES)}\n\nunits with "by": "copy" move the copies one after another. In rules, i is the number of a copy and n the count.` },
   units: {
     about: 'letters, words, lines, copies and children that move one after another',
@@ -127,7 +138,7 @@ A clip that is cut anew keeps its transition with the end it belongs to. For lay
   by  glyph | word | line on text, child on a group, copy on a layer with copies
   from  {…} where parts come from     to  {…} where they leave to     add  {…} how they differ while in range
       each has any of x, y, z, rotation, rotationX, rotationY, scale, scaleX, scaleY, skew, opacity, blur, color; numbers, or rules with i (its number) and n (the count)
-  at  ms, when the first part starts      step  ms from one part to the next      within  instead of step: all have started by then
+  at  ms, when the first part starts; parts with only to start so that they are gone at the end of the layer, unless at says when      step  ms from one part to the next      within  instead of step: all have started by then
   length  ms each part takes      ease  how      order  forward | backward | center | edges | random      seed  for random
   clip  true hides a part until it is over its line: lines that rise from an unseen edge
   only  [0, 3] only these parts      range  {start, end, feather} from 0 to 1 along the text, can move: a wave that runs through it
@@ -163,7 +174,7 @@ ${TREATMENT_KINDS.map(([kind, title]) => `${title}\n${Object.entries(TREATMENTS)
 
 You cannot hear it, so measure sound: it tells the loudness, peak, gain and effects of every sound track, and by how much a file is turned up or down.`,
   },
-  moves: { about: 'ready-made movements', text: () => `${([['in and out', 'In, or out with "out": true'], ['accent', 'Accents, at a moment'], ['loop', 'For as long as the layer is there'], ['camera', 'The camera (without "on" the film’s own, added when there is none)'], ['join', 'From one scene to the next: {"move": …, "on": scene, "to": next scene}']] as const).map(([kind, title]) => `${title}\n${Object.entries(MOVES).filter(([, m]) => m.kind === kind).map(moveLine).join('\n')}`).join('\n\n')}\n\nAll take "at" (from the layer’s start) or "T" (film time), and "length". Several layers in "on" start one after another, "step" apart. library "rise" lists the settings of a move.` },
+  moves: { about: 'ready-made movements', text: () => `${([['in and out', 'In, or out with "out": true'], ['accent', 'Accents, at a moment'], ['loop', 'For as long as the layer is there'], ['camera', 'The camera (without "on" the film’s own, added when there is none)'], ['join', 'From one scene to the next: {"move": …, "on": scene, "to": next scene}']] as const).map(([kind, title]) => `${title}\n${Object.entries(MOVES).filter(([, m]) => m.kind === kind).map(moveLine).join('\n')}`).join('\n\n')}\n\nAll take "at" (from the layer’s start) or "T" (film time), and "length". Several layers in "on" start one after another, "step" apart. library "rise" lists the settings of a move.\n\nA move leaves nothing but ordinary keys, rules, units and effects on the layer. To take it off, give those properties a plain value again, after a shake {"set": "title", "x": 0, "y": -40, "rotation": 0}, or take back its step: history {"do": "undo", "step": 12}.` },
   eases: {
     about: 'how a value gets from one key to the next',
     text: () => `Eases\n${Object.entries(DECORATED).map(([name, about]) => `  ${name}  ${about} [${CURVES[name]!.join(', ')}]`).join('\n')}
@@ -176,9 +187,21 @@ You cannot hear it, so measure sound: it tells the loudness, peak, gain and effe
   GSAP names: ${Object.keys(CURVES).filter((name) => name.includes('.')).join(', ')}
 An ease belongs to the key it arrives at. Without one it is power2.inOut.`,
   },
-  rules: { about: 'values that follow a rule instead of keys', text: () => `Rules: {"expr": "…"} for a number, a colour or a path; {…} inside a text\nNames: t seconds since the layer began, T since the film began, value what the keys say or the plain value that was there before, i and n number and count of a part or copy, id.property of another layer (parent.x, self.x) and its edges as they are drawn (title.right, title.w), the edges of the frame (film.left, film.width), a film value by its name.\nSigns: + - * / % ^ < > <= >= == != && || ! and a ? b : c\nFunctions: sin cos tan atan2 abs floor ceil round sqrt pow exp log sign hypot mod mix(a, b, share) pingpong(x, top) min max\n${FUNCTION_NOTES.map((note) => `  ${note}`).join('\n')}\nExamples: {"expr": "value + wiggle(1.5, 8)"}   {"expr": "follow(ball.x, 2, 0.5)"}   text "{comma(value)} people"` },
+  rules: { about: 'values that follow a rule instead of keys', text: () => `Rules: {"expr": "…"} for a number or a colour; {…} inside a text, and for the numbers of a path: "M 0 0 L {ball.cx} {ball.cy}"\nNames: t seconds since the layer began, T since the film began, value what the keys say or the plain value that was there before, i and n number and count of a part or copy, id.property of another layer (parent.x, self.x), its edges and its middle as they are drawn (title.right, title.w, train.cx: what travels along a path has its place there, not in x), the edges of the frame (film.left, film.width), a film value by its name.\nSigns: + - * / % ^ < > <= >= == != && || ! and a ? b : c\nFunctions: sin cos tan atan2 abs floor ceil round sqrt pow exp log sign hypot mod mix(a, b, share) pingpong(x, top) min max\n${FUNCTION_NOTES.map((note) => `  ${note}`).join('\n')}\nExamples: {"expr": "value + wiggle(1.5, 8)"}   {"expr": "follow(ball.x, 2, 0.5)"}   text "{comma(value)} people"` },
   fonts: { about: 'the typefaces that come along', text: () => `Fonts\n${FONTS.map((f) => `  ${f.family}  ${f.about}`).join('\n')}\nAny other font: add its file with media, then use its family name.` },
   looks: { about: 'colour gradings for the whole film', text: () => `Looks: {"look": "warm print", "amount": 0.7}\n${(['natural', 'film', 'mood', 'one colour', 'graphic'] as const).map((kind) => `${kind[0]!.toUpperCase()}${kind.slice(1)}\n${Object.entries(LOOKS).filter(([, l]) => l.kind === kind).map(([name, l]) => `  ${name}  ${l.about}. For ${l.for}`).join('\n')}`).join('\n\n')}\n\nEach becomes an adjust layer over the whole film with ordinary effects (grade, grain, glow, …) that you can change one by one; its opacity is the amount. {"look": null} takes it off. One look for the whole film, at partial strength: if you notice it, take a third off. library "grade" is the guide to colour over time, library "lut" is for .cube files.` },
+  cycles: {
+    about: 'pictures and halftones that move because their colours run: water, fire, rain, signs, surfaces for titles',
+    text: () => `Pixel motion: every pixel or halftone dot stays where it is, and the colours run through it
+{"pixel": "waterfall"}  a layer of its own      as, in, at, length  as for any layer
+{"pixel": "molten", "on": "title"}  on layers that are there      {"pixel": null, "on": "title"}  takes it off
+{"pixel": "sea", "mark": "dot"}  any of them printed as a halftone: ${MARKS.filter((m) => m !== 'square').join(', ')}
+size  of a pixel or dot      speed  colours a second, below 0 backwards      colors  a gradient of your own, best with one end like the other
+
+${PIXEL_KINDS.map(([kind, title]) => `${title}${kind === 'surface' || kind === 'halftone' ? ', on a layer or filling the frame' : ', layers of their own'}\n${Object.entries(PIXELS).filter(([, p]) => p.kind === kind).map(([name, p]) => `  ${name}  ${p.about}. For ${p.for}`).join('\n')}`).join('\n')}
+
+Each is an ordinary effect, so everything in it can be changed: library "cycle". Your own drawings, night and day, beats and loops: library "pixel-motion".`,
+  },
   harmonies: { about: 'how a palette spreads around the colour circle', text: () => `Harmonies for library {"palette": {"base": "#e2472b", "harmony": "triad", "ground": "dark"}}\n${Object.entries(HARMONIES).map(([name, { about }]) => `  ${name}  ${about}`).join('\n')}\nground: dark, light or colour. strength: 1 as strong as the base, 0.5 half. The answer has the roles bg, surface, text, soft, accent, second, third and onAccent, ready to put into film.values. Also: {"palette": {"from": "photo"}} takes the colours of a picture, {"palette": {"wada": 214}} one of Sanzo Wada’s 348 combinations, {"palette": {"near": "#e2472b"}} finds those that hold a colour like it.` },
 };
 
@@ -198,15 +221,28 @@ export function page(word: string): string | null {
   if (heard) return `${word}: ${heard.about}\n${table(effectSpecs(word))}\n\n{"set": id, "${word}": {…}} puts it on a sound or a sound track. See library "mixing".`;
   const treatment = TREATMENTS[word];
   if (treatment) return `${word}: ${treatment.about}. For ${treatment.for}.\n{"treatment": "${word}", "on": id} sets these effects on a sound or a sound track:\n${treatment.effects.map((e) => `  ${JSON.stringify(e)}`).join('\n')}`;
+  const pixel = Object.hasOwn(PIXELS, word) ? PIXELS[word] : undefined;
+  if (pixel) return `${word}: ${pixel.about}. For ${pixel.for}.\n{"pixel": "${word}"${pixel.code ? '' : ', "on": id'}} ${pixel.code ? 'makes a layer with a drawing and' : 'sets, or without "on" makes a full frame with,'} this effect:\n  ${JSON.stringify({ type: 'cycle', ...pixel.cycle })}`;
   const move = MOVES[word];
   if (move) return `${word}: ${move.about}\nA ${move.kind === 'join' ? 'join from one scene to the next' : move.kind === 'in and out' ? 'way in or out' : move.kind === 'camera' ? 'camera move' : move.kind}${move.on ? ` for ${move.on.join(' and ')} layers` : ''}${move.length > 1 ? `, usually ${move.length} ms` : ''}.\n${params(move)}\n\n{"move": "${word}"${move.kind === 'camera' ? '' : ', "on": id'}${move.kind === 'join' ? ', "to": next' : move.kind === 'accent' ? ', "at": 1000' : ''}}${between}`;
   if (passage) return `${word}: ${passage.about}\nA transition from one clip of a track to the next: {"transition": id, "type": "${word}"}\n${table(Object.fromEntries(['length', 'align', ...passage.uses].map((name) => [name, TRANSITION[name]!])))}\n\nlibrary "transitions" tells more.`;
   return null;
 }
 
+/** Other words for a page, and words of the edit language that a page explains. */
+const ALSO: Record<string, string> = { pixel: 'cycles', cycling: 'cycles', particles: 'copies', repeat: 'copies', expr: 'rules', expression: 'rules', expressions: 'rules', keyframes: 'eases', easing: 'eases', variables: 'values', letters: 'units', stagger: 'units', typography: 'fonts', shake: 'shake', depth: 'camera', parallax: 'camera', route: 'values' };
+export const otherwise = (word: string): string | null => ALSO[word] ?? (Object.hasOwn(PAGES, `${word}s`) ? `${word}s` : null);
+
+/** A property of layers by its name, such as trimEnd, whichever layers have it. */
+export function property(word: string): string | null {
+  const tables: Array<[who: string, page: string, specs: Record<string, Spec>]> = [['every layer that can be seen', 'common', COMMON], ...Object.entries(TYPES).map(([type, specs]): [string, string, Record<string, Spec>] => [`${type} layers`, type, specs])];
+  const found = tables.flatMap(([who, from, specs]) => Object.entries(specs).filter(([name]) => name.toLowerCase() === word.toLowerCase()).map(([name, spec]) => ({ who, from, line: writeSpec(name, spec) })));
+  return found.length ? `${found.map(({ who, line }) => `Of ${who}\n${line}`).join('\n')}\n\n${found.slice(0, 4).map(({ from }) => `library "${from}"`).join(', ')} ${found.length > 1 ? 'have' : 'has'} what goes with it.` : null;
+}
+
 export const PAGE_NOTES: Array<[string, string]> = Object.entries(PAGES).map(([name, { about }]) => [name, about]);
 
 /** Every word there is a page for, with a line about it. */
 export function words(): Array<[string, string]> {
-  return [...PAGE_NOTES, ...Object.entries(TYPE_NOTES), ...Object.entries(EFFECTS).map(([name, { about }]): [string, string] => [name, `effect: ${about}`]), ...Object.entries(SOUND_EFFECTS).map(([name, { about }]): [string, string] => [name, `effect on sounds: ${about}`]), ...Object.entries(TREATMENTS).map(([name, t]): [string, string] => [name, `treatment of sounds: ${t.about}. For ${t.for}`]), ...Object.entries(LOOKS).map(([name, l]): [string, string] => [name, `look: ${l.about}. For ${l.for}`]), ...Object.entries(PASSAGE_NOTES).map(([name, { about }]): [string, string] => [name, `transition between clips: ${about}`]), ...Object.entries(MOVES).map(([name, m]): [string, string] => [name, `${m.kind === 'join' ? 'join' : 'move'}: ${m.about}`])];
+  return [...PAGE_NOTES, ...Object.entries(TYPE_NOTES), ...Object.entries(EFFECTS).map(([name, { about }]): [string, string] => [name, `effect: ${about}`]), ...Object.entries(SOUND_EFFECTS).map(([name, { about }]): [string, string] => [name, `effect on sounds: ${about}`]), ...Object.entries(TREATMENTS).map(([name, t]): [string, string] => [name, `treatment of sounds: ${t.about}. For ${t.for}`]), ...Object.entries(LOOKS).map(([name, l]): [string, string] => [name, `look: ${l.about}. For ${l.for}`]), ...Object.entries(PIXELS).map(([name, p]): [string, string] => [name, `pixel motion: ${p.about}. For ${p.for}`]), ...Object.entries(PASSAGE_NOTES).map(([name, { about }]): [string, string] => [name, `transition between clips: ${about}`]), ...Object.entries(MOVES).map(([name, m]): [string, string] => [name, `${m.kind === 'join' ? 'join' : 'move'}: ${m.about}`])];
 }

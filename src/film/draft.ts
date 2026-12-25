@@ -152,11 +152,14 @@ export function nextName(id: string, taken: { has(id: string): boolean }): strin
   for (let n = 2; ; n++) if (!taken.has(`${base}${n}`)) return `${base}${n}`;
 }
 
+/** What can have {rules} in the middle of what is written: words and outlines. */
+const WRITTEN = ['text', 'path', 'along', 'maskPath'];
+
 /** Replaces names in rules and mattes when a layer gets another id. */
 export function renameIn(film: Film, from: string, to: string): Film {
   const word = new RegExp(`(?<![\\w$.'"])${from.replace(/-/g, '\\-')}(?=\\.[A-Za-z_])`, 'g');
   const change = (value: unknown, key?: string): unknown => {
-    if (typeof value === 'string') return key === 'matte' && value === from ? to : key === 'expr' ? value.replace(word, to).replace(new RegExp(`(['"])${from}\\1`, 'g'), `$1${to}$1`) : key === 'text' ? value.replace(/\{[^{}]+\}/g, (m) => m.replace(word, to)) : value;
+    if (typeof value === 'string') return key === 'matte' && value === from ? to : key === 'expr' ? value.replace(word, to).replace(new RegExp(`(['"])${from}\\1`, 'g'), `$1${to}$1`) : WRITTEN.includes(key!) ? value.replace(/\{[^{}]+\}/g, (m) => m.replace(word, to)) : value;
     if (Array.isArray(value)) { const next = value.map((v) => change(v, key)); return next.some((v, i) => v !== value[i]) ? next : value; }
     if (typeof value === 'object' && value !== null) { const next = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, change(v, ['from', 'to', 'add'].includes(key ?? '') ? 'expr' : k)])); return Object.entries(next).some(([k, v]) => v !== (value as Record<string, unknown>)[k]) ? next : value; }
     return value;
@@ -172,7 +175,7 @@ export const closeCels = (cels: Cel[]): Cel[] => { const first = new Map<string,
 
 /** Moves keys along the time, and rules that count it. */
 const later = (value: unknown, by: number): unknown => everyAnimated(value, (a: { keys?: Key[]; expr?: string }) => ({ ...a, ...(a.keys ? { keys: a.keys.map((k) => ({ ...k, t: tidy(k.t + by) })) } : {}), ...(a.expr ? { expr: laterRule(a.expr, -by / 1000) } : {}) }));
-/** The same for words, which may have rules in them. */
+/** The same for words and outlines, which may have rules in them. */
 const wordsLater = (text: unknown, by: number): unknown => (typeof text === 'string' ? laterText(text, -by / 1000) : isAnimated(text) && text.keys ? { ...text, keys: text.keys.map((k) => ({ ...k, v: typeof k.v === 'string' ? laterText(k.v, -by / 1000) : k.v })) } : text);
 /** Drawings that come earlier or later, from the one that is seen at the start. */
 const celsLater = (cels: unknown, by: number): Cel[] => {
@@ -200,7 +203,8 @@ export function reachOf(film: Film, layer: Layer): { before: number; after: numb
 export function shiftInside(layer: Layer, by: number): Layer {
   const { layers, cels, units, ...rest } = layer;
   const next = later(rest, by) as Layer;
-  if (rest.text !== undefined) next.text = wordsLater(next.text, by);
+  for (const name of WRITTEN) if (rest[name] !== undefined) next[name] = wordsLater(next[name], by);
+  if (next.effects) next.effects = next.effects.map((e) => (e.maskPath === undefined ? e : { ...e, maskPath: wordsLater(e.maskPath, by) as never }));
   let own = by; // how far its content has to move by itself
   if (plays(layer) && layer.clock === undefined) {
     const from = tidy(contentAt(layer, -by));
@@ -246,8 +250,8 @@ export function divide(draft: Draft, id: string, at: number, as?: unknown): stri
     const cut = (value: unknown, spec: Spec | undefined) => (lags && side === 'after' ? later(value, -at) : halve(value, at, spec, film, side));
     const each = (values: object, spec: (name: string) => Spec | undefined) => Object.fromEntries(Object.entries(values).map(([n, v]) => [n, cut(v, spec(n))]));
     return Object.fromEntries(Object.entries(layer).map(([k, v]): [string, unknown] => [k,
-      k === 'layers' ? v : k === 'units' ? (v as Unit[]).map((u) => unitHalf(u, side)) : k === 'effects' ? (v as Effect[]).map((e) => each(e, (n) => effectSpecs(e.type)[n]))
-        : k === 'text' && side === 'after' ? cut(wordsLater(v, -at), specs[k]) : k === 'copies' ? each(v as object, (n) => COPIES[n]) : k === 'values' ? each(v as object, () => undefined) : cut(v, specs[k])])) as Layer;
+      k === 'layers' ? v : k === 'units' ? (v as Unit[]).map((u) => unitHalf(u, side)) : k === 'effects' ? (v as Effect[]).map((e) => each(side === 'after' && e.maskPath !== undefined ? { ...e, maskPath: wordsLater(e.maskPath, -at) } : e, (n) => effectSpecs(e.type)[n]))
+        : WRITTEN.includes(k) && side === 'after' ? cut(wordsLater(v, -at), specs[k]) : k === 'copies' ? each(v as object, (n) => COPIES[n]) : k === 'values' ? each(v as object, () => undefined) : cut(v, specs[k])])) as Layer;
   };
   const [first, second] = [half('before'), half('after')];
   second.at = tidy((layer.at ?? 0) + at);

@@ -1,5 +1,6 @@
 import type { Box, Geometry, Props, TextPart } from '../scene.ts';
-import type { Path } from '../path.ts';
+import type { Path, Stretch } from '../path.ts';
+import type { Loaded } from './assets.ts';
 import type { Gl } from './gl.ts';
 
 /** Text and outlines drawn once as masks: red is how much of a texel the fill covers, green the line. */
@@ -114,7 +115,7 @@ export type Parts = 'whole' | 'glyph' | 'word' | 'line';
 export const textKey = (props: Props, parts: Parts, px: number, pad: number) => [layoutKey(props), props.strokeWidth ? (props.strokeWidth / props.size).toFixed(4) : 0, parts, px.toFixed(2), pad.toFixed(3)].join('\u0001');
 
 /** Draws text at a pixel size of the type. `pad` in type sizes is room around each part, for blur. */
-export function textMask(gl: Gl, geometry: TextGeometry, props: Props, parts: Parts, px: number, pad: number): Mask & { width: number; height: number } {
+export function textMask(gl: Gl, geometry: TextGeometry, props: Props, parts: Parts, px: number, pad: number): Mask & Loaded {
   const { text } = geometry;
   const line = props.strokeWidth / props.size;
   const extra = line / 2 + pad;
@@ -162,7 +163,7 @@ export function textMask(gl: Gl, geometry: TextGeometry, props: Props, parts: Pa
     const by = scale / props.size;
     return { rect: grow(b, props.size), uv: [ox / width, oy / height, by / width, by / height], size: props.size };
   });
-  return { texture: gl.upload(surface, width, height, 'mask'), cells, width, height };
+  return { texture: gl.upload(surface, width, height, line > 0 ? 'mask' : 'fill'), depth: line > 0 ? 2 : 1, cells, width, height };
 }
 
 export interface Drawing { fill: Path; line: Path; width: number; cap: CanvasLineCap; join: CanvasLineJoin; dash: number[]; dashOffset: number; rule: CanvasFillRule }
@@ -177,13 +178,38 @@ function trace(ctx: OffscreenCanvasRenderingContext2D, path: Path) {
 }
 
 /** Draws an outline into a mask that covers `rect` of the layer, at `scale` texels for each of its pixels. */
-export function pathMask(gl: Gl, drawing: Drawing, rect: Box, scale: number): Mask & { width: number; height: number } {
+/** The mask of an outline: how many of its pixels go on one of the shape's, where the shape's 0,0 lies, and which stretches of the line are in it. */
+export interface PathMask extends Mask, Loaded { by: number; at: [x: number, y: number]; parts?: Stretch[] }
+
+export function pathMask(gl: Gl, drawing: Drawing, rect: Box, scale: number): PathMask {
   const [w, h] = [rect.right - rect.left, rect.bottom - rect.top];
   const by = Math.min(scale, (gl.maxSize - 2) / w, (gl.maxSize - 2) / h, Math.sqrt(24e6 / (w * h)));
   const [width, height] = [Math.max(1, Math.ceil(w * by) + 2), Math.max(1, Math.ceil(h * by) + 2)];
   const [surface, ctx] = sized(width, height);
   const [ox, oy] = [1 - rect.left * by, 1 - rect.top * by];
   ctx.setTransform(by, 0, 0, by, ox, oy);
+  ink(ctx, drawing);
+  const lined = drawing.width > 0;
+  return { texture: gl.upload(surface, width, height, lined ? 'mask' : 'fill'), depth: lined ? 2 : 1, cells: [{ rect, uv: [ox / width, oy / height, by / width, by / height], size: 1 }], width, height, by, at: [ox, oy] };
+}
+
+/** Paints a few places of a mask again, after its line has grown a little. */
+export function touchUp(gl: Gl, { texture, width, height, by, at: [ox, oy], depth }: PathMask, drawing: Drawing, places: Box[]) {
+  gl.patch(texture, (function* () {
+    for (const { left, top, right, bottom } of places) {
+      const [x, y] = [Math.max(0, Math.floor(left * by + ox) - 1), Math.max(0, Math.floor(top * by + oy) - 1)];
+      const [w, h] = [Math.min(width, Math.ceil(right * by + ox) + 1) - x, Math.min(height, Math.ceil(bottom * by + oy) + 1) - y];
+      if (w <= 0 || h <= 0) continue;
+      const [source, ctx] = sized(w, h);
+      ctx.setTransform(by, 0, 0, by, ox - x, oy - y);
+      ink(ctx, drawing);
+      yield { source, x, y };
+    }
+  })(), depth === 2 ? 'mask' : 'fill');
+}
+
+/** The area in red, the line in green. */
+function ink(ctx: OffscreenCanvasRenderingContext2D, drawing: Drawing) {
   ctx.globalCompositeOperation = 'lighter';
   if (drawing.fill.length) { trace(ctx, drawing.fill); ctx.fillStyle = '#f00'; ctx.fill(drawing.rule); }
   if (drawing.width > 0 && drawing.line.length) {
@@ -197,5 +223,4 @@ export function pathMask(gl: Gl, drawing: Drawing, rect: Box, scale: number): Ma
     ctx.lineDashOffset = drawing.dashOffset;
     ctx.stroke();
   }
-  return { texture: gl.upload(surface, width, height, 'mask'), cells: [{ rect, uv: [ox / width, oy / height, by / width, by / height], size: 1 }], width, height };
 }

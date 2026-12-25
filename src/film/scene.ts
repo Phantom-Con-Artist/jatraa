@@ -4,7 +4,7 @@ import { compile, rand, wiggle, type Env, type Expression } from './expr.ts';
 import { COMMON, COPIES, EFFECTS, effectSpecs, HAIR, isAnimated, isTrack, skipOf, SOUND_EFFECTS, specsOf, TRANSITION, type Delta, type Effect, type Film, type Kind, type Layer, type Spec, type Unit } from './format.ts';
 import { IDENTITY, invert, multiply, place as placed, project, type Mat4 } from './matrix.ts';
 import { contentEnd, filledTo, ownLength, shownAt, whenAt } from './pace.ts';
-import { pathBounds, pointAt, type Path } from './path.ts';
+import { forBending, pathBounds, pointAt, type Path } from './path.ts';
 import { pointerParts, ringAt } from './pointer.ts';
 import { keyedValue, lookUp, readProperty, readTrack, type Track } from './track.ts';
 import { jointAt, jointsOf, shareAt, type Joint } from './transitions.ts';
@@ -38,6 +38,8 @@ export interface Drawn {
   props: Props;
   /** The layer's own time, and the time of its content, in milliseconds. */
   t: number; inner: number;
+  /** Its own time at the frame itself, wherever in the frame the shutter is. */
+  now: number;
   copy: number;
   geometry: Geometry;
   /** From the layer's pixels to those of the picture it is drawn into, whose 0,0 is the centre. */
@@ -89,7 +91,7 @@ export interface Place { id: string; layer: Layer; parent: Place | null; childre
 
 const PIN: Record<string, [number, number]> = { center: [0, 0], top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0], 'top-left': [-1, -1], 'top-right': [1, -1], 'bottom-left': [-1, 1], 'bottom-right': [1, 1] };
 const RANGE: Record<string, Spec> = { start: { kind: 'number', rest: 0, about: '' }, end: { kind: 'number', rest: 1, about: '' }, feather: { kind: 'number', rest: 0, about: '' } };
-const EDGES = ['w', 'h', 'left', 'right', 'top', 'bottom'];
+const EDGES = ['w', 'h', 'left', 'right', 'top', 'bottom', 'cx', 'cy'];
 export const SILENT: Sounds = { level: () => 0, beat: () => 0 };
 
 export const boxOf = (width: number, height: number): Box => ({ left: -width / 2, top: -height / 2, right: width / 2, bottom: height / 2 });
@@ -210,6 +212,8 @@ function planOf(layer: Layer, film: Film): Plan {
     const list = Object.fromEntries(Object.entries((values ?? {}) as Record<string, unknown>).map(([name, raw]) => [name, typeof raw === 'string' && isAnimated(film.values?.[raw.slice(1)]) && raw.startsWith('$') ? raw : named(film, raw)]));
     return reader(Object.fromEntries(Object.entries(list).map(([name, raw]) => [name, { kind: isAnimated(raw) ? kindOf(raw) : typeof raw === 'string' && raw.startsWith('$') && isAnimated(film.values?.[raw.slice(1)]) ? kindOf(film.values![raw.slice(1)]) : 'object', rest: 0, about: '' } as Spec])), list, film);
   };
+  const drawn = layer.morph === 'bend' ? base.moving.find(([name]) => name === 'path')?.[1] : undefined;
+  if (drawn?.morphs) Object.assign(drawn, { morphs: drawn.morphs.map(forBending), bends: true });
   const plan: Plan = {
     ...base, clock, page: layer.type === 'web',
     effects: (layer.effects ?? []).filter((e) => !e.off && (EFFECTS[e.type] || SOUND_EFFECTS[e.type])).map((e: Effect) => ({ type: e.type, id: e.id ?? e.type, ...reader(effectSpecs(e.type), e, film) })),
@@ -549,7 +553,8 @@ export class Scene {
     const [dx, dy] = found ? middleOf(found.spot, found.look) : [0, 0];
     const m = this.#matrix(place, props, geometry, this.#sizeOf(place.parent, T), null, dx, dy, 0);
     const corners = [[box.left, box.top], [box.right, box.top], [box.right, box.bottom], [box.left, box.bottom]].map(([x, y]) => project(m, x!, y!));
-    const at = corners.map((c) => (name === 'left' || name === 'right' ? c[0] : c[1]));
+    const at = corners.map((c) => (name === 'left' || name === 'right' || name === 'cx' ? c[0] : c[1]));
+    if (name === 'cx' || name === 'cy') return (Math.min(...at) + Math.max(...at)) / 2;
     return name === 'left' || name === 'top' ? Math.min(...at) : Math.max(...at);
   }
 
@@ -771,7 +776,7 @@ export class Scene {
         if (!place.children.length || layer.type === 'group') { blur += unsharp; unsharp = 0; }
         // So do the pictures of a clip: the frame after a cut must not show what was before it.
         const content = look ? look.t : FRAMED.has(layer.type) ? this.#content(place, now, m.F, ci, cn) : this.#content(place, t, T, ci, cn);
-        const node: Drawn = { id: layer.id, layer, place, props, t, inner: content, copy: i, geometry, matrix, sheet: world, opacity, blur, color: delta?.color ?? null, tint: delta?.tint ?? 0, effects: plan.effects.filter((e) => EFFECTS[e.type]).map((e) => ({ type: e.type, id: e.id, params: this.#all(place, e, `${e.id}.`, t, T, ci, cn) })) };
+        const node: Drawn = { id: layer.id, layer, place, props, t, now, inner: content, copy: i, geometry, matrix, sheet: world, opacity, blur, color: delta?.color ?? null, tint: delta?.tint ?? 0, effects: plan.effects.filter((e) => EFFECTS[e.type]).map((e) => ({ type: e.type, id: e.id, params: e.type === 'cycle' ? this.#all(place, e, `${e.id}.`, now, m.F, ci, cn) : this.#all(place, e, `${e.id}.`, t, T, ci, cn) })) }; // the colours of a cycle change from frame to frame, never within one
         if (side !== undefined) node.side = side;
         if (layer.type === 'text' || spot) node.parts = this.#parts(place, geometry, t, T);
         if (unsharp > 0.02) node.unsharp = unsharp;

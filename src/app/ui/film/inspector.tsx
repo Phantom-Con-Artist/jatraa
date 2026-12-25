@@ -291,7 +291,7 @@ function OneEffect({ effect, layer, layers, film, T, onUp, onDown }: { effect: E
   const graded = effect.type === 'grade';
   const heard = isHeard(layer);
   const few = items.length <= 8 || graded;
-  const shown = items.filter((i) => few || all || MAIN.has(i.name) || i.raw !== undefined);
+  const shown = items.filter((i) => few || all || MAIN.has(i.name) || i.raw !== undefined || (effect.type === 'cycle' && ['colors', 'speed', 'shift', 'by', 'mark'].includes(i.name)));
   const off = effect.off === true;
   return (
     <div className="effect" data-off={off || undefined}>

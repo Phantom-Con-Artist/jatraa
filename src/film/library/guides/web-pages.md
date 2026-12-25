@@ -42,9 +42,9 @@ An `element` in the page is a layer like any other: it has a place, depth, effec
 {"add": {"id": "press-cta", "type": "act", "do": "click", "on": "cta", "at": 3800}, "in": "app"}
 ```
 
-The act happens at its `at`; the pointer arrives there before. Leave 600 to 900 ms between two acts far apart. When something cannot be found, the answer says WENT WRONG IN A PAGE and what there is instead.
+The act happens at its `at`; the pointer arrives there before. Typing into the field that was just clicked leaves the pointer where it is. The answer lists when each key is struck, for the sound of the keys. Leave 600 to 900 ms between two acts far apart. When something cannot be found, the answer says WENT WRONG IN A PAGE and what there is instead.
 
-**Order that reads well:** the pointer sets off, the camera follows; press; the page answers within 100 ms; hold 600 ms or more on the result. One action, one answer, one thing to look at. Frames from `measure page` give the camera its `x` and `y`.
+**Order that reads well:** the pointer sets off, the camera follows; press; the page answers within 100 ms; hold 600 ms or more on the result. One action, one answer, one thing to look at. `{"frame": ".cta", "in": "app", "at": 3600, "length": 700, "fill": 0.4}` takes the camera there.
 
 ## 5. Scripts of your own
 Everything a page does by itself already follows the film. For a drawing of your own (canvas, WebGL, charts) say what a moment looks like; then the film can go to any moment at once:

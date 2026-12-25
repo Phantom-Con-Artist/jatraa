@@ -14,7 +14,7 @@ import { equal } from '../src/film/history.ts';
 import { assignRoles } from '../src/film/palette.ts';
 import { loadFilm, readFilm } from '../src/film/project.ts';
 
-const OWN = ['start', 'procedure', 'cutting', 'storyboard', 'brand-kit', 'drawing', 'rigs', 'person', 'checking', 'web-pages'];
+const OWN = ['start', 'procedure', 'cutting', 'storyboard', 'brand-kit', 'drawing', 'rigs', 'person', 'checking', 'web-pages', 'pixel-motion'];
 /** The files that the guides speak of. */
 const media: Film['media'] = [
   { id: 'interview', kind: 'video', file: 'media/a.mp4', width: 1920, height: 1080, length: 60_000, fps: 30, sound: true }, { id: 'street', kind: 'video', file: 'media/b.mp4', width: 3840, height: 2160, length: 12_345, fps: 25, sound: true },
@@ -78,7 +78,12 @@ test('collections are whole, and searching finds them', () => {
   const [one, two] = [deal({ seed: 7 }), deal({ seed: 7 })];
   assert.equal(one, two, 'the same seed deals the same');
   assert.notEqual(one, deal({ seed: 8 }));
-  assert.throws(() => deal({ fits: 'nonsense' }), /fits is one of/);
+  assert.match(deal({ fits: 'nonsense', seed: 7 }), /no kind “nonsense” \(there are .*brand-launch.*\), so these come from all/);
+  for (const [said, meant] of [['social', 'social-ad'], ['data', 'data-story'], ['a product demo', 'physical-product']] as const) assert.equal(deal({ fits: said, seed: 7 }), deal({ fits: meant, seed: 7 }), `${said} is ${meant}`);
+  // Whatever word somebody comes with, there is something to read.
+  for (const [word, says] of [['path', /Of shape layers[\s\S]*SVG path/], ['trimend', /trimEnd/], ['pixel', /^Pixel motion/], ['value', /drives them all|\$accent/], ['anchorX', /every layer/]] as const) assert.match(lookUp(word), says, word);
+  assert.match(search('count up number chart data bars').slice(0, 4).join('\n'), / count  move/);
+  assert.match(search('shared animated number')[0]!, / values /);
 });
 
 test('colours by others can be looked up and put to use', () => {

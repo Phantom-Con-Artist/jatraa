@@ -112,6 +112,45 @@ test('fast things blur along their way by half the frame', async () => {
   assert.equal(sharp(80, 45)[0], 255);
 });
 
+test('a shape far larger than the frame sits where it should while it glides past, and its many moments share a picture', async () => {
+  // A fence of 200 posts, each 100 px wide with a gap as wide.
+  const fence = Array.from({ length: 200 }, (_, i) => `M${i * 200} -500h100v1000h-100z`).join('');
+  const layers = (motionBlur: boolean, more: Partial<Layer> = {}): Layer[] => [{ id: 'fence', type: 'shape', shape: 'path', path: fence, fill: '#ffffff', motionBlur, x: { keys: [{ t: 0, v: -10000 }, { t: 2000, v: -14000, ease: 'linear' }] }, ...more }];
+  for (const T of [0, 40, 520, 1960]) {
+    const at = await look(layers(false), T, { fps: 25 });
+    for (const x of [3, 41, 79, 118, 157]) { const post = ((x + 0.5 - W / 2 + 10000 + 2 * T) % 200) - 100; if (Math.abs(post) > 2 && Math.abs(post) < 98) assert.equal(at(x, 45)[0], post < 0 ? 255 : 0, `at ${T} ms, ${x}`); }
+  }
+  // With an outline there are two pictures in one, and both have their colour.
+  const lined = await look(layers(false, { stroke: '#00ff00', strokeWidth: 20 }), 0, { fps: 25 });
+  assert.deepEqual([lined(105, 45), lined(82, 45)], [[255, 255, 255, 255], [0, 255, 0, 255]]);
+  // 40 px while the shutter is open: every frame is made of many moments, but the card is not filled with a picture for each.
+  await camera.ask('rest');
+  await camera.load(newFilm('test', { width: W, height: H, fps: 25, background: '#000000', layers: layers(true), shutter: { angle: 180 } }));
+  for (let T = 0; T < 1000; T += 40) await camera.ask('frame', { T, scale: 1, samples: 48, pixels: 'rgba', bare: false });
+  const { held } = await camera.json<{ held: number }>('about');
+  assert.ok(held > 0 && held < 60, `${held} MB for 25 frames`);
+  await camera.ask('rest');
+  assert.equal((await camera.json<{ held: number }>('about')).held, 0, 'with nothing to do it gives everything back');
+  assert.equal((await look(layers(false), 40, { fps: 25 }))(3, 45)[0], ((3.5 - W / 2 + 10080) % 200) < 100 ? 255 : 0, 'and draws again when asked');
+});
+
+test('a line that is being drawn is as long as it says, sharp and blurred', async () => {
+  const line = (trimEnd: unknown): Layer => ({ id: 'line', type: 'shape', shape: 'path', path: 'M-60 0H60', fill: '#00000000', stroke: '#ffffff', strokeWidth: 10, cap: 'butt', trimEnd } as Layer);
+  const long = async (trimEnd: unknown, T: number, params: object) => { const at = await look([line(trimEnd)], T, { fps: 25 }, params); let sum = 0; for (let x = 0; x < W; x++) sum += (at(x, 45)[0] / 255) ** 2.2; return sum; };
+  for (const share of [0.1, 0.37, 0.5001, 0.93, 1]) near(await long(share, 0, { samples: 1 }), share * 120, 0.6);
+  // It grows by 24 px in a frame, so by 12 px while the shutter is open, and is seen half as long on the way.
+  const grows = { keys: [{ t: 0, v: 0 }, { t: 200, v: 1, ease: 'linear' }] };
+  near(await long(grows, 80, {}), 48, 0.8);
+});
+
+test('a streak fades out towards its ends', async () => {
+  const at = await look([box('bar', '#ffffff', { width: 6, height: 60, effects: [{ type: 'streak', length: 120 }] })]);
+  const row = Array.from({ length: 78 }, (_, i) => at(80 + i, 45)[0]);
+  assert.ok(row[0]! > 40 && row.at(-1)! < 12, row.join(' '));
+  assert.ok(row.every((v, i) => !i || v <= row[i - 1]! + 1), `it never grows again: ${row.join(' ')}`);
+  assert.ok(Math.max(...row.slice(4).map((v, i) => row[i + 3]! - v)) < 26, `no hard end: ${row.join(' ')}`);
+});
+
 test('on the first frame after a cut nothing of the old shot is left, however fast it moved', async () => {
   const moving = (id: string, fill: string, at: number): Layer => box(id, fill, { at, length: 400, width: 40, x: { keys: [{ t: 0, v: -60 }, { t: 400, v: 60, ease: 'linear' }] } });
   const track: Layer = { id: 'V1', type: 'group', track: 'picture', layers: [moving('red', '#ff0000', 0), moving('green', '#00ff00', 400)] };

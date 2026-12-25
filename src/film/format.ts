@@ -156,13 +156,13 @@ export const COMMON: Record<string, Spec> = {
   skew: number(0, '°', 'slants sideways', { group: 'place' }),
   anchorX: number(0.5, '', 'point it turns and grows around: 0 left, 1 right. A drawn path turns around its own 0,0 unless this is set', { step: 0.01, group: 'place' }),
   anchorY: number(0.5, '', '0 top, 1 bottom', { step: 0.01, group: 'place' }),
-  along: { kind: 'path', rest: '', about: 'an SVG path to travel on, from its pin', group: 'place' },
+  along: { kind: 'path', rest: '', about: 'an SVG path to travel on, from its pin; measure "values" says at which progress its corners lie', group: 'place' },
   progress: share(0, 'how far along that path, by distance', { group: 'place' }),
   orient: { kind: 'flag', rest: false, about: 'points the layer in the direction of travel', still: true, group: 'place' },
   opacity: share(1, '0 hidden, 1 solid', { group: 'look' }),
   blur: number(0, 'px', 'softness', { min: 0, group: 'look' }),
   blend: choice('normal', BLENDS, 'how it mixes with what is behind', { group: 'look' }),
-  pin: choice('center', PINS, 'this point of the layer sits on the same point of its parent; x and y move it from there', { group: 'place' }),
+  pin: choice('center', PINS, 'this point of the layer sits on the same point of its parent; x and y move it from there. So at the right and the bottom, numbers below 0 bring it inwards', { group: 'place' }),
   clock: number(0, 'ms', 'time inside the layer; set keys to slow, stop or reverse its content', { group: 'time' }),
   hold: number(1, '', 'shows each drawing for this many frames; 2 is animation on twos', { min: 1, step: 1, still: true, group: 'time' }),
   motionBlur: { kind: 'flag', rest: true, about: 'blurs with speed', still: true, group: 'time' },
@@ -264,7 +264,8 @@ export const TYPES = {
     radius: number(0, 'px', 'of the corners', { min: 0, group: 'shape' }),
     points: number(5, '', 'corners of a polygon, tips of a star', { min: 3, max: 200, step: 1, group: 'shape' }),
     inner: share(0.5, 'how deep a star is cut', { group: 'shape' }),
-    path: { kind: 'path', rest: '', about: 'an SVG path around 0,0; keys morph it', group: 'shape' },
+    path: { kind: 'path', rest: '', about: 'an SVG path around 0,0; keys morph it. Its numbers can be rules: "M {a.cx} {a.cy} L {b.cx} {b.cy}" always joins a and b', group: 'shape' },
+    morph: choice('straight', ['straight', 'bend'], 'how keys on path change into each other. bend turns and bends the line, so that it keeps its length while it curls up into a ring; straight moves its points the shortest way', { still: true, group: 'shape' }),
     fill: { kind: 'paint', rest: '#ffffff', about: 'colour, or a gradient: {gradient: "linear", "radial" or "conic", angle: 90, x: 0.5, y: 0.5, radius: 0.5, stops: [[0, "#fff"], [1, "#888"]]}', group: 'look' },
     stroke: { kind: 'paint', rest: '#00000000', about: 'line colour or gradient', group: 'look' },
     strokeWidth: number(0, 'px', 'line width', { min: 0, group: 'look' }),
@@ -273,7 +274,7 @@ export const TYPES = {
     dash: number(0, 'px', 'length of dashes; 0 draws a whole line', { min: 0, group: 'look' }),
     gap: number(0, 'px', 'between dashes; 0 is the same as the dash', { min: 0, group: 'look', zero: 'as dash' }),
     dashOffset: number(0, 'px', 'moves the dashes along', { group: 'look' }),
-    trimStart: share(0, 'draws the line from here', { group: 'draw' }),
+    trimStart: share(0, 'draws the line from here. 0 is the top of an ellipse, the top left corner of a rect and the first tip of a star, and the line runs clockwise', { group: 'draw' }),
     trimEnd: share(1, 'to here: key it from 0 to 1 to draw the line', { group: 'draw' }),
     trimOffset: number(0, '', 'moves the drawn part along; 1 is once around', { step: 0.01, group: 'draw' }),
     wobble: number(0, 'px', 'a hand-drawn line that never sits still', { min: 0, group: 'draw' }),
@@ -292,7 +293,7 @@ export const TYPES = {
   },
   cels: {
     ...SIZED(1000, 1000),
-    cels: { kind: 'object', rest: [], about: 'drawings, one after another: [{at, svg}] or [{at, use}] to show an earlier one again', still: true, group: 'draw' },
+    cels: { kind: 'object', rest: [], about: 'drawings, one after another: [{"at": 0, "svg": "<svg …>"}, {"at": "3f", "svg": …}, {"at": "6f", "use": 0}]; use shows one of this list again, by its number, and the first is 0', still: true, group: 'draw' },
     boil: number(0, 'px', 'redraws lines a little differently on every new drawing', { min: 0, group: 'draw' }),
   },
   shader: {
@@ -378,6 +379,10 @@ const WHEEL = (about: string): Record<string, Spec> => ({
 });
 export const HUES = { red: 29, orange: 55, yellow: 105, green: 145, aqua: 195, blue: 264, purple: 300, magenta: 330 } as const;
 
+/** What decides the place of a pixel in the colours of a cycle, and what a cell of it is printed as. */
+export const CYCLES = ['light', 'color', 'place', 'middle', 'turn', 'number'] as const;
+export const MARKS = ['square', 'dot', 'diamond', 'line', 'ring', 'cross'] as const;
+
 /** Effects run in order on the drawn layer, in film pixels. On an adjust layer they change everything behind it. */
 export const EFFECTS: Record<string, { about: string; params: Record<string, Spec> }> = {
   blur: { about: 'soft focus', params: { radius: number(12, 'px', 'how soft', { min: 0 }) } },
@@ -395,9 +400,34 @@ export const EFFECTS: Record<string, { about: string; params: Record<string, Spe
   split: { about: 'red and blue slide apart, as on a cheap lens', params: { amount: number(8, 'px', 'how far'), angle: number(0, '°', 'direction') } },
   lens: { about: 'bulges or pinches the picture', params: { amount: number(0.15, '', 'above 0 bulges, below 0 pinches', { min: -1, max: 1, step: 0.01 }) } },
   pixels: { about: 'big square pixels', params: { size: number(24, 'px', 'of a pixel', { min: 1 }) } },
+  cycle: {
+    about: 'colour cycling: every pixel, or halftone dot, stays where it is while the colours run through it, as in the pixel art of early games',
+    params: {
+      colors: { kind: 'paint', rest: { gradient: 'linear', angle: 90, stops: [[0, '#0b1a3a'], [0.45, '#1f6fb5'], [0.8, '#8fe0ff'], [1, '#ffffff']] }, about: 'the colours that run, as a gradient; its angle does not count. See-through colours leave holes' },
+      steps: number(16, '', 'how many colours that makes. 0 takes just the colours of the gradient, each once', { min: 0, max: 64, step: 1 }),
+      speed: number(8, '', 'colours a second; below 0 they run backwards', { step: 0.5 }),
+      shift: number(0, '', 'colours further on: keys on it, with speed 0, move them to a beat', { step: 0.5 }),
+      back: { kind: 'flag', rest: false, about: 'runs there and back through the colours, so that the last never meets the first', still: true },
+      blend: share(1, 'how colours change: 0 jumps, 1 fades all the time'),
+      by: choice('light', CYCLES, 'what decides where in the colours a pixel begins. light: how bright it is. color: the one of the colours it has; others stay as they are. place: how far along angle it lies, for flat layers. middle: how far from the middle. turn: which way from the middle. number: for a drawing in GLSL that says it itself, as vec4(i, 0, 0, 1) with i from 0 to 1; what has green or blue in it stays as drawn'),
+      repeat: number(1, '×', 'for light, number and turn: how often the colours follow each other from dark to light, or once around', { min: 0.1, max: 64, step: 0.5 }),
+      angle: number(90, '°', 'for place: the way they run; 90 is down'), length: number(400, 'px', 'for place and middle: from one round of colours to the next', { min: 1 }),
+      rough: share(0, 'for place, middle and turn: how ragged the bands are'),
+      near: share(0.08, 'for color: how far a colour may be off and still count'),
+      into: { kind: 'paint', rest: '#00000000', about: 'draws with these colours instead, such as those of the night; keys turn day into night. Not used while see-through' },
+      size: number(6, 'px', 'of a pixel or halftone cell. 0 keeps the picture sharp', { min: 0 }),
+      mark: choice('square', MARKS, 'what a cell is printed as. All but square are halftones: how large the mark is follows the light'),
+      own: share(0, 'how much of the picture’s own colours stays'),
+      screen: number(0, '°', 'turns the cells, as a printing screen; 15, 45 and 75 are usual'),
+      swell: share(0, 'halftones: 1 lets the marks grow and shrink with the colours that pass, 0 leaves their size to the picture'),
+      ink: { kind: 'flag', rest: false, about: 'halftones: large marks where it is dark, as ink on paper, instead of where it is light', still: true },
+      paper: { kind: 'color', rest: '#00000000', about: 'halftones: between the marks' },
+      dither: share(0, 'mixes neighbouring colours in a fixed pattern'),
+    },
+  },
   dots: { about: 'printed as dots', params: { size: number(12, 'px', 'between dots', { min: 2 }), angle: number(30, '°', 'of the screen'), color: { kind: 'color', rest: '#111111', about: 'of the ink' }, paper: { kind: 'color', rest: '#00000000', about: 'behind the dots' } } },
   sweep: { about: 'a bar of light crosses', params: { progress: share(0, 'where the bar is'), angle: number(20, '°', 'slant'), width: number(200, 'px', 'of the bar', { min: 1 }), strength: number(0.8, '', 'how bright', { min: 0, step: 0.05 }), color: { kind: 'color', rest: '#ffffff', about: 'of the light' } } },
-  wipe: { about: 'uncovers the layer behind a soft edge', params: { progress: share(1, '0 hidden, 1 shown'), angle: number(0, '°', 'direction of travel'), softness: number(60, 'px', 'of the edge', { min: 0 }) } },
+  wipe: { about: 'uncovers the layer behind a soft edge', params: { progress: share(1, '0 hidden, 1 shown. The middle of the edge lies (progress - 0.5) × (width + softness) from the middle of the layer'), angle: number(0, '°', 'direction of travel'), softness: number(60, 'px', 'of the edge', { min: 0 }) } },
   dissolve: { about: 'uncovers the layer in ragged patches, like ink spreading', params: { progress: share(1, '0 hidden, 1 shown'), size: number(180, 'px', 'of the patches', { min: 2 }), softness: share(0.15, 'of the edge'), x: number(0, 'px', 'starts here when spread is above 0'), y: number(0, 'px', 'starts here'), spread: share(0, '1 grows from that point, 0 everywhere at once') } },
   sharpen: { about: 'crisper edges', params: { amount: number(0.5, '', 'how much', { min: 0, step: 0.05 }) } },
   grade: {

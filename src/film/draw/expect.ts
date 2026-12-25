@@ -26,8 +26,10 @@ function cutAt(text: string, signs: readonly string[]): { parts: string[]; found
   return { parts: [...parts, text.slice(from)].map((p) => p.trim()), found };
 }
 
-interface Comparison { left: string; sign: Sign; right: string }
+/** `or` holds a whole condition with || in it, which is only true or false. */
+interface Comparison { left: string; sign: Sign | 'or'; right: string }
 function claimsOf(that: string): Comparison[] {
+  if (cutAt(that, ['||', ' or ']).found.length) return [{ left: cutAt(that, [' or ']).parts.map((part) => cutAt(part, [' and ']).parts.join(' && ')).join(' || '), sign: 'or', right: '1' }];
   return cutAt(that, ['&&', ' and ']).parts.map((part) => {
     const { parts, found } = cutAt(part, SIGNS);
     if (found.length !== 1) throw new Error(`"${part}" is not a comparison. Write one such as title.bottom < line.top - 20`);
@@ -78,6 +80,23 @@ export async function expect(projector: Projector, list: Claimed[]): Promise<Out
     memory: (_, make) => make(),
   });
   const show = (n: number) => Number(n.toFixed(2));
+  /** Whether a place or size was asked for while the camera shows the film larger, smaller or from elsewhere. */
+  const camera = film.layers.find((l) => l.type === 'camera' && !l.hidden);
+  const throughCamera = (T: number, words: string): boolean => {
+    if (!camera || !/\.(left|right|top|bottom|x|y|w|h|cx|cy|width|height|size|scale)\b/.test(words)) return false;
+    const place = scene.places.get(camera.id)!;
+    return (['zoom', 'x', 'y', 'z', 'rotation', 'rotationX', 'rotationY'] as const).some((name) => Math.abs(Number(scene.valueAt(place, name, T)) - (name === 'zoom' ? 1 : 0)) > 1e-3);
+  };
+  /** Where a layer is seen, turned or sized otherwise than its own property says: the property as well. */
+  const own = (T: number, words: string): string => {
+    const told: string[] = [];
+    for (const [, id, name] of words.matchAll(/([\w-]+)\.(x|y|scale|rotation|opacity)\b/g)) {
+      const place = scene.places.get(id!);
+      const [now, set] = [seen(T).get(id!)?.[name as 'x'], place && Number(scene.valueAt(place, name!, T))];
+      if (now !== undefined && set !== undefined && Math.abs(now - set) > (name === 'x' || name === 'y' ? 1 : 0.005)) told.push(`${id}.${name} itself is set to ${show(set)}`);
+    }
+    return told.length ? ` (seen in the frame, with all that is around it; ${[...new Set(told)].join(', ')})` : '';
+  };
   const timesOf = (promise: Claimed): number[] => {
     const [from, to] = promise.at !== undefined ? [promise.at, promise.at] : [promise.from ?? 0, Math.min(promise.to ?? film.length, film.length - frame)];
     const times: number[] = [];
@@ -103,14 +122,14 @@ export async function expect(projector: Projector, list: Claimed[]): Promise<Out
         try {
           a = Number(c.a(env(T)));
           b = Number(c.b(env(T)));
-          by = c.sign === '==' ? Math.abs(a - b) - within : c.sign === '!=' ? (Math.abs(a - b) <= within ? 1 : -1) : c.sign.startsWith('<') ? a - b : b - a;
+          by = c.sign === 'or' ? (a ? -1 : 1) : c.sign === '==' ? Math.abs(a - b) - within : c.sign === '!=' ? (Math.abs(a - b) <= within ? 1 : -1) : c.sign.startsWith('<') ? a - b : b - a;
         } catch (error) { if (!(error instanceof NotThere)) throw error; absent.set(T, error.message); break; }
-        const broken = c.sign === '<' || c.sign === '>' ? by >= 0 : by > (c.sign === '==' || c.sign === '!=' ? 0 : 1e-6);
+        const broken = c.sign === '<' || c.sign === '>' ? by >= 0 : by > (c.sign === '==' || c.sign === '!=' || c.sign === 'or' ? 0 : 1e-6);
         if (!broken) continue;
         first ??= T;
         last = T;
         count++;
-        if (!worst || by > worst.by) worst = { T, by, say: `${c.left} is ${show(a)} and ${c.right}${/^-?[\d.]+$/.test(c.right) ? '' : ` is ${show(b)}`}` };
+        if (!worst || by > worst.by) worst = { T, by, say: c.sign === 'or' ? 'none of it is true' : `${c.left} is ${show(a)}${/^-?[\d.]+$/.test(c.right) ? '' : `, ${c.right} is ${show(b)}`}${throughCamera(T, `${c.left} ${c.right}`) ? ', as the camera shows it' : ''}${own(T, `${c.left} ${c.right}`)}` };
       }
       const [missing] = absent.values();
       if (absent.size === times.length) return { that, ok: false, at: from, say: `${missing} is not in the picture ${times.length === 1 ? `at ${Math.round(from)} ms` : 'on any of these frames'}` };

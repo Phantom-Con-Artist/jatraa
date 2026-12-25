@@ -118,8 +118,31 @@ export const transformPath = (path: Path, [a, b, c, d, e, f]: Matrix): Path => p
   return { closed, pts: out };
 });
 
+/** What was worked out about paths. A path is never changed: another one takes its place. */
+const boxes = new WeakMap<Path, readonly [number, number, number, number]>();
+const names = new WeakMap<Path, string>();
+
+/** A short name for what a path looks like. Paths with the same curves have the same name. */
+export function pathName(path: Path): string {
+  const known = names.get(path);
+  if (known !== undefined) return known;
+  let [a, b, count] = [0xdeadbeef, 0x41c6ce57, 0];
+  const add = (n: number) => { a = Math.imul(a ^ n, 2654435761); b = Math.imul(b ^ n, 1597334677); a ^= a >>> 15; b ^= b >>> 13; };
+  for (const { pts, closed } of path) { for (const n of new Uint32Array(new Float64Array(pts).buffer)) add(n); add(closed ? 1 : 2); count += pts.length; }
+  const name = `${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}-${count}`;
+  names.set(path, name);
+  return name;
+}
+
 /** Left, top, right, bottom of the drawn curves, not of their control points. */
-export function pathBounds(path: Path): [number, number, number, number] {
+export function pathBounds(path: Path): readonly [number, number, number, number] {
+  const known = boxes.get(path);
+  if (known) return known;
+  const box = measured(path);
+  boxes.set(path, box);
+  return box;
+}
+function measured(path: Path): [number, number, number, number] {
   const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
   const add = (x: number, y: number) => { box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y); };
   for (const { pts } of path) {
@@ -206,6 +229,64 @@ export function align(from: Path, to: Path): [Path, Path] {
 /** Between two outlines from align. */
 export const mixPaths = (a: Path, b: Path, p: number): Path => a.map((sub, i) => ({ closed: p < 0.5 ? sub.closed : b[i]!.closed, pts: sub.pts.map((v, k) => v + (b[i]!.pts[k]! - v) * p) }));
 
+/** An angle by the shortest way round. */
+const shortest = (angle: number): number => angle - 2 * Math.PI * Math.round(angle / (2 * Math.PI));
+
+/** Outlines from align, cut into so many curves that they bend evenly. */
+export function forBending([a, b]: [Path, Path]): [Path, Path] {
+  const cut = (sub: Sub, parts: number): Sub => ({ closed: sub.closed, pts: [...sub.pts.slice(0, 2), ...Array.from({ length: curves(sub) }, (_, n) => {
+    let rest = curveOf(sub.pts, n);
+    return Array.from({ length: parts }, (_, k) => { if (k === parts - 1) return rest.slice(2); const [first, second] = splitCurve(rest, 1 / (parts - k)); rest = second; return first.slice(2); }).flat();
+  }).flat()] });
+  const parts = a.map((sub) => Math.max(1, Math.ceil(16 / curves(sub))));
+  return [a.map((sub, i) => cut(sub, parts[i]!)), b.map((sub, i) => cut(sub, parts[i]!))];
+}
+
+/** Between two outlines of forBending: every piece keeps its length and turns, instead of its points taking the straight way. So a line stays as long as it is while it curls up. */
+export function bendPaths(a: Path, b: Path, p: number): Path {
+  const goesOn = (path: Path, i: number) => { const [u, v] = [path[i - 1]!.pts, path[i]!.pts]; return Math.hypot(v[0]! - u.at(-2)!, v[1]! - u.at(-1)!) < 0.5; };
+  const made: Path = [];
+  for (let from = 0, to = 1; from < a.length; from = to++) {
+    // Parts that go on where the last one ends, before and after, stay together on the way.
+    while (to < a.length && goesOn(a, to) && goesOn(b, to)) to++;
+    const [u, v] = [a, b].map((path) => path.slice(from, to).flatMap((sub, k) => (k ? sub.pts.slice(2) : sub.pts))) as [number[], number[]];
+    const round = to === from + 1 && a[from]!.closed && b[from]!.closed;
+    const pts = bent(u, v, p, round);
+    let at = 0;
+    for (let k = from; k < to; k++) { const long = a[k]!.pts.length; made.push({ closed: round, pts: pts.slice(at, at + long) }); at += long - 2; }
+  }
+  return made;
+}
+
+/** The pieces of a line, the curves’ handles included: how long each is, and where it points. */
+function piecesOf(pts: number[]): { long: number[]; way: number[] } {
+  const [long, way]: [number[], number[]] = [[], []];
+  for (let i = 0; i + 3 < pts.length; i += 2) { const [x, y] = [pts[i + 2]! - pts[i]!, pts[i + 3]! - pts[i + 1]!]; long.push(Math.hypot(x, y)); way.push(Math.atan2(y, x)); }
+  // A handle that lies on its point points nowhere, so it takes the direction beside it.
+  const sure = long.map((l) => l > 1e-6);
+  for (let i = 1; i < way.length; i++) if (!sure[i] && sure[i - 1]) [way[i], sure[i]] = [way[i - 1]!, true];
+  for (let i = way.length - 2; i >= 0; i--) if (!sure[i] && sure[i + 1]) [way[i], sure[i]] = [way[i + 1]!, true];
+  for (let i = 1; i < way.length; i++) way[i] = way[i - 1]! + shortest(way[i]! - way[i - 1]!);
+  return { long, way };
+}
+
+function bent(u: number[], v: number[], p: number, round: boolean): number[] {
+  const [a, b] = [piecesOf(u), piecesOf(v)];
+  // The middle turns the shorter way, and both ends follow it.
+  const half = a.way.length >> 1, turn = shortest(b.way[half]! - a.way[half]!) - (b.way[half]! - a.way[half]!);
+  const pts = [0, 0], far = [0];
+  for (const [i, long] of a.long.entries()) {
+    const [l, w] = [Math.max(0, long + (b.long[i]! - long) * p), a.way[i]! + (b.way[i]! + turn - a.way[i]!) * p];
+    pts.push(pts[i * 2]! + Math.cos(w) * l, pts[i * 2 + 1]! + Math.sin(w) * l);
+    far.push(far[i]! + l);
+  }
+  // What was closed stays closed: the gap is shared out along the way.
+  if (round && far.at(-1)! > 0) { const [x, y] = [pts.at(-2)!, pts.at(-1)!]; for (const [i, l] of far.entries()) { pts[i * 2]! -= (x * l) / far.at(-1)!; pts[i * 2 + 1]! -= (y * l) / far.at(-1)!; } }
+  const middle = (list: number[], axis: number) => { let sum = 0; for (let i = axis; i < list.length; i += 2) sum += list[i]!; return sum / (list.length / 2); };
+  const by = [0, 1].map((axis) => middle(u, axis) + (middle(v, axis) - middle(u, axis)) * p - middle(pts, axis));
+  return pts.map((n, i) => n + by[i % 2]!);
+}
+
 const SAMPLES = 24;
 interface Ruler { length: number; subs: Array<{ from: number; length: number; marks: Float64Array }> }
 const rulers = new WeakMap<Path, Ruler>();
@@ -233,6 +314,12 @@ export function rulerOf(path: Path): Ruler {
   const ruler = { length: total, subs };
   rulers.set(path, ruler);
   return ruler;
+}
+
+/** Where along a path, by distance, its points lie: what "progress" is there. */
+export function stopsOf(path: Path): Array<{ x: number; y: number; share: number }> {
+  const { length, subs } = rulerOf(path);
+  return path.flatMap(({ pts }, i) => Array.from({ length: (pts.length - 2) / 6 + 1 }, (_, k) => ({ x: pts[k * 6]!, y: pts[k * 6 + 1]!, share: length ? (subs[i]!.from + subs[i]!.marks[k * SAMPLES]!) / length : 0 })));
 }
 
 /** Which curve lies at a distance along one outline, and where on it. */
@@ -279,14 +366,32 @@ function piece(sub: Sub, marks: Float64Array, from: number, to: number): Sub | n
   return pts.length ? { closed: false, pts } : null;
 }
 
-/** Only the part of the line between two shares of its length. The offset may push it past the end, where it starts again. */
-export function trimPath(path: Path, start: number, end: number, offset = 0): Path {
+/** A stretch of a line, from one share of its length to another. */
+export type Stretch = [from: number, to: number];
+
+/** What is left of a line between two shares of its length. The offset may push it past the end, where it starts again. */
+export function stretchesOf(start: number, end: number, offset = 0): Stretch[] {
   const span = Math.min(1, Math.max(0, end - start));
-  if (span >= 1 - 1e-9) return path;
+  if (span >= 1 - 1e-9) return [[0, 1]];
   if (span <= 0) return [];
-  const ruler = rulerOf(path);
   const a = (((start + offset) % 1) + 1) % 1;
-  const parts: Array<[number, number]> = a + span <= 1 ? [[a, a + span]] : [[a, 1], [0, a + span - 1]];
+  return a + span <= 1 ? [[a, a + span]] : [[a, 1], [0, a + span - 1]];
+}
+export const isWhole = ([first]: Stretch[]): boolean => !!first && first[1] - first[0] >= 1 - 1e-9;
+
+/** Where only one of the two shows something. */
+export function changeBetween(one: Stretch[], other: Stretch[]): Stretch[] {
+  const marks = [...new Set([...one, ...other].flat())].sort((a, b) => a - b);
+  const shows = (list: Stretch[], at: number) => list.some(([from, to]) => at > from && at < to);
+  return marks.slice(1).flatMap((to, i): Stretch[] => { const from = marks[i]!; const middle = (from + to) / 2; return shows(one, middle) !== shows(other, middle) ? [[from, to]] : []; });
+}
+
+/** Only the part of the line between two shares of its length. */
+export function trimPath(path: Path, start: number, end: number, offset = 0): Path {
+  const parts = stretchesOf(start, end, offset);
+  if (!parts.length) return [];
+  if (isWhole(parts)) return path;
+  const ruler = rulerOf(path);
   return parts.flatMap(([from, to]) => path.flatMap((sub, i) => {
     const { from: s, length, marks } = ruler.subs[i]!;
     const [f, t] = [Math.max(0, from * ruler.length - s), Math.min(length, to * ruler.length - s)];

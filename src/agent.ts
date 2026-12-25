@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { pageAddress } from './address.ts';
 import { describeAction, type Action } from './capture.ts';
 import { describe } from './describe.ts';
-import type { Content, Room, ToolResult } from './link.ts';
+import type { Content, Does, Room, ToolResult } from './link.ts';
 import type { Agent, Looking, Session } from './session.ts';
 import { MAX_FRAMES } from './sheet.ts';
 import { formatMs, toUs } from './timeline.ts';
@@ -27,6 +27,7 @@ interface Context { session: Session; agent: Agent; signal: AbortSignal }
 interface Tool<S extends z.ZodRawShape> {
   description: string;
   input: S;
+  does: Does;
   /** Only makes sense with a person at the other end. */
   needsHuman?: boolean;
   run(context: Context, input: z.infer<z.ZodObject<S>>): Promise<Content[]>;
@@ -39,12 +40,14 @@ const span = (fromMs: number, toMs: number) => `${fromMs} to ${toMs}ms`;
 
 export const TOOLS = {
   status: tool({
+    does: 'reads',
     description: 'What is open and where things stand: page, actions, changes and their decisions, open notes, and what the human is looking at.',
     input: {},
     run: async ({ session }) => text(session.report()),
   }),
 
   open: tool({
+    does: 'fetches',
     description: 'Open a page (web address or file path) with its clock stopped at 0ms. In the shared app this changes the page for the human too, and brings back earlier notes and changes for it.',
     input: { url: z.string(), width: z.number().int().min(100).max(3840).default(1280), height: z.number().int().min(100).max(3840).default(720), fps: z.number().int().min(1).max(1000).default(60).describe('How often page scripts get a frame') },
     run: async ({ session, agent }, { url, ...size }) => {
@@ -56,6 +59,7 @@ export const TOOLS = {
   }),
 
   describe: tool({
+    does: 'reads',
     description: 'Describe all motion in a time range: what moves, from and to, when, easing, overshoot, staggers and events.',
     input: { fromMs: ms.default(0), toMs: ms.default(3000), format: z.enum(['text', 'json']).default('text') },
     run: async ({ session, agent }, { fromMs, toMs, format }) => {
@@ -69,6 +73,7 @@ export const TOOLS = {
   }),
 
   sheet: tool({
+    does: 'reads',
     description: 'Contact sheet of labelled frames. Without timesMs it picks the key moments in the range. trail overlays the frames in one image to show the path.',
     input: { timesMs: z.array(ms).min(1).max(MAX_FRAMES).optional(), fromMs: ms.default(0), toMs: ms.default(3000), selector: z.string().optional().describe('Zoom in on this element'), trail: z.boolean().default(false), columns: z.number().int().min(1).max(8).optional() },
     run: async ({ session, agent }, { timesMs, fromMs, toMs, ...options }) => {
@@ -82,6 +87,7 @@ export const TOOLS = {
   }),
 
   inspect: tool({
+    does: 'reads',
     description: 'Exact position, size, style and running animations of matching elements at one moment.',
     input: { selector: z.string(), atMs: ms },
     run: async ({ session, agent }, { selector, atMs }) => {
@@ -93,6 +99,7 @@ export const TOOLS = {
   }),
 
   act: tool({
+    does: 'fetches',
     description: 'Do something on the page at a chosen time, then describe or sheet the range after it. Snaps to the nearest frame and is repeated whenever time goes back.',
     input: { type: z.enum(['click', 'hover', 'type', 'press', 'scroll']), atMs: ms, selector: z.string().optional(), text: z.string().optional(), key: z.string().optional(), y: z.number().optional() },
     run: async ({ session, agent }, { type, atMs, selector, text: typed, key, y }) => {
@@ -112,6 +119,7 @@ export const TOOLS = {
   }),
 
   patch: tool({
+    does: 'changes',
     description: 'Try new timing, easing or keyframes on CSS animations, transitions and Web Animations, or add css, and see what it does to the motion. With a human present it becomes a proposal for them to decide on. Script-driven motion can only be changed in its source.',
     input: {
       selector: z.string().optional().describe('Elements whose animations to change; may end in ::before or ::after'),
@@ -133,6 +141,7 @@ export const TOOLS = {
   }),
 
   reload: tool({
+    does: 'fetches',
     description: 'Load the page again after its source changed and say how the motion differs. Local files are noticed by themselves in the shared app.',
     input: { applied: z.array(z.number().int()).default([]).describe('Numbers of accepted changes you have now written into the source. If the source matches what was approved, their patches are dropped') },
     run: async ({ session, agent }, { applied }) => {
@@ -144,6 +153,7 @@ export const TOOLS = {
   }),
 
   note: tool({
+    does: 'changes',
     description: 'Write a short note for the human, pinned to a time and element, or reply to one of theirs.',
     needsHuman: true,
     input: { text: z.string().min(1), atMs: ms.optional(), selector: z.string().optional(), replyTo: z.number().int().optional(), done: z.boolean().default(false).describe('Also mark the note you reply to as dealt with') },
@@ -156,6 +166,7 @@ export const TOOLS = {
   }),
 
   ask: tool({
+    does: 'changes',
     description: 'Ask the human a question and wait for the answer. Offer options when the choices are clear; they can always answer in their own words.',
     needsHuman: true,
     input: { question: z.string().min(1), options: z.array(z.string()).max(5).default([]), waitSeconds: z.number().min(0).max(1500).optional() },
@@ -171,6 +182,7 @@ export const TOOLS = {
   }),
 
   wait: tool({
+    does: 'reads',
     description: 'Wait until the human writes, decides or changes something. Returns at once if there is news you have not seen.',
     needsHuman: true,
     input: { seconds: z.number().min(1).max(1500).optional().describe('How long at most. Use less than 60 if your client stops slow tools') },

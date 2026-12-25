@@ -126,6 +126,24 @@ test('ready-made movements and looks are one click away', async () => {
   await app.until('the tab', () => { const tab = [...document.querySelectorAll<HTMLElement>('.tabs [role=tab]')].find((t) => t.textContent === 'Moves')!; tab.click(); return document.querySelector('.move'); });
   await window.evaluate(() => [...document.querySelectorAll<HTMLElement>('.move')].find((m) => m.textContent!.startsWith('pop'))!.click());
   await written('the card pops up', () => (layer('card').scale as { keys?: Key[] }).keys!.length >= 2);
+  // What a move needs comes from the selection: the camera goes to the card, then follows it.
+  const press = (name: string) => window.evaluate((n) => [...document.querySelectorAll<HTMLElement>('.move')].find((m) => m.querySelector('span')!.textContent === n)!.click(), name);
+  const camera = () => saved().layers.find((l) => l.type === 'camera');
+  await press('aim');
+  await written('the camera goes to the card', () => ((camera()?.zoom as { keys?: Key[] } | undefined)?.keys?.length ?? 0) >= 2);
+  await app.chord('Control', 'z');
+  await press('follow');
+  await written('the camera follows the card', () => /follow\(card\.cx/.test((camera()?.x as { expr?: string } | undefined)?.expr ?? ''));
+  await app.chord('Control', 'z');
+  // Pixels and halftones: on what is selected, or as a layer of their own.
+  await app.until('the ready-made ones', () => document.querySelector('[data-pixel="molten"]'));
+  await window.evaluate(() => document.querySelector<HTMLElement>('[data-pixel="molten"]')!.click());
+  await written('the card glows', () => (layer('card').effects ?? []).some((e) => e.type === 'cycle' && e.by === 'place'));
+  await window.evaluate(() => { const choice = document.querySelector<HTMLSelectElement>('select[aria-label="Printed as"]')!; choice.value = 'dot'; choice.dispatchEvent(new Event('change', { bubbles: true })); });
+  await window.evaluate(() => document.querySelector<HTMLElement>('[data-pixel="ice"]')!.click());
+  await written('as dots now', () => (layer('card').effects ?? []).filter((e) => e.type === 'cycle').map((e) => e.mark).join() === 'dot');
+  await app.press('Take off');
+  await written('without them', () => !layer('card').effects?.some((e) => e.type === 'cycle'));
   await window.evaluate(() => [...document.querySelectorAll<HTMLElement>('.tabs [role=tab]')].find((t) => t.textContent === 'Colour')!.click());
   await window.evaluate(() => [...document.querySelectorAll<HTMLElement>('.look')].find((l) => l.textContent === 'noir')!.click());
   await written('a look', () => layer('look').note === 'noir');

@@ -36,14 +36,25 @@ const PAPER = '#161618';
 const FONT = '"IBM Plex Mono", ui-monospace, monospace';
 const COLORS = ['#ff5d5d', '#4fc3ff', '#ffd24f', '#7dff8a', '#d59bff', '#ff9d4f', '#4fffe0', '#ff7ad1'];
 
-export async function drawn(projector: Projector, T: number, width: number, options: Partial<RenderOptions> = {}): Promise<OffscreenCanvas> {
+export async function drawn(projector: Projector, T: number, width: number, options: Partial<RenderOptions> = {}, alpha = !!options.bare): Promise<OffscreenCanvas> {
   const { film } = projector.scene!;
   const picture = await projector.exact({ T, scale: width / film.width, ...options });
-  const bytes = projector.read(picture, { alpha: !!options.bare });
+  const bytes = projector.read(picture, { alpha });
   const canvas = new OffscreenCanvas(picture.width, picture.height);
   canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(bytes.buffer as ArrayBuffer), picture.width, picture.height), 0, 0);
   projector.gl.release(picture);
   return canvas;
+}
+
+/** The same for looking at: squares show where nothing covers what will lie behind the film. */
+export async function shown(projector: Projector, T: number, width: number, options: Partial<RenderOptions> = {}): Promise<OffscreenCanvas> {
+  if (!options.bare && projector.scene!.background(T)[3] > 0.99) return drawn(projector, T, width, options);
+  const picture = await drawn(projector, T, width, options, true);
+  const board = new OffscreenCanvas(picture.width, picture.height);
+  const ctx = board.getContext('2d')!;
+  for (let y = 0; y < board.height; y += 12) for (let x = 0; x < board.width; x += 12) { ctx.fillStyle = ((x + y) / 12) % 2 ? '#75757b' : '#66666c'; ctx.fillRect(x, y, 12, 12); }
+  ctx.drawImage(picture, 0, 0);
+  return board;
 }
 
 const clock = (T: number, fps: number) => `${(T / 1000).toFixed(3)} s  f${Math.round((T * fps) / 1000)}`;
@@ -140,8 +151,10 @@ async function frames(projector: Projector, params: LookParams): Promise<Offscre
   const [w, h] = [Math.max(...windows.map((r) => r[2])), Math.max(...windows.map((r) => r[3]))];
   const columns = Math.min(times.length, params.columns ?? (times.length <= 1 ? 1 : times.length <= 4 ? 2 : w > h * 1.2 ? (times.length <= 9 ? 3 : 4) : Math.min(6, times.length)));
   const rows = Math.ceil(times.length / columns);
-  const width = params.width ?? (times.length === 1 ? 1280 : 1560);
   const gap = times.length === 1 ? 0 : 8;
+  const asked = params.width ?? (times.length === 1 ? 1280 : 1560);
+  // So narrow that nothing could be made out: then each of them was meant.
+  const width = times.length > 1 && asked / columns < 200 ? Math.min(2400, asked * columns + gap * (columns - 1)) : asked;
   const cell = Math.floor((width - gap * (columns - 1)) / columns);
   const tall = Math.round((cell * h) / w);
   const label = 20;
@@ -151,7 +164,7 @@ async function frames(projector: Projector, params: LookParams): Promise<Offscre
   ctx.fillRect(0, 0, sheet.width, sheet.height);
   const scale = Math.min(cell / w, projector.gl.maxSize / film.width);
   for (const [i, T] of times.entries()) {
-    const picture = await drawn(projector, T, film.width * scale, { samples: params.blur ? undefined : 1, most: 12, only: params.only ? new Set(params.only) : null, bare: params.bare, reveal: params.reveal });
+    const picture = await shown(projector, T, film.width * scale, { samples: params.blur ? undefined : 1, most: 12, only: params.only ? new Set(params.only) : null, bare: params.bare, reveal: params.reveal });
     const inner = picture.getContext('2d')!;
     marks(inner, projector, T, scale, params);
     const [x, y] = [(i % columns) * (cell + gap), Math.floor(i / columns) * (tall + label + gap)];
@@ -161,7 +174,6 @@ async function frames(projector: Projector, params: LookParams): Promise<Offscre
     ctx.beginPath();
     ctx.rect(x, y + label, cell, tall);
     ctx.clip();
-    if (params.bare) for (let v = 0; v < tall; v += 12) for (let u = 0; u < cell; u += 12) { ctx.fillStyle = ((u + v) / 12) % 2 ? '#3a3a3e' : '#2c2c30'; ctx.fillRect(x + u, y + label + v, 12, 12); }
     ctx.drawImage(picture, x + cell / 2 - (cx + film.width / 2) * scale, y + label + tall / 2 - (cy + film.height / 2) * scale);
     ctx.restore();
     ctx.fillStyle = INK;
@@ -176,7 +188,7 @@ async function onion(projector: Projector, params: LookParams): Promise<Offscree
   const width = params.width ?? 1280;
   const { times } = params;
   const middle = Math.floor(times.length / 2);
-  const sheet = await drawn(projector, times[middle]!, width, { samples: 1 });
+  const sheet = await shown(projector, times[middle]!, width, { samples: 1 });
   const ctx = sheet.getContext('2d')!;
   const only = params.only ?? params.layers;
   for (const [i, T] of times.entries()) {
@@ -204,7 +216,7 @@ async function trail(projector: Projector, params: LookParams): Promise<Offscree
   const { film } = projector.scene!;
   const { times } = params;
   const width = params.width ?? 1280;
-  const sheet = await drawn(projector, times[Math.floor(times.length / 2)]!, width, { samples: 1 });
+  const sheet = await shown(projector, times[Math.floor(times.length / 2)]!, width, { samples: 1 });
   const ctx = sheet.getContext('2d')!;
   ctx.fillStyle = '#00000060';
   ctx.fillRect(0, 0, sheet.width, sheet.height);
@@ -254,7 +266,7 @@ async function slice(projector: Projector, params: LookParams): Promise<Offscree
   const length = Math.hypot(x2 - x1, y2 - y1) * scale;
   const angle = Math.atan2(y2 - y1, x2 - x1);
   for (const [i, T] of times.entries()) {
-    const picture = await drawn(projector, T, film.width * scale, { samples: 1, only: params.only ? new Set(params.only) : null });
+    const picture = await shown(projector, T, film.width * scale, { samples: 1, only: params.only ? new Set(params.only) : null });
     ctx.save();
     ctx.beginPath();
     ctx.rect(left, 24 + i * row, width - left, row);

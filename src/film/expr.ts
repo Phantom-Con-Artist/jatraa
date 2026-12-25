@@ -78,6 +78,7 @@ function follow(target: Node, hz: Node, damping: Node, key: string): Node {
 }
 
 const text = (node: Node, env: Env) => String(node(env));
+const softly = (a: number, b: number, x: number) => { const p = clamp((x - a) / (b - a || 1e-9)); return p * p * (3 - 2 * p); };
 const FUNCTIONS: Record<string, { args: [number, number]; about: string; make(args: Node[], source: string): Node }> = {
   ...Object.fromEntries(([
     ['sin', Math.sin, 1], ['cos', Math.cos, 1], ['tan', Math.tan, 1], ['atan2', Math.atan2, 2], ['abs', Math.abs, 1], ['floor', Math.floor, 1], ['ceil', Math.ceil, 1], ['round', Math.round, 1],
@@ -87,7 +88,8 @@ const FUNCTIONS: Record<string, { args: [number, number]; about: string; make(ar
   min: { args: [1, 9], about: '', make: math(Math.min) },
   max: { args: [1, 9], about: '', make: math(Math.max) },
   clamp: { args: [1, 3], about: 'clamp(x, low, high)', make: math(clamp) },
-  smooth: { args: [3, 3], about: 'smooth(from, to, x) rises softly from 0 to 1', make: math((a, b, x) => { const p = clamp((x - a) / (b - a || 1e-9)); return p * p * (3 - 2 * p); }) },
+  smoothstep: { args: [3, 3], about: '', make: math(softly) },
+  smooth: { args: [3, 3], about: 'smooth(from, to, x) rises softly from 0 to 1; smoothstep is the same', make: math(softly) },
   map: { args: [5, 6], about: 'map(x, a, b, c, d, ease) moves x from a..b to c..d', make: (args) => (env) => { const [x, a, b, c, d] = args.slice(0, 5).map((n) => num(n(env))) as [number, number, number, number, number]; const p = clamp((x - a) / (b - a || 1e-9)); return c + (d - c) * easeAt(args[5] ? canonicalEase(text(args[5], env)) ?? 'linear' : 'linear', p); } },
   ease: { args: [2, 2], about: "ease('expo.out', x)", make: ([name, x]) => (env) => easeAt(canonicalEase(text(name!, env)) ?? 'linear', clamp(num(x!(env)))) },
   rand: { args: [1, 3], about: 'rand(seed), 0 to 1', make: math(rand) },

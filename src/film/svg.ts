@@ -134,7 +134,7 @@ export function layersFromSvg(source: string, given: Record<string, unknown>, na
     const line = parseFloat(style['stroke-width'] ?? '1') * Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
     const stroke = e.tag === 'line' || style.stroke ? paint(style.stroke, Number(style['stroke-opacity'] ?? 1), style) : '#00000000';
     return {
-      box,
+      box: [...box],
       layer: {
         id: nameOf(e, e.tag), type: 'shape', shape: 'path', path: formatPath(transformPath(moved, [1, 0, 0, 1, -cx, -cy])), x: round(cx), y: round(cy),
         fill: e.tag === 'line' ? '#00000000' : paint(style.fill ?? '#000000', Number(style['fill-opacity'] ?? 1), style),

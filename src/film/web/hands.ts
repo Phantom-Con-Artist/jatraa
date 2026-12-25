@@ -67,6 +67,8 @@ export function takeHands(time: PageTime, hand: Hand): Hands {
   let pointer: Pointer | null = null;
   let timers: number[] = [];
   let ways: Way[] = [];
+  /** Acts of typing that go on where the last one has clicked. */
+  const staying = new Set<string>();
   let swipe: { from: [number, number]; to: [number, number]; at: number; length: number } | null = null;
   let wheel: { at: number; length: number; far: number; gone: number; ease?: Ease } | null = null;
   const lost = new Set<string>();
@@ -421,7 +423,8 @@ export function takeHands(time: PageTime, hand: Hand): Hands {
     },
     choose: (act) => { const to = settle(act); if (!to?.el) return; press(to.el, 1, act.at); plan(act.at + PRESS, () => { release(1, act.at + PRESS); choose(act, to.el!); }); },
     type: (act) => {
-      if (act.on) { const to = settle(act); if (!to?.el) return; if (!focused || !to.el.contains(focused)) { press(to.el, 1, act.at); plan(act.at + PRESS, () => release(1, act.at + PRESS)); } }
+      // Whoever has clicked into a field goes on there, wherever in it the pointer lies.
+      if (act.on && !(staying.has(act.id) && focused && lookFor(act.on)?.contains(focused))) { const to = settle(act); if (!to?.el) return; if (!focused || !to.el.contains(focused)) { press(to.el, 1, act.at); plan(act.at + PRESS, () => release(1, act.at + PRESS)); } }
       for (const [t, letter] of lettersOf(act)) plan(act.at + t, () => {
         if (!focused?.isConnected) { if (!lost.has(act.id)) { lost.add(act.id); time.remark({ kind: 'act', where: act.id, text: `nothing has the focus at ${Math.round(act.at)} ms, so the words go nowhere. Say into which field with "on"` }); } return; }
         strike(letter === '\n' ? 'Enter' : letter === '\t' ? 'Tab' : letter === '\b' ? 'Backspace' : letter, { shiftKey: letter !== letter.toLowerCase() });
@@ -502,11 +505,16 @@ export function takeHands(time: PageTime, hand: Hand): Hands {
       if (waits) { const { startX = 0.7, startY = 0.8 } = given ?? {}; [hand.x, hand.y] = [innerWidth * startX, innerHeight * startY]; }
       const now = time.now();
       let free = -Infinity;
+      staying.clear();
+      let last: Act | null = null;
       for (const act of acts) {
         const name = JSON.stringify(act);
         const ahead = act.at >= now - 1e-3 && !hand.done.has(name);
         const rests = act.do === 'hover' ? 0 : REST;
-        if (act.do !== 'press' && act.do !== 'scroll' && (act.on || act.x !== undefined || act.y !== undefined) && ahead) {
+        const goes = act.do !== 'press' && act.do !== 'scroll' && (!!act.on || act.x !== undefined || act.y !== undefined);
+        if (act.do === 'type' && act.on && act.x === undefined && act.y === undefined && last?.on === act.on && ['click', 'type'].includes(last.do)) staying.add(act.id);
+        if (goes) last = act;
+        if (goes && ahead && !staying.has(act.id)) {
           const arrive = Math.max(free, act.at - rests);
           const begin = Math.max(free, arrive - (act.go ?? SLOWEST / (given?.pace ?? 1)));
           ways.push(begun.get(JSON.stringify([act, begin, arrive])) ?? { act, from: [NaN, NaN], left: null, begin, arrive, start: null, bend: given?.bend ?? 0.06 });

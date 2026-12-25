@@ -17,7 +17,7 @@ export function clients({ command, args, env }: Setup, { name = 'jatraa', window
   return [
     // The name comes before the variables, or Claude Code would read it as one more of them.
     { id: 'claude', name: 'Claude Code', where: terminal, text: `claude mcp add --scope user ${name} ${variables('-e')}-- ${run}` },
-    { id: 'codex', name: 'Codex', where: terminal, text: `codex mcp add ${name} ${variables('--env')}-- ${run}` },
+    { id: 'codex', name: 'Codex', where: `${terminal} Codex asks before Jatraa changes a film or adds a file. “Allow and don't ask me again” lets it work by itself.`, text: `codex mcp add ${name} ${variables('--env')}-- ${run}` },
     { id: 'cursor', name: 'Cursor', where: `Add this to ${home}${windows ? '.cursor\\mcp.json' : '.cursor/mcp.json'}.`, text: settings('mcpServers') },
     // Quotes inside quotes do not survive the terminals of Windows.
     windows

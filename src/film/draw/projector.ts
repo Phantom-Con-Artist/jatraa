@@ -1,9 +1,9 @@
-import { formatColor, toOklab, type Rgba } from '../color.ts';
-import { EFFECTS, HAIR, type Film, type Layer, type Media } from '../format.ts';
+import { formatColor, mixColors, toOklab, type Rgba } from '../color.ts';
+import { CYCLES, EFFECTS, HAIR, MARKS, type Film, type Layer, type Media } from '../format.ts';
 import { STEPS, type Curves } from '../curve.ts';
 import { readGrade, MAX_CURVE } from '../grade.ts';
 import { IDENTITY, invertPlane, multiply, place as placed, plane, project, scaleAt, type Mat4 } from '../matrix.ts';
-import { ellipsePath, pathBounds, polygonPath, rectPath, trimPath, wobblePath, type Path } from '../path.ts';
+import { changeBetween, ellipsePath, isWhole, pathBounds, pathName, polygonPath, rectPath, rulerOf, stretchesOf, trimPath, wobblePath, type Path } from '../path.ts';
 import { boxOf, cover, join, Scene, shapeGeometry, type Box, type Drawn, type DrawnEffect, type Geometry, type Measure, type Moment, type Props, type Sounds, type TextPart } from '../scene.ts';
 import { standsStill, type Gradient, type Paint } from '../track.ts';
 import { Assets, svgSize, type Loaded } from './assets.ts';
@@ -11,8 +11,8 @@ import { Gl, type Surface, type Uniform } from './gl.ts';
 import { HeardSounds } from './heard.ts';
 import type { Cell, Item, Outline } from '../web/talk.ts';
 import { Live, type Shot, type Sight } from './live.ts';
-import { fontOf, forgetText, measureText, pathMask, textKey, textMask, type Drawing, type Mask, type Parts, type TextGeometry } from './raster.ts';
-import { ADD, BELL, BOX, COMPOSITE, EFFECT_CODE, GROW, HALF, INSTANCE, LAYOUT, LEAF, LEAF_VERTEX, MASKS, MAX_STOPS, OUTPUT, PARTLY, PASSAGE_CODE, PICK, RECODE, shaderLayer, TRANSITION, VIDEO } from './shaders.ts';
+import { fontOf, forgetText, measureText, pathMask, textKey, textMask, touchUp, type Drawing, type Mask, type PathMask, type Parts, type TextGeometry } from './raster.ts';
+import { ADD, BELL, BOX, COMPOSITE, EFFECT_CODE, GROW, HALF, INSTANCE, LAYOUT, LEAF, LEAF_VERTEX, MASKS, MAX_STOPS, MOST_COLORS, OUTPUT, PARTLY, PASSAGE_CODE, PICK, RECODE, shaderLayer, TRANSITION, VIDEO } from './shaders.ts';
 
 /** A picture being drawn, and where its corner lies in the frame. `coded` is a page: on it colours are mixed as a browser does it, and not as light. */
 interface Target { surface: Surface; x: number; y: number; coded?: boolean }
@@ -67,9 +67,16 @@ export class Projector {
   #faces = new Map<string, FontFace>();
   #out: Surface | null = null;
   #moment: Moment = { T: 0, F: 0 };
+  /** For how many ms it had to wait for the graphics card. */
+  waited = 0;
+  /** From how many moments the latest frame was put together. */
+  moments = 1;
+  get #blurred(): boolean { return this.moments > 1; }
+  /** How many bytes it holds on the graphics card between two drawings. */
+  get held(): number { return this.gl.spare + this.assets.bytes + this.live.bytes; }
   #reveal: string | undefined;
   /** Which earlier frame of a clip to show while the right one is on its way. */
-  #lastFrame = new Map<string, Loaded>();
+  #lastFrame = new Map<string, string>();
   /** What the present drawing needs of each page. */
   #sights = new Map<string, Sight>();
   /** The pictures of the pages in the present drawing. */
@@ -124,6 +131,14 @@ export class Projector {
     if (fresh) { this.#fonts.clear(); forgetText(); this.assets.drop('text'); }
   }
 
+  /** Gives back what it holds on the graphics card, when there will be nothing to draw for a while. What is needed again is made again. */
+  rest() {
+    this.assets.rest();
+    this.live.rest();
+    this.gl.rest();
+    if (this.#out) { this.gl.gl.deleteTexture(this.#out.texture); this.gl.gl.deleteFramebuffer(this.#out.frame); this.#out = null; }
+  }
+
   /** Waits until everything the last drawing was missing has arrived. */
   async settle() { while (this.pending) { await Promise.all(this.#waitingFonts); await this.assets.settle(); await this.live.settle(); await this.sounds.settle(); } }
   /** Whether anything at all is still on its way, needed or not. */
@@ -151,6 +166,8 @@ export class Projector {
     const key = `${props.italic ? 'i' : ''}${Math.round(props.weight / 100)}|${props.font}|${[...new Set(text)].sort().join('')}`;
     const known = this.#fonts.get(key);
     if (known === true) return true;
+    // A clock that runs has other letters in every frame. Most of the time their font has been here for long.
+    if (!known && document.fonts.check(fontOf(props, 100), text || 'H')) { this.#fonts.set(key, true); return true; }
     if (!known) {
       const loading = document.fonts.load(fontOf(props, 100), text || 'H').catch(() => {}).then(() => { this.#fonts.set(key, true); this.#waitingFonts.delete(loading); this.assets.onArrive(); });
       this.#fonts.set(key, loading);
@@ -186,7 +203,7 @@ export class Projector {
   }
 
   /**
-   * How much happens while the shutter is open: the farthest any corner travels, in film pixels,
+   * How much happens while the shutter is open: the farthest that anything one sees travels, in film pixels,
    * and how many layers at the back do not change at all.
    */
   motion(F: number): { travel: number; still: number } {
@@ -195,30 +212,25 @@ export class Projector {
     const [a, b] = [this.scene!.frame({ T: open, F }), this.scene!.frame({ T: close, F })];
     let still = 0;
     while (still < a.length && b[still] && same(a[still]!, b[still]!)) still++;
+    const { width, height } = this.scene!.film;
+    const frame = boxOf(width, height);
     const travel = (x: Drawn[], y: Drawn[]): number => {
       let most = 0;
       for (const [i, m] of x.entries()) {
         const n = y[i];
-        if (!n || n.id !== m.id) continue;
+        if (!n || n.id !== m.id || (m.opacity <= 1e-4 && n.opacity <= 1e-4)) continue;
         if (m.children) most = Math.max(most, travel(m.children, n.children!));
         // A picture that is pushed out moves although its layer does not. Others smear by themselves.
         if (m.passing && n.passing && ['push', 'slide', 'reveal'].includes(m.passing.how.type as string)) { const turn = (Number(m.passing.how.angle) * Math.PI) / 180; most = Math.max(most, Math.abs(n.passing.share - m.passing.share) * Math.max(Math.abs(Math.cos(turn)) * m.passing.frame[0], Math.abs(Math.sin(turn)) * m.passing.frame[1])); }
         const [p, q] = [m.geometry.box, n.geometry.box];
         if (m.layer.type === 'group' && !m.picture && !m.props.width) continue;
-        for (const corner of [0, 1, 2, 3]) {
-          const [px, py] = project(m.matrix, corner & 1 ? p.right : p.left, corner & 2 ? p.bottom : p.top);
-          const [qx, qy] = project(n.matrix, corner & 1 ? q.right : q.left, corner & 2 ? q.bottom : q.top);
-          most = Math.max(most, Math.hypot(px - qx, py - qy));
-        }
+        most = Math.max(most, travelSeen(m.matrix, p, n.matrix, q, frame));
         for (const [k, part] of (m.parts ?? []).entries()) {
           const other = n.parts?.[k];
           if (!other?.matrix || !part.matrix) continue;
+          if (part.opacity <= 1e-4 && other.opacity <= 1e-4) continue;
           const { box } = m.geometry[`${part.kind}s`]![part.index]!;
-          for (const [cx, cy] of [[box.left, box.top], [box.right, box.bottom]]) {
-            const [px, py] = project(multiply(m.matrix, part.matrix), cx!, cy!);
-            const [qx, qy] = project(multiply(n.matrix, other.matrix), cx!, cy!);
-            most = Math.max(most, Math.hypot(px - qx, py - qy));
-          }
+          most = Math.max(most, travelSeen(multiply(m.matrix, part.matrix), box, multiply(n.matrix, other.matrix), box, frame));
         }
         if (m.layer.type === 'shape' && m.props.path !== n.props.path && m.props.path?.length === n.props.path?.length) {
           const [u, v] = [m.props.path as Path, n.props.path as Path];
@@ -238,11 +250,12 @@ export class Projector {
     this.assets.begin();
     this.hole = false;
     this.#reveal = options.reveal;
-    this.gl.tidy();
     const [width, height] = [Math.round(film.width * scale), Math.round(film.height * scale)];
+    this.gl.expect(width, height);
     if (this.#hasPages) this.#lookAtPages(options, width, height);
     const { travel, still } = options.samples === undefined || options.samples > 1 ? this.motion(F) : { travel: 0, still: 0 };
     const samples = options.samples ?? (travel * scale < 0.4 ? 1 : Math.min(options.most ?? 32, Math.max(2, Math.ceil((travel * scale) / 1.25))));
+    this.moments = samples;
     if (samples <= 1) return this.#still({ T: F, F }, options, this.#blank(F, options, width, height));
     const [open, close] = this.#shutter(F);
     const sum = this.gl.surface(width, height, true, true);
@@ -250,6 +263,7 @@ export class Projector {
     const base = this.#blank(F, options, width, height);
     if (still) this.#still({ T: F, F }, options, base, 0, still);
     for (let i = 0; i < samples; i++) {
+      if (i) this.assets.next();
       const one = this.gl.surface(width, height, false);
       this.gl.copy(base, 0, 0, one, 0, 0, width, height);
       this.#still({ T: open + ((close - open) * (i + 0.5)) / samples, F }, options, one, still);
@@ -311,7 +325,7 @@ export class Projector {
     const box = group ? this.#groupBox(node) : node.geometry.box;
     if (group && props.clip && props.width && props.height) own = this.#replace(own, BOX, { uArea: area, uBox: list(node.geometry.box), uInv: invertPlane(matrix) ?? undefined, uRadius: props.radius } as Record<string, Uniform>);
     if (node.blur > 0.02) { const soft = this.#soft(own, (node.blur * size) / 2); this.gl.release(own); own = soft; }
-    own = this.#effects(own, area, node.effects, { matrix, box, size, seconds: node.t / 1000, id: node.id });
+    own = this.#effects(own, area, node.effects, { matrix, box, size, seconds: node.t / 1000, now: node.now / 1000, full: fillsBox(node), id: node.id });
     this.#onto(own, area, target, node.opacity, mode, { tint: group && node.tint > 0 ? [node.color![0], node.color![1], node.color![2], node.tint] : null, matte: matte ? { nodes: matte, by: MATTES.indexOf(props.matteBy), toFrame } : null });
     this.gl.release(own);
   }
@@ -423,7 +437,7 @@ export class Projector {
     if (target.coded) this.gl.pass(RECODE, { uSrc: surface }, work); else this.gl.copy(surface, 0, 0, work, 0, 0, surface.width, surface.height);
     const { film } = this.scene!;
     const area: Area = [target.x, target.y, surface.width, surface.height];
-    const after = this.#effects(work, area, node.effects, { matrix: toFrame, box: boxOf(film.width, film.height), size: toFrame[0]!, seconds: node.t / 1000, id: node.id });
+    const after = this.#effects(work, area, node.effects, { matrix: toFrame, box: boxOf(film.width, film.height), size: toFrame[0]!, seconds: node.t / 1000, now: node.now / 1000, full: true, id: node.id });
     this.#onto(after, area, target, node.opacity, 0, { replace: before, matte: matte ? { nodes: matte, by: MATTES.indexOf(node.props.matteBy ?? 'alpha'), toFrame } : null });
     this.gl.release(before, after);
   }
@@ -440,7 +454,7 @@ export class Projector {
         case 'streak': room += p.length / 2; break;
         case 'warp': case 'wave': case 'split': room += Math.abs(p.amount); break;
         case 'rush': room += p.amount * 1200; break;
-        case 'pixels': case 'dots': room += p.size; break;
+        case 'pixels': case 'dots': case 'cycle': room += p.size; break;
         case 'lens': room += Math.abs(p.amount) * 600;
       }
     }
@@ -536,7 +550,7 @@ export class Projector {
     return full;
   }
 
-  #effects(own: Surface, area: Area, effects: DrawnEffect[], at: { matrix: Mat4; box: Box; size: number; seconds: number; id: string }): Surface {
+  #effects(own: Surface, area: Area, effects: DrawnEffect[], at: { matrix: Mat4; box: Box; size: number; seconds: number; /** The same at the frame itself, wherever in it the shutter is. */ now: number; full: boolean; id: string }): Surface {
     if (!effects.length) return own;
     const inverse = invertPlane(at.matrix);
     if (!inverse) return own;
@@ -570,6 +584,14 @@ export class Projector {
           own = this.#replace(own, EFFECT_CODE.grade!, { ...common, uGains: g.gains, uBlack: g.black, uWhite: g.white, uContrast: g.contrast, uCurve: curve, uCurveCount: g.curve.length, uShadows: g.shadows, uMidtones: g.midtones, uHighlights: g.highlights, uOverall: g.overall, uBalance: g.balance, uBlend: g.blend, uBands: new Float32Array(g.bands.flat()), uUseBands: g.bands.some(([a, b, c]) => a || b !== 1 || c), uSaturation: g.saturation, uLevels: !!g.curves?.levels, uColours: !!g.curves?.colours, uCurves: g.curves && this.#curves(g.curves) });
           break;
         }
+        case 'cycle': {
+          const count = colorsIn(params.colors, params.steps);
+          const ramp = rampOf(params.colors, params.steps, count);
+          const from = new Float32Array(MOST_COLORS * 3);
+          if (params.by === 'color') for (let i = 0; i < count; i++) from.set(toOklab(ramp.subarray(i * 4, i * 4 + 3)), i * 3);
+          own = this.#replace(own, EFFECT_CODE.cycle!, { ...common, uFrom: from, uInto: visible(params.into) ? rampOf(params.into, params.steps, count) : ramp, uCount: count, uBy: CYCLES.indexOf(params.by), uMark: MARKS.indexOf(params.mark), uBack: params.back, uInk: params.ink, uFull: at.full, uPhase: params.shift + params.speed * at.now, uFade: params.blend, uRepeat: params.repeat, uAngle: params.angle, uLength: params.length, uRough: params.rough, uNear: params.near, uSize: params.size, uOwn: params.own, uScreen: params.screen, uSwell: params.swell, uDither: params.dither, uPaper: params.paper });
+          break;
+        }
         case 'lut': {
           const cube = params.src ? this.assets.cube(params.src) : null;
           if (cube?.cube) own = this.#replace(own, EFFECT_CODE.lut!, { ...common, uCube: cube.texture, uSize: cube.cube.size, uLow: cube.cube.low, uHigh: cube.cube.high, uLog: params.takes === 'ACEScct', amount: params.amount });
@@ -601,7 +623,7 @@ export class Projector {
         const [l, t, r, b] = pathBounds(path);
         const rect: Box = { left: l - 1, top: t - 1, right: r + 1, bottom: b + 1 };
         const scale = Math.min(step(Math.max(...scaleAt(own))) * 1.4, 4000 / Math.max(1, rect.right - rect.left, rect.bottom - rect.top));
-        const mask = this.#mask(`path\u0001${scale}\u0001mask${JSON.stringify(path)}`, () => pathMask(this.gl, { fill: path, line: [], width: 0, cap: 'round', join: 'round', dash: [], dashOffset: 0, rule: 'nonzero' }, rect, scale));
+        const mask = this.#mask(`path\u0001${scale}\u0001mask${pathName(path)}`, () => pathMask(this.gl, { fill: path, line: [], width: 0, cap: 'round', join: 'round', dash: [], dashOffset: 0, rule: 'nonzero' }, rect, scale));
         this.gl.blend('over');
         this.#draw({ surface: shape, x: area[0], y: area[1] }, mask.cells.map((cell) => instance(cell.rect, cell.uv, plane(own), [1, 0, 0, 0], null)), { uKind: 0, uTex: mask.texture, uBox: list(rect), uFillOnTop: false, uLine: 0, ...paint('uFill', [1, 1, 1, 1]), ...paint('uLine', [0, 0, 0, 0]) });
         if (params.maskSoftness * params.maskScale * size > 1) { const soft = this.#soft(shape, (params.maskSoftness * params.maskScale * size) / 4); this.gl.release(shape); shape = soft; }
@@ -906,12 +928,13 @@ export class Projector {
   }
 
   #moving(id: string, path: string, how = ''): Loaded | null {
+    const last = () => { const shown = this.#lastFrame.get(id); return shown === undefined ? null : this.assets.still(shown); };
     const before = this.#asked.get(id);
-    if (this.patient && before !== undefined && before !== path && this.assets.whereIs(before) === 'coming' && this.assets.whereIs(path) === null) { this.assets.missed = true; return this.#lastFrame.get(id) ?? null; }
+    if (this.patient && before !== undefined && before !== path && this.assets.whereIs(before) === 'coming' && this.assets.whereIs(path) === null) { this.assets.missed = true; return last(); }
     this.#asked.set(id, path);
     const loaded = this.assets.frame(path, how);
-    if (loaded) this.#lastFrame.set(id, loaded);
-    return loaded ?? this.#lastFrame.get(id) ?? null;
+    if (loaded) this.#lastFrame.set(id, path);
+    return loaded ?? last();
   }
 
   #pictureOf({ props }: Drawn, matrix: Mat4): Loaded | null {
@@ -1033,9 +1056,7 @@ export class Projector {
     return changes ? step(size) * 1.1 : step(size) * 2;
   }
 
-  #mask(key: string, make: () => Mask & { width: number; height: number }): Mask {
-    return this.assets.now(key, () => { const made = make(); return Object.assign({ texture: made.texture, width: made.width, height: made.height }, { cells: made.cells }); }) as unknown as Mask;
-  }
+  #mask<M extends Mask & Loaded>(key: string, make: () => M): M { return this.assets.now(key, make) as M; }
 
   #text(node: Drawn, target: Target, matrix: Mat4, opacity: number) {
     const { props } = node;
@@ -1055,7 +1076,7 @@ export class Projector {
       const rect = k === 1 ? cell.rect : { left: cell.rect.left * k, top: cell.rect.top * k, right: cell.rect.right * k, bottom: cell.rect.bottom * k };
       const uv = k === 1 ? cell.uv : [cell.uv[0], cell.uv[1], cell.uv[2] / k, cell.uv[3] / k];
       const h = plane(part?.matrix ? multiply(matrix, part.matrix) : matrix);
-      const texels = uv[2]! * (mask as unknown as { width: number }).width;
+      const texels = uv[2]! * mask.width;
       return [instance(rect, uv, h, [opacity * (part?.opacity ?? 1), part ? (part.blur / 2) * texels : 0, part?.color ? part.tint : node.tint, part?.clip ? 1 : 0], part?.color ?? node.color, part?.clip ? plane(part.matrix ?? IDENTITY) : null, part?.clip)];
     });
     this.#draw(target, instances, { uKind: 0, uTex: mask.texture, uBox: list(geometry.box), uFillOnTop: true, uLine: props.strokeWidth, ...paint('uFill', props.fill), ...paint('uLine', props.stroke) });
@@ -1078,24 +1099,62 @@ export class Projector {
     }
     let path: Path = kind === 'path' ? props.path : kind === 'rect' ? rectPath(w, h, props.radius) : kind === 'ellipse' ? ellipsePath(w, h) : polygonPath(props.points, w, h, props.radius, kind === 'star' ? props.inner : undefined);
     if (!path.length) return;
-    if (props.wobble > 0) path = wobblePath(path, props.wobble, Math.floor(node.t / 83.4) + 1);
-    const inked: Path = !line ? [] : trimmed ? trimPath(path, props.trimStart, props.trimEnd, props.trimOffset) : path;
-    const drawing: Drawing = { fill: visible(props.fill) ? path : [], line: inked, width: line, cap: props.cap, join: props.join, dash: props.dash > 0 ? [props.dash, props.gap || props.dash] : [], dashOffset: -props.dashOffset, rule: props.rule };
-    if (!drawing.fill.length && !inked.length) return;
+    if (props.wobble > 0) path = this.#wobbly(path, props.wobble, Math.floor(node.t / 83.4) + 1);
+    const fill = visible(props.fill);
+    const inked = line > 0 && !(trimmed && props.trimEnd <= props.trimStart);
+    if (!fill && !inked) return;
     const [l, t, r, b] = kind === 'path' || props.wobble > 0 ? pathBounds(path) : [box.left, box.top, box.right, box.bottom];
-    const more = line * (props.join === 'miter' ? 2.5 : 0.75) + 1;
+    const more = (line ? step(line * (props.join === 'miter' ? 2.5 : 0.75)) : 0) + 1;
     const rect: Box = { left: l - more, top: t - more, right: r + more, bottom: b + more };
     const scale = this.#density(node, matrix);
-    // Far larger than the frame: draw only the part that is seen.
+    // Far larger than the frame: only the part that is seen is painted, and a little around it.
     let part = rect;
     if ((rect.right - rect.left) * scale > 5000 || (rect.bottom - rect.top) * scale > 5000) {
       const seen = seenPart(matrix, rect, target);
       if (!seen) return;
-      part = seen;
+      part = onGrid(seen, rect);
     }
-    const mask = this.#mask(`path\u0001${scale}\u0001${JSON.stringify([part, drawing])}`, () => pathMask(this.gl, drawing, part, part === rect ? scale : scale / 1.6));
+    const pen = inked ? { width: line, cap: props.cap, join: props.join, dash: props.dash > 0 ? [props.dash, props.gap || props.dash] : [], dashOffset: 0, trim: null as number[] | null } : null;
+    if (pen) {
+      // Moments between which a line changes by less than one would see use the same picture.
+      const grain = 1 / (scale * (this.#blurred ? 2 : 8));
+      pen.width = Math.max(grain / 8, Math.round((line * 8) / grain) * (grain / 8));
+      const long = Math.max(grain, trimmed ? rulerOf(path).length : 0);
+      const near = (share: number) => (share <= 0 ? 0 : share >= 1 ? 1 : (Math.round((share * long) / grain) * grain) / long);
+      if (trimmed) pen.trim = [near(props.trimStart), near(props.trimEnd), near(((props.trimOffset % 1) + 1) % 1)];
+      if (pen.dash.length) pen.dashOffset = Math.round(-props.dashOffset / grain) * grain;
+    }
+    const rule = props.rule as CanvasFillRule;
+    const drawing = (): Drawing => ({ width: 0, cap: 'round', join: 'round', dash: [], dashOffset: 0, ...pen, rule, fill: fill ? path : [], line: !pen ? [] : pen.trim ? trimPath(path, pen.trim[0]!, pen.trim[1]!, pen.trim[2]) : path });
+    const density = part === rect ? scale : scale / 1.6;
+    const name = `path\u0001${scale}\u0001${list(part).join()}\u0001${pathName(path)}\u0001${fill ? rule : ''}\u0001`;
+    let mask: PathMask;
+    if (pen?.trim && !pen.dash.length) {
+      // A line that grows keeps its picture. Only where it has changed since the last moment is it painted again.
+      const { trim, ...rest } = pen;
+      const parts = stretchesOf(trim[0]!, trim[1]!, trim[2]);
+      mask = this.#mask(`${name}${JSON.stringify(rest)}\u0001${node.id}\u0001${node.copy}`, () => ({ ...pathMask(this.gl, drawing(), part, density), parts }));
+      const changed = changeBetween(mask.parts!, parts);
+      if (changed.length) {
+        const places = changed.map(([from, to]): Box => { const [l, t, r, b] = pathBounds(trimPath(path, from, to)); return { left: l - more, top: t - more, right: r + more, bottom: b + more }; });
+        const sizeOf = (one: Box) => (one.right - one.left) * (one.bottom - one.top);
+        const much = isWhole(mask.parts!) !== isWhole(parts) || places.reduce((sum, one) => sum + sizeOf(one), 0) > sizeOf(part) * 0.6;
+        touchUp(this.gl, mask, drawing(), much ? [part] : places);
+        mask.parts = parts;
+      }
+    } else mask = this.#mask(`${name}${JSON.stringify(pen)}`, () => pathMask(this.gl, drawing(), part, density));
     this.#draw(target, mask.cells.map((cell) => instance(cell.rect, cell.uv, plane(matrix), [opacity, 0, node.tint, 0], node.color)), { uKind: 0, uTex: mask.texture, uBox: list(box), uFillOnTop: false, uLine: line, ...paints });
   }
+
+  /** A hand-drawn line stays the same for a twelfth of a second. */
+  #wobbly(path: Path, by: number, turn: number): Path {
+    const last = this.#wobbled.get(path);
+    if (last && last.by === by && last.turn === turn) return last.path;
+    const made = wobblePath(path, by, turn);
+    this.#wobbled.set(path, { by, turn, path: made });
+    return made;
+  }
+  readonly #wobbled = new WeakMap<Path, { by: number; turn: number; path: Path }>();
 
   /** Shows a finished picture on the canvas. */
   present(picture: Surface) {
@@ -1118,7 +1177,9 @@ export class Projector {
     this.gl.blend('none');
     this.gl.pass(code, uniforms, this.#out);
     const bytes = new Uint8Array(width * height * 4);
-    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    const began = performance.now();
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes); // only now it shows how long the card needs
+    this.waited += performance.now() - began;
     return bytes;
   }
 
@@ -1153,6 +1214,40 @@ export class Projector {
       await this.settle();
     }
   }
+}
+
+/**
+ * How far the part of a flat thing that is in the frame travels from one moment to another. What lies outside may race along:
+ * the corners of a map that the camera goes into are far away, and nobody sees them.
+ */
+function travelSeen(m: Mat4, p: Box, n: Mat4, q: Box, frame: Box): number {
+  const cornersOf = ({ left, top, right, bottom }: Box) => [[left, top], [right, top], [right, bottom], [left, bottom]] as const;
+  const within = (v: number, low: number, high: number) => Math.min(high, Math.max(low, v));
+  const share = (v: number, low: number, high: number) => (high > low ? (v - low) / (high - low) : 0);
+  const later = (x: number, y: number) => project(n, q.left + share(x, p.left, p.right) * (q.right - q.left), q.top + share(y, p.top, p.bottom) * (q.bottom - q.top));
+  const [before, after] = [cornersOf(p).map(([x, y]) => project(m, x, y)), cornersOf(p).map(([x, y]) => later(x, y))];
+  const all = [...before, ...after];
+  if (all.every(([, , w]) => w > 1e-6) && (all.every(([x]) => x <= frame.left) || all.every(([x]) => x >= frame.right) || all.every(([, y]) => y <= frame.top) || all.every(([, y]) => y >= frame.bottom))) return 0;
+  const inverse = invertPlane(m);
+  /** Which point of it is seen there. */
+  const under = (x: number, y: number): [number, number] | null => {
+    const w = inverse ? inverse[2]! * x + inverse[5]! * y + inverse[8]! : 0;
+    return Math.abs(w) < 1e-9 ? null : [(inverse![0]! * x + inverse![3]! * y + inverse![6]!) / w, (inverse![1]! * x + inverse![4]! * y + inverse![7]!) / w];
+  };
+  const edges = cornersOf(frame);
+  const points: Array<readonly [number, number]> = [];
+  for (const [i, corner] of cornersOf(p).entries()) {
+    const [x, y, w] = before[i]!;
+    // A corner outside counts as the point of the layer that is nearest to where it leaves the frame.
+    const [sx, sy] = w > 1e-6 ? [within(x, frame.left, frame.right), within(y, frame.top, frame.bottom)] : edges[i]!;
+    const there = sx === x && sy === y ? null : under(sx, sy);
+    points.push(there ? [within(there[0], p.left, p.right), within(there[1], p.top, p.bottom)] : corner);
+    const covered = under(...edges[i]!);
+    if (covered && covered[0] > p.left && covered[0] < p.right && covered[1] > p.top && covered[1] < p.bottom) points.push(covered);
+  }
+  let most = 0;
+  for (const [x, y] of points) { const [ax, ay, aw] = project(m, x, y); const [bx, by, bw] = later(x, y); if (aw > 1e-6 && bw > 1e-6) most = Math.max(most, Math.hypot(ax - bx, ay - by)); }
+  return most;
 }
 
 /** Whether two moments of a layer look the same. */
@@ -1225,8 +1320,33 @@ function seenPart(m: Mat4, rect: Box, target: Target): Box | null {
   return box.right > box.left && box.bottom > box.top ? box : null;
 }
 
+/** A larger part with its borders on a coarse grid, so that a layer that moves or grows can use the same picture for many moments. */
+function onGrid(part: Box, all: Box): Box {
+  const cell = step(Math.max(part.right - part.left, part.bottom - part.top) / 8);
+  const [down, up] = [(v: number) => Math.floor(v / cell) * cell, (v: number) => Math.ceil(v / cell) * cell];
+  return { left: Math.max(all.left, down(part.left)), top: Math.max(all.top, down(part.top)), right: Math.min(all.right, up(part.right)), bottom: Math.min(all.bottom, up(part.bottom)) };
+}
+
 const NO_MATRIX = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const instance = (rect: Box, uv: number[], h: number[], look: number[], tint: Rgba | null, inner: number[] | null = null, clip: Box | null | undefined = null): number[] => [rect.left, rect.top, rect.right, rect.bottom, uv[0]!, uv[1]!, uv[2]!, uv[3]!, ...h, look[0]!, look[1]!, look[2]!, look[3]!, tint?.[0] ?? 0, tint?.[1] ?? 0, tint?.[2] ?? 0, ...(inner ?? NO_MATRIX), clip?.left ?? 0, clip?.top ?? 0, clip?.right ?? 0, clip?.bottom ?? 0];
+
+/** Whether a layer is drawn up to the border of its box and never beyond it. */
+const fillsBox = ({ layer: { type }, props, children }: Drawn): boolean => ['image', 'video', 'cels', 'shader'].includes(type) || (type === 'web' && !children?.length) || (type === 'shape' && props.shape === 'rect' && !props.wobble && !(props.strokeWidth > 0 && visible(props.stroke)));
+/** How many colours a cycle has. */
+const colorsIn = (paint: Paint, steps: number): number => Math.max(1, Math.min(MOST_COLORS, Math.round(steps) || (Array.isArray(paint) ? 1 : paint.stops.length)));
+/** The colours of a cycle: taken from a gradient at even distances, or just those it is made of. */
+function rampOf(paint: Paint, steps: number, count: number): Float32Array {
+  const ramp = new Float32Array(MOST_COLORS * 4);
+  const stops = Array.isArray(paint) ? [[0, paint] as [number, Rgba]] : paint.stops;
+  for (let i = 0; i < count; i++) {
+    if (!Math.round(steps) && stops.length === count) { ramp.set(stops[i]![1], i * 4); continue; }
+    const at = count > 1 ? i / (count - 1) : 0;
+    const next = stops.findIndex(([t]) => t >= at);
+    const [a, b] = next < 0 ? [stops.at(-1)!, stops.at(-1)!] : [stops[Math.max(0, next - 1)]!, stops[next]!];
+    ramp.set(b[0] - a[0] < 1e-6 || at >= b[0] ? b[1] : mixColors(a[1], b[1], (at - a[0]) / (b[0] - a[0])), i * 4);
+  }
+  return ramp;
+}
 
 function paint(name: 'uFill' | 'uLine', value: Paint): Record<string, Uniform> {
   const flat = name === 'uFill' ? 'uFill' : 'uStroke';

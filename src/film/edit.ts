@@ -1,4 +1,4 @@
-import { brokenBy, strayBy, checkEffect, checkId, closest, EditError, isEffectName, looseKeys, nameFor, readKeys, readLayer, readNamedEffect, readParams, readProperty, readTime, readTold, readUnits, readValue } from './check-value.ts';
+import { brokenBy, strayBy, checkEffect, checkId, closest, EditError, inOurWords, isEffectName, looseKeys, nameFor, readKeys, readLayer, readNamedEffect, readParams, readProperty, readTime, readTold, readUnits, readValue } from './check-value.ts';
 import { cloneOf, closeCels, divide, Draft, everyAnimated, insert, list, nextName, only, openCels, reachOf, renameIn, shiftInside, someOf, tidy, type Cel, type Edit } from './draft.ts';
 import { addClips, addTracks, closeGaps, compound, copyClip, cutTime, onTracks, openCompound, removeClips, reorderClips, rollCut, shiftClips, slideClip, slipClip, splitClips, trackNamed, trimClip } from './cutting.ts';
 import { setTransition } from './joining.ts';
@@ -7,6 +7,7 @@ import { arrivalOf } from './events.ts';
 import { rand } from './expr.ts';
 import { COPIES, effectSpecs, exactRate, HAIR, isAnimated, isHeard, isTrack, skipOf, specsOf, usersOf, walk, type Animated, type Effect, type Film, type Key, type Layer, type Marker, type Spec } from './format.ts';
 import { LOOKS } from './library/looks.ts';
+import { cycleOf, layerOf, PIXELS } from './library/pixels.ts';
 import { treated, TREATMENTS } from './library/treatments.ts';
 import { MOVES, type Making } from './library/moves.ts';
 import { invert, multiply, place, project } from './matrix.ts';
@@ -19,7 +20,7 @@ export { EditError } from './check-value.ts';
 export { nextName, someOf, type Edit } from './draft.ts';
 export interface Outcome { film: Film; /** What to know besides that it worked. */ notes: string[]; /** Layers touched, for whoever is watching. */ touched: string[] }
 
-const VERBS = ['add', 'set', 'key', 'unkey', 'move', 'remove', 'order', 'shift', 'trim', 'stagger', 'land', 'retime', 'copy', 'rename', 'group', 'ungroup', 'split', 'clip', 'cut', 'close', 'roll', 'slip', 'slide', 'speed', 'freeze', 'transition', 'draw', 'undraw', 'film', 'file', 'mark', 'unmark', 'look', 'treatment'] as const;
+const VERBS = ['add', 'set', 'key', 'unkey', 'move', 'remove', 'order', 'shift', 'trim', 'stagger', 'land', 'retime', 'copy', 'rename', 'group', 'ungroup', 'split', 'clip', 'cut', 'close', 'roll', 'slip', 'slide', 'speed', 'freeze', 'transition', 'draw', 'undraw', 'film', 'file', 'mark', 'unmark', 'look', 'pixel', 'treatment'] as const;
 type Verb = (typeof VERBS)[number];
 /** The first known verb in the order it was written decides; "in", "at" and others are helpers. A group also has a property called clip, which is true or false. */
 const verbOf = (edit: Edit): Verb | undefined => Object.keys(edit).find((name): name is Verb => (VERBS as readonly string[]).includes(name) && !(name === 'clip' && typeof edit.clip === 'boolean'));
@@ -95,9 +96,30 @@ function mergeKeys(slot: Slot, keys: Key[]) {
   slot.put({ ...(old?.expr ? { expr: old.expr } : {}), keys: [...merged.values()].sort((a, b) => a.t - b.t) });
 }
 
-function setProperties(draft: Draft, id: string, properties: Record<string, unknown>) {
-  for (const [name, value] of Object.entries(properties)) {
+/** Part of a longer text that is to change, such as a page: {"replace": "old words", "with": "new ones"}, or a list of them. Anything else is given back as it is. */
+function replaced(layer: Layer, name: string, value: unknown): unknown {
+  const list = (Array.isArray(value) ? value : [value]) as Array<Record<string, unknown>>;
+  if (!list.length || !list.every((v) => typeof v === 'object' && v !== null && !Array.isArray(v) && 'replace' in v)) return value;
+  const what = `${layer.id}.${name}`;
+  const before = layer[name];
+  if (typeof before !== 'string') throw new EditError(`${what} ${before === undefined ? 'is empty' : 'is not one text'}, so nothing in it can be replaced`);
+  let now: string = before;
+  for (const { replace, with: by = '', all, ...other } of list) {
+    if (typeof replace !== 'string' || !replace || typeof by !== 'string' || Object.keys(other).length) throw new EditError(`${what}: write {"replace": "old words", "with": "new ones"}, with "all": true for every place. Several at once are a list of these: [{"replace": …, "with": …}, …]`);
+    const parts: string[] = now.split(replace);
+    const quoted = JSON.stringify(replace.length > 60 ? `${replace.slice(0, 60)}…` : replace);
+    if (parts.length === 1) throw new EditError(`${what} has no ${quoted}. It has to be the same to the letter, spaces and line breaks too`);
+    if (parts.length > 2 && !all) throw new EditError(`${what} has ${quoted} ${parts.length - 1} times. Quote more of what is around the right one, or say "all": true`);
+    now = parts.join(by);
+  }
+  return now;
+}
+
+function setProperties(draft: Draft, id: string, given: Record<string, unknown>) {
+  const properties = inOurWords(draft.peek(id).type, given, draft.notes);
+  for (const [name, given] of Object.entries(properties)) {
     const layer = draft.peek(id);
+    const value = replaced(layer, name, given);
     if (name === 'id' || name === 'type' || name === 'layers') throw new EditError(name === 'id' ? 'Use rename to change an id' : name === 'type' ? 'A layer keeps its type; add a new layer instead' : 'Add, remove or order layers instead of setting them');
     if (name.includes('.')) {
       const slot = slotOf(draft, `${id}.${name}`);
@@ -166,7 +188,7 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     const layers = raw.flatMap((one) => {
       const { split, ...rest } = (one ?? {}) as Record<string, unknown>;
       if (rest.type === 'image' && split && typeof rest.svg === 'string') return [readLayer(layersFromSvg(rest.svg, rest, (type, p) => nameFor(type, p, draft.ids), draft.ids), draft.film, draft.ids)];
-      return [readLayer(rest, draft.film, draft.ids)];
+      return [readLayer(inOurWords(rest.type, rest, draft.notes), draft.film, draft.ids)];
     });
     // Tracks have a place of their own among the layers, unless they were given one.
     const loose = [edit.in, edit.before, edit.after, edit.index].every((where) => where === undefined);
@@ -446,6 +468,7 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     siblings.splice(0, siblings.length, ...rest);
     draft.index();
     draft.touched.add(name);
+    if (start) draft.notes.push(`${name} begins at ${tidy(start)} ms, with the first of its layers. Times inside it, and its own keys, count from there`);
     if (Object.keys(properties).length) setProperties(draft, name, properties);
   },
 
@@ -614,6 +637,54 @@ const ACTIONS: Record<Verb, (draft: Draft, edit: Edit) => void> = {
     const amount = Number(edit.amount ?? look.amount ?? 1);
     setProperties(draft, id, { effects: structuredClone(look.effects), opacity: amount === 1 ? null : amount, note: String(edit.look) });
     draft.notes.push(`${id} is an adjust layer over everything with ${look.effects.map((e) => e.type).join(', ')}. Its opacity, ${amount}, is how much of the look shows`);
+  },
+
+  /** Pictures that move by their colours alone: a scene of its own, or a cycle on layers that are there. */
+  pixel(draft, edit) {
+    only(edit, 'pixel', ['on', 'as', 'in', 'at', 'length', 'size', 'speed', 'colors', 'mark']);
+    const name = edit.pixel as string | null;
+    const on = edit.on === undefined ? null : list(edit.on, 'pixel: on').map((one) => draft.find(one));
+    if (name === null) {
+      if (!on) throw new EditError('Say from which layers it is taken off, such as {"pixel": null, "on": "title"}. A scene is a layer: {"remove": "waterfall"}');
+      for (const id of on) {
+        if (!draft.peek(id).effects?.some((e) => e.type === 'cycle')) throw new EditError(`${id} has no cycle`);
+        const effects = draft.peek(id).effects!.filter((e) => e.type !== 'cycle');
+        setProperties(draft, id, { effects: effects.length ? effects : null });
+      }
+      return;
+    }
+    const pixel = Object.hasOwn(PIXELS, String(name)) ? PIXELS[name] : undefined;
+    if (!pixel) { const near = closest(String(name), Object.keys(PIXELS)); throw new EditError(`There is no pixel motion "${String(name)}".${near ? ` Did you mean "${near}"?` : ''} There are ${Object.keys(PIXELS).join(', ')}`); }
+    const spec = effectSpecs('cycle');
+    const own = Object.fromEntries((['size', 'speed', 'colors', 'mark'] as const).filter((n) => edit[n] !== undefined).map((n) => [n, readValue(spec[n]!, edit[n], draft.film, `pixel: ${n}`)]));
+    for (const n of ['size', 'speed']) if (own[n] !== undefined && typeof own[n] !== 'number') throw new EditError(`pixel: ${n} is one number here. Set keys on the cycle afterwards`);
+    if (Number(own.size ?? 1) < 1) throw new EditError('pixel: size is at least 1');
+    const short = Math.min(draft.film.width, draft.film.height);
+    if (on) {
+      if (pixel.code) throw new EditError(`"${name}" is a scene of its own and goes on no layer: leave "on" out. For layers there are ${Object.keys(PIXELS).filter((n) => !PIXELS[n]!.code).join(', ')}`);
+      for (const n of ['as', 'in', 'at', 'length']) if (edit[n] !== undefined) throw new EditError(`"${n}" is for a new layer, but "on" puts it on one that is there`);
+      for (const id of on) {
+        const layer = draft.peek(id);
+        checkEffect(layer, 'cycle', id);
+        if (['camera', 'act', 'pointer'].includes(layer.type)) throw new EditError(`${id} is ${layer.type === 'act' ? 'an' : 'a'} ${layer.type}, which has no surface. Name a layer that can be seen, such as a text, a shape or a picture`);
+        const effect = cycleOf(name, short, own);
+        const before = layer.effects ?? [];
+        const place = before.findIndex((e) => e.type === 'cycle');
+        // It comes after what corrects the picture and before what is laid around it: a glow belongs around the finished pixels.
+        const late = before.findIndex((e) => !['lut', 'grade', 'duotone', 'fill', 'blur', 'sharpen'].includes(e.type));
+        const effects = [...before];
+        if (place >= 0) effects[place] = { ...effect, ...(before[place]!.id ? { id: before[place]!.id } : {}) }; else effects.splice(late < 0 ? before.length : late, 0, effect);
+        setProperties(draft, id, { effects });
+        draft.notes.push(`${id} has a cycle now: ${id}.cycle.speed, .colors, .size and .shift change it`);
+      }
+      return;
+    }
+    const plain = name.replace(/\s+/g, '-');
+    const id = edit.as !== undefined ? String(edit.as) : draft.used.has(plain) ? nextName(plain, draft.used) : plain;
+    if (draft.ids.has(id)) throw new EditError(`There is a layer ${id} already. Give this one another name with "as"`);
+    const time = Object.fromEntries(['at', 'length'].filter((n) => edit[n] !== undefined).map((n) => [n, edit[n]]));
+    insert(draft, [readLayer({ id, ...layerOf(name, draft.film, own), ...time }, draft.film, draft.ids)], { in: edit.in });
+    draft.notes.push(`${id} is a ${pixel.code ? 'drawing that stands still' : 'full frame'} with a cycle that moves its colours${pixel.open ? '. It leaves parts open, so it lies over what is behind it' : ''}`);
   },
 
   /** Ready-made effects for sounds. What takes noise out of a recording stays. */

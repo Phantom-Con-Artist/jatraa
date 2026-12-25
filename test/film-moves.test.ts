@@ -28,7 +28,7 @@ const things: Record<string, Layer> = {
 };
 const film = (...layers: Layer[]): Film => { const empty = newFilm('moves', { width: W, height: H, background: '#101014', length: 6000 }); return layers.length ? applyEdits(empty, [{ add: structuredClone(layers) }]).film : empty; };
 /** What some moves cannot do without. */
-const needs: Record<string, object> = { count: { to: 40 }, dance: { sound: 'music' }, pan: { x: 70 } };
+const needs: Record<string, object> = { count: { to: 40 }, dance: { sound: 'music' }, pan: { x: 70 }, aim: { zoom: 1.4, x: 40 }, follow: { layer: 'b' } };
 async function shot(f: Film, T: number): Promise<Buffer> { await camera.load(f); return (await camera.ask('frame', { T, scale: 0.5, samples: 1, pixels: 'rgba', bare: false })).body; }
 /** The share of pixels that differ clearly. */
 const differs = (a: Buffer, b: Buffer) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i]! - b[i]!) + Math.abs(a[i + 1]! - b[i + 1]!) + Math.abs(a[i + 2]! - b[i + 2]!) > 40) n++; return n / (a.length / 4); };
@@ -120,7 +120,7 @@ test('claims about the picture are tried on every frame', async () => {
     { that: 'nobody.x < 4', at: 0 },
   ] });
   assert.deepEqual(list.map((o) => o.ok), [true, false, true, true, false]);
-  assert.match(list[1]!.say, /^false on \d+ of 31 frames, first at 4\d\d ms, last at 1000 ms\. Worst at 1000 ms: title\.bottom is 40 and line\.top is -2$/);
+  assert.match(list[1]!.say, /^false on \d+ of 31 frames, first at 4\d\d ms, last at 1000 ms\. Worst at 1000 ms: title\.bottom is 40, line\.top is -2$/);
   assert.match(list[4]!.say, /no layer "nobody"/);
 });
 

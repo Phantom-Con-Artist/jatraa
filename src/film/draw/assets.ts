@@ -2,10 +2,17 @@ import { readCube } from '../cube.ts';
 import type { Gl } from './gl.ts';
 
 /** Something on the graphics card that took time to get there. */
-export interface Loaded { texture: WebGLTexture; width: number; height: number; /** It takes twice the room, as it has more steps than a screen. */ fine?: boolean; cube?: { size: number; low: number[]; high: number[] } }
-interface Entry { loaded: Loaded | null; bytes: number; used: number; solid: boolean; error?: string }
+export interface Loaded { texture: WebGLTexture; width: number; height: number; /** How many bytes a pixel takes, when it is not the usual four. */ depth?: number; cube?: { size: number; low: number[]; high: number[] } }
+interface Entry {
+  loaded: Loaded | null; bytes: number;
+  /** The drawing it was last used in, and the moment. */
+  used: number; seen: number;
+  /** It was drawn for one of the later moments of a frame, so it may well never be wanted again. */
+  passing: boolean;
+  error?: string;
+}
 
-const BUDGET = 700e6;
+const BUDGET = 400e6;
 
 /** Pictures, film frames and masks, kept while there is room. */
 export class Assets {
@@ -26,36 +33,45 @@ export class Assets {
   #waiting = new Map<string, Promise<void>>();
   #bytes = 0;
   #clock = 0;
+  /** Counts the moments that frames are put together from. */
+  #moment = 0;
+  #later = false;
 
   constructor(gl: Gl) { this.gl = gl; }
 
   /** Starts a new drawing: anything it uses will not be thrown away meanwhile. */
-  begin() { this.missed = false; this.#clock++; this.#trim(); }
+  begin() { this.missed = false; this.#later = false; this.#clock++; this.#moment++; this.#trim(); }
+  /** Goes on to the next moment of the same drawing. */
+  next() { this.#later = true; this.#moment++; this.#trim(); }
+  /** Lets go of everything. What is needed again comes again. */
+  rest() { for (const [key, entry] of this.#entries) if (entry.loaded) this.#drop(key, entry); }
+  /** How many bytes all of it takes. */
+  get bytes(): number { return this.#bytes; }
   get pending(): boolean { return this.#waiting.size > 0; }
   async settle() { while (this.#waiting.size) await Promise.all(this.#waiting.values()); }
 
   /** Drawn here and now. */
   now(key: string, make: () => Loaded): Loaded {
     const known = this.#entries.get(key);
-    if (known?.loaded) { known.used = this.#clock; return known.loaded; }
+    if (known?.loaded) { this.#use(known); return known.loaded; }
     const loaded = make();
-    this.#keep(key, loaded, 2);
+    this.#keep(key, loaded, this.#later);
     return loaded;
   }
 
   /** Loaded in the background: null until it has arrived. */
   later(key: string, load: () => Promise<{ source: TexImageSource; width: number; height: number } | Loaded>): Loaded | null {
     const known = this.#entries.get(key);
-    if (known) { known.used = this.#clock; return known.loaded; }
+    if (known) { this.#use(known); return known.loaded; }
     this.missed = true;
     if (!this.#waiting.has(key)) {
       this.#waiting.set(key, load().then((got) => {
         const loaded = 'texture' in got ? got : { texture: this.gl.upload(got.source, got.width, got.height, 'picture'), width: got.width, height: got.height };
         if (!('texture' in got) && 'close' in got.source) (got.source as ImageBitmap).close();
-        this.#keep(key, loaded, 'fine' in loaded && loaded.fine ? 8 : 4);
+        this.#keep(key, loaded);
         this.problems.delete(key);
       }).catch((error: Error) => {
-        this.#entries.set(key, { loaded: null, bytes: 0, used: this.#clock, solid: false, error: error.message });
+        this.#entries.set(key, { loaded: null, bytes: 0, used: this.#clock, seen: this.#moment, passing: false, error: error.message });
         this.problems.set(key, error.message);
       }).finally(() => { this.#waiting.delete(key); this.onArrive(); }));
     }
@@ -63,24 +79,26 @@ export class Assets {
   }
 
   /** Throws away everything of one kind, such as text drawn before its font was there. */
-  drop(kind: string) { for (const [key, entry] of this.#entries) if (key.startsWith(kind)) { if (entry.loaded) this.gl.gl.deleteTexture(entry.loaded.texture); this.#bytes -= entry.bytes; this.#entries.delete(key); } }
+  drop(kind: string) { for (const [key, entry] of this.#entries) if (key.startsWith(kind)) this.#drop(key, entry); }
+  #drop(key: string, { loaded, bytes }: Entry) { if (loaded) this.gl.gl.deleteTexture(loaded.texture); this.#bytes -= bytes; this.#entries.delete(key); }
+  #use(entry: Entry) { entry.used = this.#clock; entry.seen = this.#moment; }
 
   /** Tries again what failed, after the film changed. */
   forgive() { for (const [key, entry] of this.#entries) if (entry.error) { this.#entries.delete(key); this.problems.delete(key); } }
 
-  #keep(key: string, loaded: Loaded, perPixel: number) {
-    const bytes = loaded.width * loaded.height * perPixel * 1.33;
-    this.#entries.set(key, { loaded, bytes, used: this.#clock, solid: true });
+  #keep(key: string, loaded: Loaded, passing = false) {
+    const bytes = loaded.width * loaded.height * (loaded.depth ?? 4) * 1.33;
+    this.#entries.set(key, { loaded, bytes, used: this.#clock, seen: this.#moment, passing });
     this.#bytes += bytes;
   }
 
+  /** What was drawn for a single moment goes first. The rest has to wait until a few drawings could do without it. */
   #trim() {
     if (this.#bytes < BUDGET) return;
-    for (const [key, entry] of [...this.#entries].sort((a, b) => a[1].used - b[1].used)) {
-      if (this.#bytes < BUDGET * 0.6 || entry.used >= this.#clock - 2) break;
-      if (entry.loaded) this.gl.gl.deleteTexture(entry.loaded.texture);
-      this.#bytes -= entry.bytes;
-      this.#entries.delete(key);
+    const old = [...this.#entries].sort((a, b) => a[1].seen - b[1].seen);
+    for (const passing of this.#later ? [true] : [true, false]) for (const [key, entry] of old) {
+      if (this.#bytes < BUDGET * 0.6) return;
+      if (entry.passing === passing && (passing ? entry.seen < this.#moment - 1 : entry.used < this.#clock - 2)) this.#drop(key, entry);
     }
   }
 
@@ -112,11 +130,14 @@ export class Assets {
     return this.later(`frame:${path}`, async () => {
       const answer = await this.#get(path + how);
       const [kind, width, height] = (answer.headers.get('x-pixels') ?? '').split(' ');
-      if (kind) return { texture: this.gl.fine(await answer.arrayBuffer(), Number(width), Number(height), kind === 'rgba16'), width: Number(width), height: Number(height), fine: true };
+      if (kind) return { texture: this.gl.fine(await answer.arrayBuffer(), Number(width), Number(height), kind === 'rgba16'), width: Number(width), height: Number(height), depth: 8 };
       const source = await createImageBitmap(await answer.blob(), { premultiplyAlpha: 'none' });
       return { source, width: source.width, height: source.height };
     });
   }
+
+  /** A frame that was shown a moment ago and has to stand in for the next one. */
+  still(path: string): Loaded | null { const known = this.#entries.get(`frame:${path}`); if (!known?.loaded) return null; this.#use(known); return known.loaded; }
 
   /** Where a frame is: here, on its way, or neither. */
   whereIs(path: string): 'here' | 'coming' | null { return this.#entries.get(`frame:${path}`)?.loaded ? 'here' : this.#waiting.has(`frame:${path}`) ? 'coming' : null; }

@@ -115,6 +115,8 @@ export class Live {
 
   /** Starts a new drawing. */
   begin() { this.missed = false; this.#clock++; this.#trim(); }
+  /** How many bytes the pictures of its pages take. */
+  get bytes(): number { return this.#bytes; }
   get pending(): boolean { return [...this.#stages.values()].some((s) => s.busy); }
   /** Waits until everything is here that is needed now, but not for what is only needed soon. */
   async wait() { while ([...this.#stages.values()].some((s) => s.opening || s.sought.size || s.seeking.size || [...s.asked.values(), ...s.flying.values()].some((one) => !one.soon))) await new Promise<void>((done) => { this.#waiting.push(done); }); }
@@ -331,14 +333,16 @@ export class Live {
           if (source !== frame.contentWindow || data?.jatraa !== 'stage') return;
           removeEventListener('message', meet);
           const { port1, port2 } = new MessageChannel();
-          stage.port = port1;
-          port1.onmessage = ({ data: said }: MessageEvent<FromStage>) => { if ('hello' in said) done(); this.#hear(stage, said); };
+          port1.onmessage = ({ data: said }: MessageEvent<FromStage>) => {
+            // A page is told first what film it is in, and only then asked for anything.
+            if ('hello' in said && stage.frame === frame) { stage.port = port1; if (stage.setup) this.#post(stage, { setup: stage.setup }); done(); }
+            this.#hear(stage, said);
+          };
           frame.contentWindow!.postMessage({ jatraa: 'film' }, '*', [port2]);
         };
         addEventListener('message', meet);
         this.#house().append(frame);
       });
-      if (stage.setup) this.#post(stage, { setup: stage.setup });
     } finally { clearTimeout(timer); }
   }
   /**
@@ -445,6 +449,9 @@ export class Live {
       this.#free(stage, shot);
     }
   }
+
+  /** Lets go of all pictures. The pages stay open. */
+  rest() { for (const stage of this.#stages.values()) this.#forget(stage); this.#last.clear(); this.#trim(); }
 
   /** Opens again those whose files were changed since. */
   async refresh(): Promise<boolean> {
