@@ -55,7 +55,7 @@ One message to an agent, and nothing else. No person touched these films, and th
 
 ## Why
 
-AI agents can write animation, but they can't watch it. They set an ease, hope for the best and hand you a video. All you can do is say "make it smoother" and wait.
+AI agents can write animation, but they can't watch it the way you do. Too often they set an ease, hope for the best and hand you a video, and all you can do is say "make it smoother" and wait.
 
 Jatraa puts both of you at the same desk. The film is not a video file and not a pile of code. It is a timeline that you see and the agent can measure. Every value has a name, every change is a step, and every step can be taken back.
 
@@ -204,26 +204,27 @@ While the window is closed, agents work with the same tools on their own.
 | | Jatraa | HyperFrames |
 |---|---|---|
 | **A film is** | Data. Every layer, key and effect has an address, such as `title.glow.radius` | HTML, CSS and JavaScript, animated with libraries such as GSAP |
-| **An agent works by** | Calling eleven MCP tools. Each call is checked and becomes one step in the open window | Writing code, guided by skills and a command line |
+| **An agent works by** | Calling eleven MCP tools. Each call is checked and becomes one step in the open window | Writing code, guided by skills and a command line that can also edit the timeline. In some browsers, through Studio's own tools |
 | **After a change it learns** | Where every changed layer is now, in pixels | What a separate check or snapshot shows |
-| **Motion as numbers** | Speed, overshoot, landing time and distances of any layer | A list of the keyframes found in the code, and onion-skin pictures |
+| **Motion as numbers** | Speed, overshoot, landing time and distances of any layer, without rendering | The keyframes found in the code, and onion-skin pictures. From a rendered video also start, duration, overshoot and closest ease, one element at a time |
 | **Own conditions** | Any comparison you can write, on every frame | Four kinds of motion assertions, plus layout and contrast checks |
-| **Undo** | Any single step by anyone, keeping what came later | In order, or a whole agent run |
+| **Undo** | Any single step by anyone, keeping what came later, unless the same thing has changed since | In order, a whole agent run, or any single recorded step. It works on whole files: if a file has changed since, you choose whether to overwrite the newer edits |
 | **Motion blur** | The whole frame through a 180° shutter, on by default | Per moving element, opt-in |
 | **Drawing** | Its own compositor: linear light, 16-bit float | Chrome draws the page |
 | **Point at a moment and ask** | Yes | Yes |
 | **Web pages, Lottie, Three.js** | As layers: their parts can be moved one by one, and a pointer can use them | Yes, a video is a web page |
-| **Cutting footage** | On tracks, by hand or by an agent, with speed ramps, transitions, scopes and a mixer | Yes |
+| **Cutting footage** | On tracks, by hand or by an agent, with speed ramps, transitions, scopes and a mixer | On a timeline, by an agent, or by cutting words in the transcript, with speed ramps and transitions |
+| **Ready-made pieces** | 57 movements, 24 colour looks, 22 sound treatments | About 450 blocks and components |
 | **Captions, voices** | Not yet | Yes |
 | **HDR, cloud rendering** | Not yet | Yes |
 | **Runs on** | Linux so far | macOS, Windows and Linux |
-| **Age** | New, changing every week | Mature, with a large community |
+| **Age** | New, changing every week | Public since spring 2026, new releases almost daily, a very large community |
 | **License** | MIT | Apache 2.0 |
 
-**Take HyperFrames** if you think in HTML, need captions or render at scale.<br>
-**Take Jatraa** if you care about the motion itself, and want to work on the same timeline as your agent instead of reviewing what it hands over.
+**Take HyperFrames** if you think in HTML, need captions or voices, work on a Mac or Windows, or render at scale.<br>
+**Take Jatraa** if you care about the motion itself, and want you and your agent to shape it on one timeline, down to the single key.
 
-<sub>Compared with HyperFrames 0.10.66 and its documentation on 24 December 2026. Something outdated or unfair? Please open an issue. Jatraa is not affiliated with HeyGen.</sub>
+<sub>Compared with the documentation of HyperFrames 0.10.71 on 25 December 2026. Something outdated or unfair? Please open an issue. Jatraa is not affiliated with HeyGen.</sub>
 
 ## Status
 
@@ -235,10 +236,19 @@ On 25 December 2026, Codex and Claude Code made 21 test films with it, from a si
 |---|---|
 | **Works today** | The studio window, live work with agents, curves, text, shapes, pictures, video, frame-by-frame drawings, shaders, masks and cameras, 23 effects, made and imported sound, nine export formats, undo of any step, checks |
 | **New, and less tried** | Pixel motion: pictures and halftones that move because their colours run through still pixels, in 25 styles. Outlines that bend, paths with rules, a camera that follows. Web pages as layers: websites, HTML, React, GSAP, Lottie, Three.js and Remotion, with their parts, clicks and typing. Editing video: tracks and trimming, speed ramps, 15 transitions, 10-bit footage, colour wheels, curves, masks and scopes, a mixer with meters and 11 sound effects. Colour management with OpenColorIO: camera log footage, matching a reference, film-like highlights with ACES 2.0, `.cube` export (run `npm run tools` once to fetch it) |
-| **Being built** | Recording a voice, captions |
-| **Planned** | Tracking and stabilising, multicam, proxies for heavy footage, EXR and TIFF export, a palette engine, dynamic grids, detailed faces and buildings drawn by code, 3D without Blender, cutting to the beat, installers |
+| **Next, experimental** | Detailed pictures drawn by code, without an AI image model: first faces, then buildings. [More below](#next-detailed-pictures-drawn-by-code) |
+| **After that** | Recording a voice, captions |
+| **Planned** | Tracking and stabilising, multicam, proxies for heavy footage, EXR and TIFF export, a palette engine, dynamic grids, 3D without Blender, cutting to the beat, installers |
 
 Films are plain JSON files in a folder of your own. Keep them in Git if you like.
+
+### Next: detailed pictures drawn by code
+
+**Experimental, and not in Jatraa yet.** The aim is a detailed face or building that an agent constructs and lights with code instead of asking an AI image model for it. Because it is built and not guessed, the same person should stay the same in every frame while you change the light, the hair or the expression.
+
+- **So far:** four [research reports](docs/research/) on [faces](docs/research/drawing-faces.md), [places](docs/research/drawing-places.md), [techniques](docs/research/drawing-techniques.md) and [procedure](docs/research/drawing-procedure.md), and a first prototype outside the app. It draws one still portrait with 38,000 single hairs and a hat knitted from yarn, in about six seconds on a laptop. The skin still looks waxy. The basic shape of the head comes from [GNM](https://github.com/google/GNM), Google's open 3D head model, which was learned from data.
+- **Next:** better skin, then the portrait as a layer with controls for face, age, hair, light and expression. The test is a short film in which the same person turns their head and smiles.
+- **After that:** buildings and streets. For these there is only research so far.
 
 ## Also inside: an eye for web animation
 
