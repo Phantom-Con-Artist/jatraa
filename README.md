@@ -16,13 +16,42 @@ Take over whenever you like.
 ![Works with any MCP agent](https://img.shields.io/badge/agents-any_that_speaks_MCP-006887)
 ![Node 24 or newer](https://img.shields.io/badge/node-%E2%89%A5_24-232323)
 
-[Try it](#try-it-in-three-minutes) · [Connect your agent](#connect-your-agent) · [What makes it different](#what-makes-it-different) · [Jatraa and HyperFrames](#jatraa-and-hyperframes) · [Status](#status)
+[Films](#films-agents-made-with-it) · [Try it](#try-it-in-three-minutes) · [Connect your agent](#connect-your-agent) · [What makes it different](#what-makes-it-different) · [Jatraa and HyperFrames](#jatraa-and-hyperframes) · [Status](#status)
 
 </div>
 
 ![The Jatraa window. An agent makes a film in it: layers, keys and frames appear on the timeline as they are made, then the film plays.](assets/readme/studio.webp)
 
 <p align="center"><sub>Claude made this film through Jatraa's tools, in eleven steps. Shown faster than it happened.</sub></p>
+
+## Films agents made with it
+
+One message to an agent, and nothing else. No person touched these films, and there is no stock, no template and no image generator in them: all you see and hear was made with Jatraa's own tools. Click a film for its full length, with sound.
+
+<a href="assets/readme/films/halo.mp4"><img src="assets/readme/films/halo.webp" width="100%" alt="A film for headphones: a halftone print with the words Less noise, the headphones taken apart into four layers, then put together above the name Halo"></a>
+
+**Halo.** A product film in five shots: a close-up, a side view, a halftone print, the product taken apart, and the name. The headphones are drawn from shapes.<br><sub>Claude Code, about 9 minutes from the message to the finished file</sub>
+
+<table>
+<tr>
+<td width="50%" valign="top"><a href="assets/readme/films/last-ferry.mp4"><img src="assets/readme/films/last-ferry.webp" width="100%" alt="A pixel picture of a harbour at dusk with a ferry at the pier; the sky darkens and the windows light up"></a><br><b>Last ferry.</b> A pixel harbour at dusk. The water glitters, it slowly gets dark, windows light up.<br><sub>Codex, about 6 minutes</sub></td>
+<td width="50%" valign="top"><a href="assets/readme/films/city.mp4"><img src="assets/readme/films/city.webp" width="100%" alt="An isometric city grows on an empty island, then day turns to night and its windows light up"></a><br><b>City.</b> An island city grows house by house, a tram goes round, and night falls window by window.<br><sub>Codex, about 6½ minutes</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><a href="assets/readme/films/endless-zoom.mp4"><img src="assets/readme/films/endless-zoom.webp" width="100%" alt="A zoom that never ends: from a city into a window, onto a desk, into a cup of coffee"></a><br><b>Endless zoom.</b> A planet, a city, a window, a desk, a cup, and in its foam the planet again. The end leads into the beginning. Silent.<br><sub>Codex, about 10 minutes</sub></td>
+<td width="50%" valign="top"><a href="assets/readme/films/paper-forest.mp4"><img src="assets/readme/films/paper-forest.webp" width="100%" alt="The camera glides through a dark paper forest with fireflies and finds a fox in the moonlight"></a><br><b>Paper forest.</b> A forest cut from paper, many layers deep. The camera glides past the trunks to a fox.<br><sub>Codex, about 11 minutes</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><a href="assets/readme/films/the-walk.mp4"><img src="assets/readme/films/the-walk.webp" width="100%" alt="A drawn character in a teal coat and a red beret walks along a river at sunset, stops and waves"></a><br><b>The walk.</b> Drawn frame by frame: a walk, a stop, a turn, a wave. Scarf and coat follow.<br><sub>Codex, about 4 minutes</sub></td>
+<td width="50%" valign="top"><a href="assets/readme/films/fifteen-percent.mp4"><img src="assets/readme/films/fifteen-percent.webp" width="100%" alt="A yellow line of a chart curls up into a ring at 15 percent and becomes the percent sign of the words 15 percent and rising"></a><br><b>Fifteen percent.</b> One line is the chart, then the ring, then the percent sign. No cut, no fade.<br><sub>Claude Code, about 6 minutes</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><a href="assets/readme/films/night-train.mp4"><img src="assets/readme/films/night-train.webp" width="100%" alt="A glowing route draws itself across a map at night, with the time at every station"></a><br><b>Night train.</b> A drawn map from Vienna to Basel. The camera follows the train until sunrise.<br><sub>Claude Code, about 10 minutes</sub></td>
+<td width="50%" valign="top"><a href="assets/readme/films/to-do.mp4"><img src="assets/readme/films/to-do.webp" width="100%" alt="A pointer types a task into a to-do list and ticks off another one, and the camera goes close"></a><br><b>To-do app.</b> A real, running web page. The pointer types into it, and the page answers.<br><sub>Claude Code, about 6 minutes</sub></td>
+</tr>
+</table>
+
+<sub>Made on 25 December 2026 on an ordinary laptop, by Codex with GPT-6.3 Astra and Claude Code with Sonnet 5.6, both at medium effort. The moving pictures are excerpts, the files behind them smaller copies.</sub>
 
 ## Why
 
@@ -95,7 +124,7 @@ Press N, draw a box around the thing that bothers you, at the very moment it bot
 
 ### Control down to the single key
 
-Curves you can bend, springs, rules such as `follow(ball.x, 2.5, 0.5)`, text that moves by letter, word or line, morphing paths, masks, depth, a camera with a lens, frame-by-frame drawings. 55 ready-made movements turn into ordinary keys, so nothing you use is a black box.
+Curves you can bend, springs, rules such as `follow(ball.x, 2.5, 0.5)`, text that moves by letter, word or line, morphing paths, masks, depth, a camera with a lens that can follow a layer, frame-by-frame drawings. A line can curl up into a ring and keep its length, and the numbers of a path can be rules, so that a rope always joins the two things it is tied to. 57 ready-made movements turn into ordinary keys, so nothing you use is a black box.
 
 ![The curve editor, showing the path of a layer over time](assets/readme/ui-curves.webp)
 
@@ -148,7 +177,7 @@ Light is added up as light, in 16-bit float. Fast things blur because the shutte
 
 ### It comes with taste
 
-24 colour looks, 22 sound treatments, 24 typefaces, all 348 colour combinations of Sanzo Wada, and 31 craft guides on kinetic type, light, transitions, rhythm and sound. The agent reads them when it needs them. Whooshes, impacts and ticks are made on the spot, so there is no sample to license.
+24 colour looks, 22 sound treatments, 24 typefaces, all 348 colour combinations of Sanzo Wada, and 33 craft guides on kinetic type, light, transitions, rhythm and sound. The agent reads them when it needs them. Whooshes, impacts and ticks are made on the spot, so there is no sample to license.
 
 ## The eleven tools an agent gets
 
@@ -200,12 +229,14 @@ While the window is closed, agents work with the same tools on their own.
 
 **Jatraa is under active development.** Expect rough edges and changes from week to week. It has been developed and tested on Linux. macOS and Windows should be close, but nobody has tried them yet, so reports are very welcome.
 
+On 25 December 2026, Codex and Claude Code made 21 test films with it, from a simple lower third to a trailer cut from real footage. Each came out as a finished file. Most of what the agents stumbled over on the way has been repaired since.
+
 | | |
 |---|---|
-| **Works today** | The studio window, live work with agents, curves, text, shapes, pictures, video, frame-by-frame drawings, shaders, masks and cameras, 22 effects, made and imported sound, nine export formats, undo of any step, checks |
-| **New, and less tried** | Web pages as layers: websites, HTML, React, GSAP, Lottie, Three.js and Remotion, with their parts, clicks and typing. Editing video: tracks and trimming, speed ramps, 15 transitions, 10-bit footage, colour wheels, curves, masks and scopes, a mixer with meters and 11 sound effects. Colour management with OpenColorIO: camera log footage, matching a reference, film-like highlights with ACES 2.0, `.cube` export (run `npm run tools` once to fetch it) |
+| **Works today** | The studio window, live work with agents, curves, text, shapes, pictures, video, frame-by-frame drawings, shaders, masks and cameras, 23 effects, made and imported sound, nine export formats, undo of any step, checks |
+| **New, and less tried** | Pixel motion: pictures and halftones that move because their colours run through still pixels, in 25 styles. Outlines that bend, paths with rules, a camera that follows. Web pages as layers: websites, HTML, React, GSAP, Lottie, Three.js and Remotion, with their parts, clicks and typing. Editing video: tracks and trimming, speed ramps, 15 transitions, 10-bit footage, colour wheels, curves, masks and scopes, a mixer with meters and 11 sound effects. Colour management with OpenColorIO: camera log footage, matching a reference, film-like highlights with ACES 2.0, `.cube` export (run `npm run tools` once to fetch it) |
 | **Being built** | Recording a voice, captions |
-| **Planned** | Tracking and stabilising, multicam, proxies for heavy footage, EXR and TIFF export, a palette engine, dynamic grids, 3D without Blender, cutting to the beat, installers |
+| **Planned** | Tracking and stabilising, multicam, proxies for heavy footage, EXR and TIFF export, a palette engine, dynamic grids, detailed faces and buildings drawn by code, 3D without Blender, cutting to the beat, installers |
 
 Films are plain JSON files in a folder of your own. Keep them in Git if you like.
 
